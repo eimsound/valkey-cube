@@ -13,5 +13,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/ValkeyCube.Storage/ValkeyCube.Storage.csproj" />
+    <ProjectReference Include="../../src/ValkeyCube.Tool/ValkeyCube.Tool.csproj" />
   </ItemGroup>
 </Project>

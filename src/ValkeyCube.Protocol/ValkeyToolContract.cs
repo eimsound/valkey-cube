@@ -40,6 +40,10 @@ public static class ValkeyToolContract
     public const string BackupUidFlag = "--backup-uid";
     public const string TargetUidFlag = "--target-uid";
     public const string ShardIdFlag = "--shard-id";
+    public const string SlotsFlag = "--slots";
+    public const string ObjectKeyFlag = "--object-key";
+    public const string ExpectedManifestSha256Flag = "--expected-manifest-sha256";
+    public const string ResultPathFlag = "--result-path";
     public const string S3EndpointFlag = "--s3-endpoint";
     public const string S3RegionFlag = "--s3-region";
     public const string S3BucketFlag = "--s3-bucket";
@@ -50,6 +54,10 @@ public static class ValkeyToolContract
     public const string MaxConcurrencyFlag = "--max-concurrency";
     public const string DataDirectoryFlag = "--data-dir";
     public const string AppendOnlyFlag = "--appendonly";
+
+    public const string S3AccessKeyIdSecretKey = "accessKeyId";
+    public const string S3SecretAccessKeySecretKey = "secretAccessKey";
+    public const string S3SessionTokenSecretKey = "sessionToken";
 }
 
 public enum ValkeyToolExitCode
@@ -71,8 +79,12 @@ public sealed record BackupManifest(int ContractVersion, string BackupUid, strin
 public sealed record ShardBackupArtifact(string ShardId, string ObjectKey, long Length, string Sha256,
     string ReplicationId, long Offset, IReadOnlyList<SlotRange> Slots);
 
+public sealed record ToolUploadSummary(int ContractVersion, string BackupUid, string TargetUid,
+    string ManifestKey, string ManifestSha256, long TotalBytes, int ShardCount);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, RespectNullableAnnotations = true,
     RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(BackupManifest))]
 [JsonSerializable(typeof(ShardBackupArtifact))]
+[JsonSerializable(typeof(ToolUploadSummary))]
 public partial class ProtocolJsonContext : JsonSerializerContext;

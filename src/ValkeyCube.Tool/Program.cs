@@ -1,20 +1,13 @@
-using ValkeyCube.Protocol;
-using ValkeyCube.Storage;
+using System.Runtime.InteropServices;
+using ValkeyCube.Tool;
 
-if (args.Length == 0 || args[0] is "--help" or "-h" or "help")
+using var cancellation = new CancellationTokenSource();
+void Cancel(PosixSignalContext context)
 {
-    Console.WriteLine(
-        $"{ValkeyToolContract.BinaryName} (contract v{ValkeyToolContract.ContractVersion}, Valkey >= {ValkeyToolContract.SupportedValkeyMinimumVersion})");
-    Console.WriteLine($"Usage: {ValkeyToolContract.BinaryName} <{ValkeyToolContract.SubcommandCapture}|{ValkeyToolContract.SubcommandUpload}|{ValkeyToolContract.SubcommandRestore}> [options]");
-    Console.WriteLine($"Manifest: {StorageContract.ExpectedManifestFileName}");
-    return 0;
+    context.Cancel = true;
+    cancellation.Cancel();
 }
 
-if (args[0] is "--version" or "version")
-{
-    Console.WriteLine($"{ValkeyToolContract.BinaryName} contract-v{ValkeyToolContract.ContractVersion}");
-    return 0;
-}
-
-Console.Error.WriteLine($"Unknown or unimplemented subcommand '{args[0]}'.");
-return 2;
+using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Cancel);
+using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Cancel);
+return await ValkeyToolCli.RunAsync(args, Console.Out, Console.Error, cancellation.Token);
