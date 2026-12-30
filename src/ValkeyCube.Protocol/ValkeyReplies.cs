@@ -150,8 +150,8 @@ public sealed record ClusterNode(string Id, string Address, string[] Flags, stri
 public sealed record ShardNode(string Id, string Role, string? Ip, int? Port, int? TlsPort, string Health,
     long ReplicationOffset, string? Endpoint, string? Hostname);
 public sealed record ClusterShard(string Id, IReadOnlyList<SlotRange> Slots, IReadOnlyList<ShardNode> Nodes);
-public sealed record SlotMigration(string Name, string Operation, IReadOnlyList<SlotRange> SlotRanges, string SourceNode,
-    string TargetNode, string State, string? Message, IReadOnlyDictionary<string, string> Fields);
+public sealed record SlotMigration(string Name, string Operation, IReadOnlyList<SlotRange> SlotRanges, string? SourceNode,
+    string? TargetNode, string State, string? Message, IReadOnlyDictionary<string, string> Fields);
 public sealed record SentinelInstance(string Name, ValkeyEndpoint Endpoint, string[] Flags, IReadOnlyDictionary<string, string> Fields);
 
 internal static class ValkeyReplies
@@ -255,8 +255,12 @@ internal static class ValkeyReplies
         var ranges = Field(f, "slot_ranges").Split([' ', ','], StringSplitOptions.RemoveEmptyEntries)
             .Select(ParseSlotRange).ToArray();
         string message = Field(f, "message");
-        return new(Field(f, "name"), Field(f, "operation"), ranges, Field(f, "source_node"),
-            Field(f, "target_node"), Field(f, "state"), message.Length == 0 ? null : message, f);
+        // A replica following an importing primary reports the migration without either node ID.
+        var operation = Field(f, "operation");
+        bool replicaImport = operation.Equals("import", StringComparison.OrdinalIgnoreCase) &&
+            !f.ContainsKey("source_node") && !f.ContainsKey("target_node");
+        return new(Field(f, "name"), operation, ranges, replicaImport ? null : Field(f, "source_node"),
+            replicaImport ? null : Field(f, "target_node"), Field(f, "state"), message.Length == 0 ? null : message, f);
     }
 
     internal static ClusterShard ParseShard(Resp3Value value)

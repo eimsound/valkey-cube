@@ -17,5 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../ValkeyCube.csproj" />
+    <ProjectReference Include="../src/ValkeyCube.Tool/ValkeyCube.Tool.csproj" />
+    <Compile Include="Storage/S3Stub.cs" />
   </ItemGroup>
 </Project>

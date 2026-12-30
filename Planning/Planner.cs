@@ -144,7 +144,11 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         var shrinking = ct != null && surplus.Any(m => m.Tier == MemberTier.Core && !shards.Contains(m.ShardId!.Value));
         var growing = ct != null && !Bootstrap && (cs?.CurrentShards < shards.Length ||
             checkpoint is { Kind: "ShardScaleOut", Phase: "Preparing" or "Dispatched" or "Verifying" } ||
-            desired.Any(d => d.Member.Role == MemberRole.Primary && (d.Seen == null || Slots(d.Seen).Count == 0)));
+            desired.Any(d => d.Member.Role == MemberRole.Primary && (d.Seen == null || Slots(d.Seen).Count == 0)) ||
+            // Success verifies one migration batch. Seeding the last empty shard still leaves the bulk transfers.
+            checkpoint is { Kind: "ShardScaleOut", Phase: "Succeeded", SlotRanges.Count: > 0 } &&
+                Enumerable.Range(0, shards.Length).Any(i =>
+                    Slots(Primary(shards[i])).Sum(r => r.End - r.Start + 1) != Share(SlotCount, shards.Length, i)));
         var kind = restoreName != null ? "Restore" : Bootstrap ? "Bootstrap" :
             shrinking ? "ShardScaleIn" : growing ? "ShardScaleOut" :
             (cs?.ReadReplicas ?? ss?.ReadReplicas) < readers || desired.Count(d => d.Member.Tier == MemberTier.Reader && d.Seen != null) < readers ||

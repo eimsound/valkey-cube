@@ -111,6 +111,23 @@ public class ScalingTests
     }
 
     [Fact]
+    public void VerifiedSeedDoesNotCompleteTheWholeScaleOut()
+    {
+        var cluster = Cluster(4, allocated: 3);
+        var ledger = cluster.SlotsByNativeId.ToDictionary();
+        ledger["db-vkc-s0-0"] = [new(0, 4095), new(4097, 5461)];
+        ledger["db-vkc-s3-0"] = [new(4096, 4096)];
+        var status = new ValkeyClusterStatus
+        {
+            CurrentShards = 4,
+            Operation = new() { Kind = "ShardScaleOut", Phase = "Succeeded", SlotRanges = ["4096-4096"] }
+        };
+        var next = Execute(Plan(cluster with { SlotsByNativeId = ledger }, Spec(4), status: status), "ShardScaleOut");
+        Assert.Equal(4095, next.Steps.Cast<ClusterMigrateSlotsStep>().SelectMany(s => s.SlotRanges).Sum(r => r.End - r.Start + 1));
+        Assert.IsType<PlanDecision.NoOp>(Plan(Cluster(4), Spec(4), status: status));
+    }
+
+    [Fact]
     public void ScaleOutAllocatesMonotonicShardIdAndKeepsOldMembership()
     {
         var plan = Execute(Plan(Cluster(), Spec(4), status: new() { CurrentShards = 3, NextShardId = 7 }), "ShardScaleOut");

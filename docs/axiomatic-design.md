@@ -95,3 +95,25 @@
   - 接线 `ValkeyClusterReconciler` 与 `ValkeySentinelReconciler`（含首次引导、动态配置、TLS/mTLS 轮转、Exporter、拓扑调度、滚动升级、Failback、PVC 保留策略与 Operator `/metrics`），完成 FakeClient + 真实 Kind 集群端到端验证。
 - **Wave 7（DP7 — 运维生态与弹性闭环）**
   - 接线 `ValkeyUserReconciler`（含防管理员自锁双凭据轮转与撤销断连）、`ValkeyBackupReconciler` / `ValkeyScheduledBackupReconciler` / `ValkeyRestoreReconciler`、`valkey-tool` CLI（3 步 Backup Job + Restore InitContainer + CSI `VolumeSnapshot`）、以及 HPA `/scale` + 分片自动弹性伸缩与 GitOps SSA 共存验证。
+
+---
+
+## 6. Post-Hoc Implementation Audit (事后公理设计审计)
+
+按第 3 节的 FR 顺序复核项目引用、命名空间引用、实际调用方向和写入边界。下表路径相对于仓库根目录，同目录文件省略重复前缀。
+
+| 设计参数 | 实现与责任 |
+|---|---|
+| DP1 | `Api/V1alpha1/ValkeyCluster.cs`、`ValkeySentinel.cs`、四个外围 CR、`ValkeyCommonTypes.cs`、`ValkeyConfigSchema.cs`、`ValkeyAclPolicy.cs` 与 `Webhooks/V1alpha1/ValkeyAdmissionRules.cs` 及三个校验入口定义契约和准入规则。 |
+| DP2 | `src/ValkeyCube.Protocol/` 的 `Resp3Codec.cs`、`ValkeyClient.cs`、`ValkeyCommands.cs`、`ValkeyReplies.cs`、`ReplicationTransferClient.cs` 和 `src/ValkeyCube.Storage/` 的 `S3ArtifactStore.cs`、`ColdRestoreStager.cs` 负责传输与落盘。 |
+| DP3 | `Workloads/WorkloadProjector.cs`、`PodBuilder.cs`、`StartupGuardScript.cs`、`PvcRetentionGuard.cs`、`EcosystemProjector.cs` 及 `Jobs/{BackupJobBuilder,ColdRestoreBuilder,VolumeSnapshotProjector}.cs` 生成工作负载和任务。 |
+| DP4 | `Observation/KubernetesInventoryReader.cs`、`ValkeyNodeProbe.cs`、`SlotLedger.cs`、`ClusterObserver.cs`、`SentinelObserver.cs` 只读合并身份、槽位与仲裁证据。 |
+| DP5 | `Planning/Planner.cs`、`Membership.cs`、`ShardSlots.cs`、`Convergence.cs`、`Verification.cs`、`ShardAutoscalingPlanner.cs` 根据显式时间和观测证据生成计划。 |
+| DP6 | `Execution/OperationStateMachine.cs`、`TransitionExecutor.cs`、`WireSteps.cs`、`PeripheralOperationCoordinator.cs`、`BackupBarrier.cs` 通过 CAS 串行执行并复核结果。 |
+| DP7 | `Program.cs`、`Controllers/OperatorCliOptions.cs`、`TopologyReconciler.cs` 与六个资源控制器负责接线和生命周期。`Metrics/ValkeyOperatorMetrics.cs` 暴露指标。`src/ValkeyCube.Tool/ValkeyToolCli.cs`、`CaptureCommand.cs`、`StorageCommands.cs` 实现独立工具入口。 |
+
+**独立性公理。** 功能依赖保持下三角，上三角强耦合 `X` 和弱耦合 `x` 均为 0，无反向调用环。第 3 节简表省略了 DP5 对 DP2 的槽范围、备份清单及 DP3 的成员和工作负载值类型的直接引用，两者都在下三角。按文件扫描还可见 `Api/V1alpha1/DeepCopy.g.cs` 中四处 `Workloads.MemberTier` 引用，均为 controller-gen 生成的宿主 AOT 序列化元数据。CRD 字段与校验逻辑不调用工作负载实现。
+
+**信息公理与单一真源。** DP2 的 `ValkeyToolContract` 统一任务参数和产物格式，`ValkeyTlsPem` 统一证书解析与完整握手选项。DP1 的 `ValkeyAclPolicy` 同时约束准入与执行，DP4 的 `AclUserSelection` 统一观测和控制器的用户选择。任务模板无需引用工具可执行程序，规划器无需连接客户端。
+
+**验证范围。** `Tests/Integration/` 在 Valkey 9.2.2 上验证六节点 ACL 轮转、从副本捕获 RDB、官方镜像校验、S3 回环上传、八节点冷恢复及带 AUTH 的在线迁移。逐片核对 4096 个槽并读回迁移键，覆盖副本 IMPORT 缺少两端 ID 和首批迁移完成后继续均衡两种情况。Sentinel 用 mTLS 验证三个投票者、只读池及协调切主。HTTPS 准入、HTTP 指标与探针通过回环请求验证，SSA 与 `/scale` 使用加载六份 CRD 的 FakeClient，真实 API Server 的边界见第 1 节 C6。管理器与工具均按 Release Native AOT、`-warnaserror`、`TrimmerSingleWarn=false` 发布并执行 `--help`，告警为 0。

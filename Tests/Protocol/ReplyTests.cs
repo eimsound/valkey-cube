@@ -59,6 +59,25 @@ public sealed class ReplyTests
     }
 
     [Fact]
+    public async Task ReplicaImportCanOmitBothNodeIdentities()
+    {
+        using var server = new Loopback();
+        var peer = server.Respond(async stream =>
+        {
+            await Expect(stream, "CLUSTER", "GETSLOTMIGRATIONS");
+            await Send(stream, "*1\r\n%5\r\n+name\r\n+m\r\n+operation\r\n+IMPORT\r\n+slot_ranges\r\n+4096-4096\r\n" +
+                "+state\r\n+success\r\n+message\r\n+\r\n");
+        });
+        using var client = await ValkeyClient.ConnectAsync(server.Options);
+        var migration = Assert.Single(await client.ClusterGetSlotMigrationsAsync());
+        Assert.Null(migration.SourceNode);
+        Assert.Null(migration.TargetNode);
+        Assert.Equal("success", migration.State);
+        Assert.Equal(new SlotRange(4096, 4096), Assert.Single(migration.SlotRanges));
+        await peer;
+    }
+
+    [Fact]
     public async Task OptionalShardAddressesAndMigrationRanges()
     {
         using var server = new Loopback();

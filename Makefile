@@ -1,5 +1,6 @@
 # Image URL to use all building/pushing image targets
 IMG ?= controller:latest
+TOOL_IMG ?= ghcr.io/valkey-cube/valkey-tool:0.1.0
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
@@ -103,6 +104,13 @@ run: manifests generate ## Run a controller from your host.
 .PHONY: docker-build
 docker-build: manifests generate ## Build docker image with the manager.
 	$(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
+
+.PHONY: docker-build-tool
+docker-build-tool: ## Build the backup and restore tool image.
+	$(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -f Dockerfile.tool -t ${TOOL_IMG} .
+
+.PHONY: docker-build-all
+docker-build-all: docker-build docker-build-tool ## Build both Native AOT images.
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
