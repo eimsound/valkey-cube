@@ -1,0 +1,195 @@
+using System.Text;
+using ControllerRuntime.Client;
+using ControllerRuntime.Metrics;
+using ControllerRuntime.Reconcile;
+using ControllerRuntime.Recorder;
+using k8s.Models;
+using KubeMachinery.Schema;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Controllers;
+using ValkeyCube.Metrics;
+using ValkeyCube.Observation;
+using ValkeyCube.Protocol;
+using ValkeyCube.Tests.Execution;
+using ValkeyCube.Tests.Observation;
+using ValkeyCube.Workloads;
+using Xunit;
+
+namespace ValkeyCube.Tests.Controllers;
+
+internal sealed class FakeTimeProvider : TimeProvider
+{
+    private DateTimeOffset time = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
+    public override DateTimeOffset GetUtcNow() => time;
+    internal void Advance(int seconds) => time = time.AddSeconds(seconds);
+}
+
+internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
+{
+    internal readonly InMemoryFakeClient Client;
+    internal readonly FakeTimeProvider Clock = new();
+    internal readonly FakeTransport Wire = new();
+    internal readonly FakeEventRecorder Events;
+    internal readonly MetricsRegistry Registry = new(ValkeyOperatorMetrics.MeterName);
+    private readonly ValkeyOperatorMetrics metrics = new();
+    internal readonly IReconciler Controller;
+    internal readonly WorkloadTarget Target;
+    internal static readonly NamespacedName Key = new("ns", "db");
+    internal bool Failover;
+    internal bool Secondary { get; set; }
+    internal int Used = 50;
+    internal string? Timeout { get; set; }
+    private readonly bool cluster;
+    private string? loadedAcl;
+
+    internal TopologyFixture(bool cluster = true, IRestMapper? mapper = null, ValkeyClusterSpec? spec = null)
+    {
+        this.cluster = cluster;
+        var scheme = Scheme.CreateDefault();
+        GroupVersionInfo.AddToScheme(scheme);
+        Events = new(scheme);
+        var builder = new FakeClientBuilder().WithScheme(scheme);
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!Directory.Exists(Path.Combine(dir.FullName, "config/crd/bases"))) dir = dir.Parent!;
+        foreach (var file in Directory.GetFiles(Path.Combine(dir.FullName, "config/crd/bases"), "*.yaml"))
+            builder.WithCrdYaml(File.ReadAllText(file));
+        var meta = new V1ObjectMeta { Name = "db", NamespaceProperty = "ns", Uid = "target", Generation = 1 };
+        var root = new ValkeyCluster { Metadata = meta, Spec = spec ?? new() { Tls = new() { Enabled = false } } };
+        var sentinel = new ValkeySentinel { Metadata = meta, Spec = new() { Tls = new() { Enabled = false } } };
+        Target = cluster ? new(root) : new(sentinel);
+        if (cluster) builder.WithObjects(root);
+        else builder.WithObjects(sentinel);
+        for (int i = 0; i < 3; i++)
+            builder.WithObjects(new V1Node
+            {
+                Metadata = new()
+                {
+                    Name = $"node{i}",
+                    Labels =
+                new Dictionary<string, string> { [Target.Placement.TopologyKey] = $"zone{i}" }
+                }
+            });
+        Client = builder.Build();
+        Controller = cluster
+            ? new ValkeyClusterReconciler(Client, scheme, probe: this, restMapper: mapper, eventRecorder: Events,
+                timeProvider: Clock, transport: Wire, metrics: metrics)
+            : new ValkeySentinelReconciler(Client, scheme, probe: this, restMapper: mapper, eventRecorder: Events,
+                timeProvider: Clock, transport: Wire, metrics: metrics);
+        Wire.Nodes = Enumerable.Range(0, 6).Select(i => Node(i, false)).ToArray();
+        Wire.Role = cluster ? null : new RoleInfo.Primary(0, []);
+        Wire.OnSend = async command =>
+        {
+            if (command == "acl") loadedAcl = Encoding.UTF8.GetString((await Acl()).Data["users.acl"]);
+        };
+    }
+
+    internal Task<ValkeyCluster> Cluster() => Client.GetAsync<ValkeyCluster>(Key);
+    internal Task<ValkeySentinel> Sentinel() => Client.GetAsync<ValkeySentinel>(Key);
+    internal Task<V1Secret> Acl() => Client.GetAsync<V1Secret>(new("ns", Target.Names.Acl));
+    internal Task<ReconcileResult> Turn() => Controller.ReconcileAsync(new(Key));
+
+    internal async Task Start()
+    {
+        await Turn();
+        if (cluster) Assert.Contains("valkey.valkey-cube.io/finalizer", (await Cluster()).Metadata.Finalizers);
+        else Assert.Contains("valkey.valkey-cube.io/finalizer", (await Sentinel()).Metadata.Finalizers);
+        Assert.Empty(await Client.ListAsync<V1Pod>());
+        await Turn();
+    }
+
+    internal async Task ReadyPods()
+    {
+        foreach (var pvc in await Client.ListAsync<V1PersistentVolumeClaim>())
+        {
+            pvc.Status = new() { Phase = "Bound" };
+            await Client.Status().UpdateAsync(pvc);
+        }
+        foreach (var pod in await Client.ListAsync<V1Pod>())
+        {
+            var labels = pod.Metadata.Labels;
+            int i = int.Parse(labels[WorkloadLabels.Prefix + "member-id"]);
+            if (cluster) i += int.Parse(labels[WorkloadLabels.ShardId]) * 2;
+            else if (labels[WorkloadLabels.Tier] == "sentinel") i += 3;
+            pod.Spec.NodeName = $"node{i % 3}";
+            await Client.UpdateAsync(pod);
+            pod.Status = new() { Phase = "Running", PodIP = Ip(i), Conditions = [new() { Type = "Ready", Status = "True" }] };
+            await Client.Status().UpdateAsync(pod);
+        }
+        loadedAcl = Encoding.UTF8.GetString((await Acl()).Data["users.acl"]);
+    }
+
+    internal async Task Bootstrap()
+    {
+        await Start();
+        Assert.Equal(cluster ? 6 : 3, (await Client.ListAsync<V1Pod>()).Count);
+        await ReadyPods();
+        await Turn();
+        if (!cluster)
+        {
+            Assert.Equal(6, (await Client.ListAsync<V1Pod>()).Count);
+            Assert.True((await Acl()).Data.ContainsKey(PodBuilder.Bootstrap));
+            await ReadyPods();
+        }
+        await Turn();
+        var phase = cluster ? (await Cluster()).Status!.Phase : (await Sentinel()).Status!.Phase;
+        Assert.True(phase == "Ready", $"{phase} {string.Join(", ", Events.Events)} {string.Join(", ", Wire.Sent)}");
+    }
+
+    private static string Ip(int i) => ObservationFixture.Ip(i);
+    private static string Id(int i) => (i + 1).ToString("x40");
+    private int Leader(int i) => cluster ? i < 2 && Failover ? 1 : i / 2 * 2 : 0;
+    private ClusterNode Node(int i, bool joined)
+    {
+        bool primary = !joined || i == Leader(i);
+        SlotRange range = i switch { < 2 => new(0, 5461), < 4 => new(5462, 10922), _ => new(10923, 16383) };
+        return new(Id(i), Ip(i), [primary ? "master" : "slave"], primary ? null : Id(Leader(i)),
+            Wire.Epoch, "connected", joined && primary ? [range] : [], []);
+    }
+
+    public Task<Observation<NodeReadings>> ProbeAsync(ProbeRequest request, CancellationToken ct = default)
+    {
+        int i = int.Parse(request.Endpoint.Host.Split('.')[3]) - 1;
+        bool voter = request.Kind == ProbeKind.SentinelVoter;
+        bool joined = Wire.Sent.Any(s => s.StartsWith(cluster ? "replicate " : "replicaof "));
+        bool primary = !joined || i == Leader(i);
+        var upstream = new ValkeyEndpoint(Ip(Leader(i)), 6379);
+        RoleInfo role = voter ? new RoleInfo.Sentinel(["mymaster"]) : primary ?
+            new RoleInfo.Primary(joined ? 100 : 0, []) : new RoleInfo.Replica(upstream, "connected", 95);
+        var acl = voter ? ValkeyAclRenderer.RenderSentinel(request.Credentials, false) : loadedAcl!;
+        var users = acl.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' '))
+            .ToDictionary(p => p[1], AclUserInfo? (p) => new(p[2] == "on", [p[2]],
+                p.Where(t => t.StartsWith('#')).Select(t => t[1..]).ToArray(),
+                string.Join(' ', p.Where(t => t[0] is '+' or '-')),
+                string.Join(' ', p.Where(t => t.StartsWith('~'))),
+                string.Join(' ', p.Where(t => t.StartsWith('&'))), []));
+        Version version = new(9, 2, 2);
+        var config = ValkeyConfigSchema.AllowedDataDirectives.ToDictionary(p => p.Key, p => p.Value.DefaultValue92);
+        config["appendfsync"] = "everysec";
+        config["save"] = "";
+        if (Timeout != null) config["timeout"] = Timeout;
+        var mode = voter ? "sentinel" : cluster ? "cluster" : "standalone";
+        ClusterNode[] nodes = joined ? Enumerable.Range(0, 6).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
+        var response = new NodeReadings(new("valkey", version, i, mode, null), new(version, $"run{i}", mode, 60),
+            role, Secondary ? OperatorCredentialUsed.Secondary : OperatorCredentialUsed.Primary, "digest", users,
+            config, voter || cluster ? Id(i) : null,
+            Replication: new("replication", "test", 100, 95, "up", 1, false, upstream, 0, null,
+                [new(new(Ip(i ^ 1), 6379), "online", 95, 1)]),
+            Memory: new(Used, Used, 100),
+            Cluster: cluster ? new(new(joined ? "ok" : "fail", joined ? 16384 : 0, joined ? 16384 : 0, 0,
+                Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,
+            Sentinel: voter ? new(1, false, null, 0) : null, Voter: voter ? ObservationFixture.Vote(Ip(0)) : null);
+        return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Known(response));
+    }
+
+    internal void PromoteReplica()
+    {
+        Failover = true;
+        Wire.Nodes = Enumerable.Range(0, 6).Select(i => Node(i, true)).ToArray();
+    }
+
+    public void Dispose()
+    {
+        metrics.Dispose();
+        Registry.Dispose();
+    }
+}

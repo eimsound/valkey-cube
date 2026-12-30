@@ -5,13 +5,80 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
+  - ''
+  resources:
+  - configmaps
+  - persistentvolumeclaims
+  - pods
+  - secrets
+  - services
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
+  - cert-manager.io
+  resources:
+  - certificates
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - monitoring.coreos.com
+  resources:
+  - servicemonitors
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - valkey.valkey-cube.io
   resources:
   - valkeybackups
-  - valkeyclusters
   - valkeyrestores
   - valkeyscheduledbackups
-  - valkeysentinels
   - valkeyusers
   verbs:
   - create
@@ -36,12 +103,28 @@ rules:
   - valkey.valkey-cube.io
   resources:
   - valkeybackups/status
-  - valkeyclusters/status
   - valkeyrestores/status
   - valkeyscheduledbackups/status
-  - valkeysentinels/status
   - valkeyusers/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyclusters
+  - valkeysentinels
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyclusters/status
+  - valkeysentinels/status
+  verbs:
+  - get
+  - patch

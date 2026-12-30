@@ -12,72 +12,51 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-*/using ControllerRuntime;
+*/
 using ControllerRuntime.Client;
 using ControllerRuntime.Manager;
 using ControllerRuntime.Reconcile;
+using ControllerRuntime.Recorder;
 using KubeMachinery.Annotations;
-using KubeMachinery.Meta;
 using KubeMachinery.Schema;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Execution;
+using ValkeyCube.Metrics;
+using ValkeyCube.Observation;
 
 namespace ValkeyCube.Controllers;
 
-using ValkeyCluster = global::ValkeyCube.Api.V1alpha1.ValkeyCluster;
-
-/// <summary>
-/// Reconciles <see cref="ValkeyCluster"/> objects.
-/// </summary>
-[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters"], Verbs = ["get", "list", "watch", "create", "update", "patch", "delete"])]
-[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters/status"], Verbs = ["get", "update", "patch"])]
+[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters"], Verbs = ["get", "list", "watch", "patch"])]
+[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters/status"], Verbs = ["get", "patch"])]
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters/finalizers"], Verbs = ["update"])]
+[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyusers"], Verbs = ["get", "list", "watch"])]
+[KubebuilderRbac(Groups = [""], Resources = ["pods", "persistentvolumeclaims", "services", "secrets", "configmaps"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]
+[KubebuilderRbac(Groups = [""], Resources = ["pods/eviction"], Verbs = ["create"])]
+[KubebuilderRbac(Groups = [""], Resources = ["nodes"], Verbs = ["get", "list", "watch"])]
+[KubebuilderRbac(Groups = [""], Resources = ["events"], Verbs = ["create", "patch"])]
+[KubebuilderRbac(Groups = ["policy"], Resources = ["poddisruptionbudgets"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]
+[KubebuilderRbac(Groups = ["cert-manager.io"], Resources = ["certificates"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]
+[KubebuilderRbac(Groups = ["monitoring.coreos.com"], Resources = ["servicemonitors"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]
 public sealed class ValkeyClusterReconciler : IReconciler
 {
-    private readonly IKubeClient _client;
-    private readonly Scheme _scheme;
-    private readonly ILogger<ValkeyClusterReconciler> _logger;
+    private readonly TopologyReconciler<ValkeyCluster> topology;
 
-    public ValkeyClusterReconciler(
-        IKubeClient client,
-        Scheme scheme,
-        ILogger<ValkeyClusterReconciler>? logger = null)
+    public ValkeyClusterReconciler(IKubeClient client, Scheme scheme,
+        ILogger<ValkeyClusterReconciler>? logger = null, IReader? apiReader = null,
+        OperationStateMachine? stateMachine = null, TransitionExecutor? executor = null,
+        IValkeyNodeProbe? probe = null, IRestMapper? restMapper = null, IEventRecorder? eventRecorder = null,
+        ValkeyOperatorMetrics? metrics = null, TimeProvider? timeProvider = null, IValkeyExecutionTransport? transport = null)
     {
-        _client = client ?? throw new ArgumentNullException(nameof(client));
-        _scheme = scheme ?? throw new ArgumentNullException(nameof(scheme));
-        _logger = logger ?? NullLogger<ValkeyClusterReconciler>.Instance;
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(scheme);
+        var reader = apiReader ?? client;
+        executor ??= new(stateMachine ?? new(client, timeProvider), transport ?? new LiveValkeyExecutionTransport(reader));
+        topology = new(client, reader, executor, probe, restMapper, eventRecorder, metrics, timeProvider, logger);
     }
 
-    public async Task<ReconcileResult> ReconcileAsync(
-        ReconcileRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ValkeyCluster resource;
-        try
-        {
-            resource = await _client.GetAsync<ValkeyCluster>(request.NamespacedName, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex))
-        {
-            _logger.LogInformation("ValkeyCluster {Key} not found; ignoring since object must be deleted.", request.NamespacedName);
-            return ReconcileResult.Empty;
-        }
+    public Task<ReconcileResult> ReconcileAsync(ReconcileRequest request, CancellationToken cancellationToken = default) =>
+        topology.ReconcileAsync(request, cancellationToken);
 
-        _logger.LogInformation("Reconciling ValkeyCluster {Key}", NamespacedName.FromObject(resource));
-
-        // TODO(user): your logic here
-        _ = _scheme;
-
-        return ReconcileResult.Empty;
-    }
-
-    public void SetupWithManager(IManager mgr)
-    {
-        ArgumentNullException.ThrowIfNull(mgr);
-
-        Ctrl.NewControllerManagedBy(mgr)
-            .For<ValkeyCluster>()
-            .Named("valkeycluster")
-            .Complete(this);
-    }
+    public void SetupWithManager(IManager mgr) => topology.SetupWithManager(mgr, this);
 }

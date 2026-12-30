@@ -23,6 +23,9 @@ using KubeMachinery.Schema;
 using Microsoft.Extensions.Logging;
 using ValkeyV1alpha1 = ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
+using ValkeyCube.Execution;
+using ValkeyCube.Metrics;
+using ValkeyCube.Observation;
 using ValkeyV1alpha1Webhooks = ValkeyCube.Webhooks.V1alpha1;
 // +kubebuilder:scaffold:imports
 
@@ -193,17 +196,28 @@ if (webhookDrainDelay > TimeSpan.Zero && shutdownBudget > managerOptions.Gracefu
     managerOptions.GracefulShutdownTimeout = shutdownBudget;
 }
 
+MetricsRegistry.Default.AddMeter(ValkeyOperatorMetrics.MeterName);
 await using var mgr = Ctrl.NewManager(Ctrl.GetConfig(), managerOptions);
+
+var stateMachine = new OperationStateMachine(mgr.Client);
+using var nodeProbe = new LiveValkeyNodeProbe();
+var executionTransport = new LiveValkeyExecutionTransport(mgr.Client);
+var executor = new TransitionExecutor(stateMachine, executionTransport);
+using var operatorMetrics = new ValkeyOperatorMetrics();
 
 new ValkeyClusterReconciler(
     mgr.Client,
     mgr.Scheme,
-    mgr.LoggerFactory.CreateLogger<ValkeyClusterReconciler>())
+    mgr.LoggerFactory.CreateLogger<ValkeyClusterReconciler>(),
+    mgr.ApiReader, stateMachine, executor, nodeProbe, mgr.RestMapper,
+    mgr.GetEventRecorderFor("valkeycluster-controller"), operatorMetrics)
     .SetupWithManager(mgr);
 new ValkeySentinelReconciler(
     mgr.Client,
     mgr.Scheme,
-    mgr.LoggerFactory.CreateLogger<ValkeySentinelReconciler>())
+    mgr.LoggerFactory.CreateLogger<ValkeySentinelReconciler>(),
+    mgr.ApiReader, stateMachine, executor, nodeProbe, mgr.RestMapper,
+    mgr.GetEventRecorderFor("valkeysentinel-controller"), operatorMetrics)
     .SetupWithManager(mgr);
 new ValkeyUserReconciler(
     mgr.Client,
