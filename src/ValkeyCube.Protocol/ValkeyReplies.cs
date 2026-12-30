@@ -5,11 +5,17 @@ namespace ValkeyCube.Protocol;
 
 public sealed record HelloInfo(string Server, Version Version, long Id, string Mode, string? Role);
 public sealed record ServerInfo(Version Version, string RunId, string Mode, long UptimeSeconds);
+public sealed record ReplicationPeerStatus(ValkeyEndpoint Endpoint, string State, long? Offset, long? LagSeconds);
 public sealed record ReplicationInfo(string Role, string ReplicationId, long PrimaryOffset, long? ReplicaOffset,
-    string? PrimaryLinkStatus, long ConnectedReplicas, bool? SyncInProgress);
+    string? PrimaryLinkStatus, long ConnectedReplicas, bool? SyncInProgress,
+    ValkeyEndpoint? PrimaryEndpoint, long? PrimaryLastIoSecondsAgo, long? PrimaryLinkDownSinceSeconds,
+    IReadOnlyList<ReplicationPeerStatus> ConnectedReplicaPeers);
 public sealed record PersistenceInfo(bool Loading, bool AofEnabled, bool Saving, bool Rewriting, string LastSaveStatus, string LastAofWriteStatus);
-public sealed record TlsInfo(string ServerSerial, long ServerExpiresInSeconds, string ClientSerial, string CaSerial);
-public sealed record MemoryInfo(long UsedMemory, long UsedMemoryRss, long MaxMemory);
+public sealed record TlsInfo(string? ServerSerial, long? ServerExpiresInSeconds, string? ClientSerial, string? CaSerial);
+public sealed record SentinelInfo(long Masters, bool Tilt, long? TiltSinceSeconds, long RunningScripts);
+public sealed record AclUserInfo(bool Enabled, IReadOnlyList<string> Flags, IReadOnlyList<string> PasswordHashes,
+    string Commands, string Keys, string Channels, IReadOnlyList<IReadOnlyDictionary<string, string>> Selectors);
+public sealed record MemoryInfo(long UsedMemory, long UsedMemoryRss, long? MaxMemory);
 public sealed record ValkeyInfo(IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Sections)
 {
     public ServerInfo Server
@@ -26,10 +32,45 @@ public sealed record ValkeyInfo(IReadOnlyDictionary<string, IReadOnlyDictionary<
         get
         {
             var s = Section("Replication");
-            return new(Field(s, "role"), Field(s, "master_replid"), Numeric(s, "master_repl_offset"),
-                s.ContainsKey("slave_repl_offset") ? Numeric(s, "slave_repl_offset") : null,
-                s.GetValueOrDefault("master_link_status"), Numeric(s, "connected_slaves"),
-                s.ContainsKey("master_sync_in_progress") ? Flag(s, "master_sync_in_progress") : null);
+            string role = Field(s, "role");
+            var primary = role == "slave" && s.TryGetValue("master_host", out var host) && host.Length > 0
+                && s.TryGetValue("master_port", out var port) ? new ValkeyEndpoint(host, ParseInt(port)) : null;
+            long count = Numeric(s, "connected_slaves");
+            List<ReplicationPeerStatus> peers = [];
+            for (int i = 0; i < count; i++)
+                peers.Add(ParsePeer(Field(s, "slave" + Number(i))));
+            return new(role, Field(s, "master_replid"), Numeric(s, "master_repl_offset"),
+                OptionalNumber(s, "slave_repl_offset"), s.GetValueOrDefault("master_link_status"), count,
+                s.ContainsKey("master_sync_in_progress") ? Flag(s, "master_sync_in_progress") : null,
+                primary, OptionalNumber(s, "master_last_io_seconds_ago"), OptionalNumber(s, "master_link_down_since_seconds"), peers);
+        }
+    }
+
+    private static long? OptionalNumber(IReadOnlyDictionary<string, string> fields, string key) =>
+        fields.TryGetValue(key, out var value) ? ParseLong(value) switch { -1 => null, var n => n } : null;
+
+    private static ReplicationPeerStatus ParsePeer(string text)
+    {
+        Dictionary<string, string> fields = [];
+        foreach (string part in text.Split(','))
+        {
+            int separator = part.IndexOf('=');
+            if (separator <= 0 || !fields.TryAdd(part[..separator], part[(separator + 1)..]))
+                throw Invalid("replication peer");
+        }
+        return new(new(Field(fields, "ip"), ParseInt(Field(fields, "port"))), Field(fields, "state"),
+            Numeric(fields, "offset") switch { -1 => null, var n => n },
+            Numeric(fields, "lag") switch { < 0 => null, var n => n });
+    }
+
+    public SentinelInfo? Sentinel
+    {
+        get
+        {
+            if (!Sections.TryGetValue("Sentinel", out var s)) return null;
+            bool tilt = Flag(s, "sentinel_tilt");
+            return new(Numeric(s, "sentinel_masters"), tilt, tilt ? OptionalNumber(s, "sentinel_tilt_since_seconds") : null,
+                Numeric(s, "sentinel_running_scripts"));
         }
     }
 
@@ -43,16 +84,27 @@ public sealed record ValkeyInfo(IReadOnlyDictionary<string, IReadOnlyDictionary<
         }
     }
 
-    public TlsInfo? Tls => Sections.TryGetValue("TLS", out var s) && s.Count != 0
-        ? new(Field(s, "tls_server_cert_serial"), Numeric(s, "tls_server_cert_expires_in_seconds"),
-            Field(s, "tls_client_cert_serial"), Field(s, "tls_ca_cert_serial")) : null;
+    public TlsInfo? Tls
+    {
+        get
+        {
+            if (!Sections.TryGetValue("TLS", out var s)) return null;
+            string? Serial(string key) => s.TryGetValue(key, out var value) && value.Length > 0 &&
+                !value.Equals("none", StringComparison.OrdinalIgnoreCase) ? value : null;
+            string? server = Serial("tls_server_cert_serial");
+            string? client = Serial("tls_client_cert_serial");
+            string? ca = Serial("tls_ca_cert_serial");
+            if (server == null && client == null && ca == null) return null;
+            return new(server, server == null ? null : Numeric(s, "tls_server_cert_expires_in_seconds"), client, ca);
+        }
+    }
 
     public MemoryInfo Memory
     {
         get
         {
             var s = Section("Memory");
-            return new(Numeric(s, "used_memory"), Numeric(s, "used_memory_rss"), Numeric(s, "maxmemory"));
+            return new(Numeric(s, "used_memory"), Numeric(s, "used_memory_rss"), Numeric(s, "maxmemory") switch { 0 => null, var n => n });
         }
     }
 
@@ -95,10 +147,11 @@ public sealed record ClusterInfo(string State, long SlotsAssigned, long SlotsOk,
     IReadOnlyDictionary<string, string> Fields);
 public sealed record ClusterNode(string Id, string Address, string[] Flags, string? PrimaryId, long Epoch, string LinkState,
     IReadOnlyList<SlotRange> Slots, IReadOnlyList<string> Transitions);
-public sealed record ShardNode(string Id, string Role, string Ip, int? Port, int? TlsPort, string Health, long ReplicationOffset);
+public sealed record ShardNode(string Id, string Role, string? Ip, int? Port, int? TlsPort, string Health,
+    long ReplicationOffset, string? Endpoint, string? Hostname);
 public sealed record ClusterShard(string Id, IReadOnlyList<SlotRange> Slots, IReadOnlyList<ShardNode> Nodes);
-public sealed record SlotMigration(string Name, string Operation, string SlotRanges, string SourceNode,
-    string TargetNode, string State, string Message, IReadOnlyDictionary<string, string> Fields);
+public sealed record SlotMigration(string Name, string Operation, IReadOnlyList<SlotRange> SlotRanges, string SourceNode,
+    string TargetNode, string State, string? Message, IReadOnlyDictionary<string, string> Fields);
 public sealed record SentinelInstance(string Name, ValkeyEndpoint Endpoint, string[] Flags, IReadOnlyDictionary<string, string> Fields);
 
 internal static class ValkeyReplies
@@ -145,6 +198,19 @@ internal static class ValkeyReplies
     internal static Dictionary<string, string> Fields(Resp3Value v) => Map(v).ToDictionary(x => x.Key, x => Text(x.Value));
     internal static ValkeyEndpoint Address(Resp3Value host, Resp3Value port) => new(Text(host), ParseInt(Text(port)));
 
+    internal static AclUserInfo? ParseAclUser(Resp3Value reply)
+    {
+        if (reply.Unwrap() is Resp3Value.Null) return null;
+        var fields = Map(reply);
+        Resp3Value Get(string key) => fields.GetValueOrDefault(key)?.Unwrap() ?? throw Invalid(key);
+        var values = Get("flags");
+        var flags = (values is Resp3Value.Set set ? set.Items : Items(values)).Select(Text).ToArray();
+        var hashes = Items(Get("passwords")).Select(Text).ToArray();
+        if (hashes.Any(h => h.Length != 64 || !h.All(char.IsAsciiHexDigit))) throw Invalid("ACL password hash");
+        return new(flags.Contains("on"), flags, hashes, Text(Get("commands")), Text(Get("keys")),
+            Text(Get("channels")), Items(Get("selectors")).Select(Fields).ToArray());
+    }
+
     internal static RoleInfo ParseRole(Resp3Value reply)
     {
         var args = Items(reply);
@@ -170,12 +236,27 @@ internal static class ValkeyReplies
         foreach (string part in parts.Skip(8))
         {
             if (part.StartsWith('[') && part.EndsWith(']')) { transitions.Add(part); continue; }
-            var range = part.Split('-');
-            if (range.Length > 2) throw Invalid("slot");
-            slots.Add(new SlotRange(ParseInt(range[0]), ParseInt(range[^1])).Checked());
+            slots.Add(ParseSlotRange(part));
         }
         return new(parts[0], parts[1], parts[2].Split(','), parts[3] == "-" ? null : parts[3],
             ParseLong(parts[6]), parts[7], slots, transitions);
+    }
+
+    private static SlotRange ParseSlotRange(string part)
+    {
+        var range = part.Split('-');
+        if (range.Length > 2) throw Invalid("slot");
+        return new SlotRange(ParseInt(range[0]), ParseInt(range[^1])).Checked();
+    }
+
+    internal static SlotMigration ParseMigration(Resp3Value value)
+    {
+        var f = Fields(value);
+        var ranges = Field(f, "slot_ranges").Split([' ', ','], StringSplitOptions.RemoveEmptyEntries)
+            .Select(ParseSlotRange).ToArray();
+        string message = Field(f, "message");
+        return new(Field(f, "name"), Field(f, "operation"), ranges, Field(f, "source_node"),
+            Field(f, "target_node"), Field(f, "state"), message.Length == 0 ? null : message, f);
     }
 
     internal static ClusterShard ParseShard(Resp3Value value)
@@ -192,8 +273,13 @@ internal static class ValkeyReplies
             var n = Map(node);
             string Required(string key) => Text(n.GetValueOrDefault(key) ?? throw Invalid(key));
             int? Port(string key) => n.TryGetValue(key, out var port) ? ParseInt(Text(port)) : null;
-            return new ShardNode(Required("id"), Required("role"), Required("ip"), Port("port"), Port("tls-port"),
-                Required("health"), ParseLong(Required("replication-offset")));
+            string? Optional(string key) => n.GetValueOrDefault(key)?.Unwrap() switch
+            {
+                null or Resp3Value.Null => null,
+                var item => Text(item) is { Length: > 0 } text ? text : null
+            };
+            return new ShardNode(Required("id"), Required("role"), Optional("ip"), Port("port"), Port("tls-port"),
+                Required("health"), ParseLong(Required("replication-offset")), Optional("endpoint"), Optional("hostname"));
         }).ToArray());
     }
 
