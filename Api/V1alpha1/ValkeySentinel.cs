@@ -80,7 +80,7 @@ public sealed partial class ValkeySentinelSpec
     /// </summary>
     [JsonPropertyName("quorum")]
     [KubebuilderDefault(2)]
-    [KubebuilderValidation(Minimum = 2, Maximum = 5)]
+    [KubebuilderValidation(Minimum = 2, Maximum = 9)]
     public int Quorum { get; set; } = 2;
 
     [JsonPropertyName("downAfterMilliseconds")]
@@ -93,30 +93,42 @@ public sealed partial class ValkeySentinelSpec
     [KubebuilderValidation(Minimum = 5000, Maximum = 600000)]
     public int FailoverTimeoutMilliseconds { get; set; } = 60000;
 
+    [JsonPropertyName("parallelSyncs")]
+    [KubebuilderDefault(1)]
+    [KubebuilderValidation(Minimum = 1, Maximum = 16)]
+    public int ParallelSyncs { get; set; } = 1;
+
+    // +kubebuilder:default={}
     [JsonPropertyName("pod")]
     public ValkeyPodSpec Pod { get; set; } = new();
 
     [JsonPropertyName("sentinelPod")]
     public ValkeyPodSpec? SentinelPod { get; set; }
 
+    // +kubebuilder:default={}
     [JsonPropertyName("storage")]
     public ValkeyStorageSpec Storage { get; set; } = new();
 
     [JsonPropertyName("sentinelStorage")]
     public ValkeyStorageSpec? SentinelStorage { get; set; }
 
+    // +kubebuilder:default={}
     [JsonPropertyName("persistence")]
     public ValkeyPersistenceSpec Persistence { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("tls")]
     public ValkeyTlsSpec Tls { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("metrics")]
     public ValkeyMetricsSpec Metrics { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("placement")]
     public ValkeyPlacementSpec Placement { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("maintenance")]
     public ValkeyMaintenanceSpec Maintenance { get; set; } = new();
 

@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+using System.Text.Json.Nodes;
 using ControllerRuntime.Client;
 using k8s.Models;
 using KubeMachinery.Apply.Builtins.Autoscaling.V1;
@@ -33,13 +34,13 @@ public sealed class CrdContractTests
         return scheme;
     }
 
-    private static string ResolveCrdPath(string fileName)
+    private static string ResolveConfigDirectory()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "config", "crd", "bases", fileName);
-            if (File.Exists(candidate))
+            var candidate = Path.Combine(dir.FullName, "config");
+            if (Directory.Exists(Path.Combine(candidate, "crd", "bases")))
             {
                 return candidate;
             }
@@ -47,7 +48,115 @@ public sealed class CrdContractTests
             dir = dir.Parent;
         }
 
-        throw new FileNotFoundException($"Could not locate generated CRD '{fileName}'.");
+        throw new DirectoryNotFoundException("Could not locate config/crd/bases.");
+    }
+
+    private static string ResolveCrdPath(string fileName) =>
+        Path.Combine(ResolveConfigDirectory(), "crd", "bases", fileName);
+
+    [Fact]
+    public void GeneratedCrds_DoNotUseForbiddenUniqueItems()
+    {
+        var files = Directory.GetFiles(ResolveCrdPath(""), "*.yaml");
+        Assert.NotEmpty(files);
+        foreach (var file in files)
+        {
+            Assert.DoesNotContain("uniqueItems: true", File.ReadAllText(file), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Samples_SatisfyGeneratedRequiredFieldsAndLoadIntoFakeClient()
+    {
+        var files = Directory.GetFiles(Path.Combine(ResolveConfigDirectory(), "samples"), "valkey_*.yaml");
+        Assert.Equal(6, files.Length);
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            var sample = UnstructuredObject.FromYaml(await File.ReadAllTextAsync(file));
+            Assert.True(kinds.Add(sample.Kind));
+            var path = ResolveCrdPath($"valkey.valkey-cube.io_{sample.Kind.ToLowerInvariant()}s.yaml");
+            var yaml = await File.ReadAllTextAsync(path);
+            var crd = UnstructuredObject.FromYaml(yaml).Content["spec"]!;
+            Assert.Equal(sample.Kind, crd["names"]!["kind"]!.GetValue<string>());
+            var version = crd["versions"]![0]!;
+            Assert.Equal(sample.ApiVersion, $"{crd["group"]}/{version["name"]}");
+
+            // Check omissions before typed deserialization can supply C# initializers.
+            AssertRequiredFields(sample.Content, version["schema"]!["openAPIV3Schema"]!, sample.Kind);
+            var client = new FakeClientBuilder().WithScheme(CreateScheme()).WithCrdYaml(yaml).Build();
+            sample.Namespace = "default";
+            await client.CreateAsync(sample);
+        }
+    }
+
+    private static void AssertRequiredFields(JsonNode value, JsonNode schema, string path)
+    {
+        if (schema["required"] is JsonArray required)
+        {
+            foreach (var field in required)
+            {
+                Assert.True(value[field!.GetValue<string>()] is not null, $"Missing {path}.{field}");
+            }
+        }
+
+        if (schema["properties"] is JsonObject properties)
+        {
+            foreach (var (key, child) in properties)
+            {
+                if (value[key] is { } item)
+                {
+                    AssertRequiredFields(item, child!, $"{path}.{key}");
+                }
+            }
+        }
+    }
+
+    private static JsonNode ReadSpecSchema(string resource)
+    {
+        var yaml = File.ReadAllText(ResolveCrdPath($"valkey.valkey-cube.io_{resource}.yaml"));
+        var version = UnstructuredObject.FromYaml(yaml).Content["spec"]!["versions"]![0]!;
+        return version["schema"]!["openAPIV3Schema"]!["properties"]!["spec"]!;
+    }
+
+    [Theory]
+    [InlineData("valkeyclusters")]
+    [InlineData("valkeysentinels")]
+    public void TopologyCrds_DefaultNestedObjectsAndRequireBootstrapRestoreName(string resource)
+    {
+        var spec = ReadSpecSchema(resource);
+        AssertRequiredFields(new JsonObject(), spec, "spec");
+        var fields = spec["properties"]!;
+        foreach (var key in new[] { "pod", "storage", "persistence", "tls", "metrics", "placement", "maintenance" })
+        {
+            Assert.Empty(fields[key]!["default"]!.AsObject());
+        }
+
+        var placement = fields["placement"]!["properties"]!;
+        Assert.Empty(placement["failback"]!["default"]!.AsObject());
+        Assert.Equal("set", placement["preferredZones"]!["x-kubernetes-list-type"]!.GetValue<string>());
+        Assert.Empty(fields["storage"]!["properties"]!["retentionPolicy"]!["default"]!.AsObject());
+        Assert.Equal("restoreName", Assert.Single(fields["bootstrap"]!["required"]!.AsArray())!.GetValue<string>());
+    }
+
+    [Fact]
+    public void SentinelCrd_AllowsFullQuorumAndBoundsParallelSyncs()
+    {
+        var fields = ReadSpecSchema("valkeysentinels")["properties"]!;
+        Assert.Equal("9", fields["quorum"]!["maximum"]!.ToString());
+        var syncs = fields["parallelSyncs"]!;
+        Assert.Equal("1", syncs["default"]!.ToString());
+        Assert.Equal("1", syncs["minimum"]!.ToString());
+        Assert.Equal("16", syncs["maximum"]!.ToString());
+    }
+
+    [Fact]
+    public void ConfigDefaults_UseRawRespValuesAndPerPrimaryParallelSyncs()
+    {
+        Assert.Empty(ValkeyConfigSchema.AllowedDataDirectives["notify-keyspace-events"].DefaultValue92);
+        Assert.False(ValkeyConfigSchema.TryGetSentinelRule("sentinel parallel-syncs", out _));
+        Assert.Equal(1, new ValkeySentinelSpec().ParallelSyncs);
+        Assert.Equal(16, ValkeySentinelSpecApplyConfiguration.Create().WithParallelSyncs(16).ParallelSyncs);
     }
 
     [Fact]

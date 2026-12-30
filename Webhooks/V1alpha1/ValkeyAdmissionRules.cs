@@ -42,16 +42,21 @@ internal static class ValkeyAdmissionRules
         "probe"
     };
 
+    private static readonly HashSet<string> RedisRepositories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "redis", "redis-stack", "redis-stack-server", "redis-server"
+    };
+
     private static readonly string[] ForbiddenAclPrefixes =
     [
-        "+@all", "+@admin", "+@dangerous", "+@module",
+        "+@all", "+@admin", "+@dangerous", "+@module", "+@slow",
         "+acl", "+config", "+cluster", "+sentinel",
         "+module", "+shutdown", "+debug", "+replicaof",
         "+slaveof", "+failover", "+migrate", "+psync",
         "+sync", "+replconf", "+bgsave", "+bgrewriteaof",
         "+save", "+flushall", "+flushdb", "+swapdb",
         "+client|kill", "+client|pause", "+client|unpause",
-        "resetpass", "nopass", "reset", "on", "off"
+        "allcommands", "clearselectors", "resetpass", "nopass", "reset", "on", "off"
     ];
 
     public static void ValidateClusterNameBudget(string? name, bool isCluster)
@@ -67,13 +72,19 @@ internal static class ValkeyAdmissionRules
             throw new InvalidOperationException(
                 $"metadata.name '{name}' length ({name.Length}) exceeds maximum {maxBase} characters required to keep generated Pod and headless Service DNS labels within 63 characters.");
         }
+
+        if (!char.IsAsciiLetterLower(name[0]) || name[^1] == '-' ||
+            name.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
+        {
+            throw new InvalidOperationException("metadata.name must be an RFC 1035 DNS label starting with a lowercase letter.");
+        }
     }
 
     public static void ValidateValkey92Image(string? image, string fieldPath)
     {
-        if (string.IsNullOrWhiteSpace(image))
+        if (string.IsNullOrEmpty(image) || image.Any(char.IsWhiteSpace))
         {
-            throw new InvalidOperationException($"{fieldPath} must not be empty.");
+            throw new InvalidOperationException($"{fieldPath} must not be empty or contain whitespace.");
         }
 
         var withoutDigest = image.Split('@')[0];
@@ -83,7 +94,7 @@ internal static class ValkeyAdmissionRules
         var tagPart = lastColon > lastSlash ? withoutDigest[(lastColon + 1)..] : null;
 
         var repoName = lastSlash >= 0 ? repoPart[(lastSlash + 1)..] : repoPart;
-        if (repoName.Equals("redis", StringComparison.OrdinalIgnoreCase))
+        if (RedisRepositories.Contains(repoName))
         {
             throw new InvalidOperationException(
                 $"{fieldPath} references '{image}'; valkey-cube targets Valkey 9.2+ exclusively and does not support Redis images.");
@@ -108,7 +119,8 @@ internal static class ValkeyAdmissionRules
 
     public static void ValidateTlsSpec(ValkeyTlsSpec? tls, string fieldPath)
     {
-        if (tls is null || !tls.Enabled)
+        tls ??= new ValkeyTlsSpec();
+        if (!tls.Enabled)
         {
             return;
         }
@@ -209,9 +221,18 @@ internal static class ValkeyAdmissionRules
     /// </summary>
     public static void ValidateClusterZoneQuorum(int shards, int replicasPerShard, ValkeyPlacementSpec? placement)
     {
-        if (placement is null || !placement.StrictZoneQuorum || placement.PreferredZones is null || placement.PreferredZones.Count < 2)
+        if (placement is null || !placement.StrictZoneQuorum || placement.PreferredZones is null || placement.PreferredZones.Count == 0)
         {
             return;
+        }
+
+        var distinctZones = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var zone in placement.PreferredZones)
+        {
+            if (string.IsNullOrWhiteSpace(zone) || !distinctZones.Add(zone))
+            {
+                throw new InvalidOperationException("spec.placement.preferredZones must contain distinct, non-blank zones.");
+            }
         }
 
         var zones = placement.PreferredZones.Count;
@@ -238,14 +259,14 @@ internal static class ValkeyAdmissionRules
         ValkeyOperationRecord? activeOperation,
         string fieldPath)
     {
-        if (oldPolicy is null || newPolicy is null || !IsOperationActive(activeOperation))
+        if (newPolicy is null || !IsOperationActive(activeOperation))
         {
             return;
         }
 
-        if (EscalatedToDelete(oldPolicy.WhenScaled, newPolicy.WhenScaled) ||
-            EscalatedToDelete(oldPolicy.WhenDeleted, newPolicy.WhenDeleted) ||
-            EscalatedToDelete(oldPolicy.WhenReplaced, newPolicy.WhenReplaced))
+        if (EscalatedToDelete(oldPolicy?.WhenScaled, newPolicy.WhenScaled) ||
+            EscalatedToDelete(oldPolicy?.WhenDeleted, newPolicy.WhenDeleted) ||
+            EscalatedToDelete(oldPolicy?.WhenReplaced, newPolicy.WhenReplaced))
         {
             throw new InvalidOperationException(
                 $"{fieldPath}: cannot escalate PVC retention policy from Retain to Delete while operation '{activeOperation?.Id}' ({activeOperation?.Phase}) is active.");
@@ -278,10 +299,16 @@ internal static class ValkeyAdmissionRules
                 throw new InvalidOperationException("spec.aclRules must not contain empty values or control characters.");
             }
 
-            if (rawRule.Any(char.IsWhiteSpace))
+            if (rawRule.Any(c => char.IsWhiteSpace(c) || c is '(' or ')' or '"' or '\'' or '\\'))
             {
                 throw new InvalidOperationException(
-                    $"spec.aclRules token '{rawRule}' must be a single ACL token without whitespace.");
+                    "spec.aclRules tokens must not contain whitespace, parentheses, quotes or backslashes.");
+            }
+
+            // Block the whole command grant while allowing safe subcommands such as +client|setname.
+            if (rawRule.Equals("+client", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("spec.aclRules must not grant unrestricted CLIENT access.");
             }
 
             if (rawRule.StartsWith('>') || rawRule.StartsWith('<') || rawRule.StartsWith('#') || rawRule.StartsWith('!'))
@@ -308,7 +335,7 @@ internal static class ValkeyAdmissionRules
         op.Phase is not (null or ValkeyOperationPhases.Succeeded or ValkeyOperationPhases.Failed);
 
     private static bool EscalatedToDelete(string? oldVal, string? newVal) =>
-        string.Equals(oldVal, ValkeyRetentionPolicies.Retain, StringComparison.Ordinal) &&
+        oldVal is null or ValkeyRetentionPolicies.Retain &&
         string.Equals(newVal, ValkeyRetentionPolicies.Delete, StringComparison.Ordinal);
 
     private static bool TryParseLeadingSemver(string tag, out int major, out int? minor)

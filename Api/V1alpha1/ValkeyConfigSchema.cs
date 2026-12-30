@@ -84,7 +84,7 @@ public static class ValkeyConfigSchema
             ["set-max-listpack-value"] = new("set-max-listpack-value", ValkeyConfigMergeKind.DynamicScalar, "64"),
             ["zset-max-listpack-entries"] = new("zset-max-listpack-entries", ValkeyConfigMergeKind.DynamicScalar, "128"),
             ["zset-max-listpack-value"] = new("zset-max-listpack-value", ValkeyConfigMergeKind.DynamicScalar, "64"),
-            ["notify-keyspace-events"] = new("notify-keyspace-events", ValkeyConfigMergeKind.DynamicScalar, "\"\""),
+            ["notify-keyspace-events"] = new("notify-keyspace-events", ValkeyConfigMergeKind.DynamicScalar, ""),
             ["slowlog-log-slower-than"] = new("slowlog-log-slower-than", ValkeyConfigMergeKind.DynamicScalar, "10000"),
             ["slowlog-max-len"] = new("slowlog-max-len", ValkeyConfigMergeKind.DynamicScalar, "128"),
             ["commandlog-execution-slower-than"] = new("commandlog-execution-slower-than", ValkeyConfigMergeKind.DynamicScalar, "10000"),
@@ -108,7 +108,6 @@ public static class ValkeyConfigSchema
         new(StringComparer.OrdinalIgnoreCase)
         {
             ["loglevel"] = new("loglevel", ValkeyConfigMergeKind.DynamicScalar, "notice"),
-            ["sentinel parallel-syncs"] = new("sentinel parallel-syncs", ValkeyConfigMergeKind.DynamicScalar, "1"),
             ["sentinel deny-scripts-reconfig"] = new("sentinel deny-scripts-reconfig", ValkeyConfigMergeKind.StaticScalar, "yes"),
         };
 

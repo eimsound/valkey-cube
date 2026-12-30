@@ -913,6 +913,7 @@ namespace ValkeyCube.Api.V1alpha1
             target.Quorum = this.Quorum;
             target.DownAfterMilliseconds = this.DownAfterMilliseconds;
             target.FailoverTimeoutMilliseconds = this.FailoverTimeoutMilliseconds;
+            target.ParallelSyncs = this.ParallelSyncs;
             target.Pod = (this.Pod is null ? null! : this.Pod.DeepCopy());
             target.SentinelPod = (this.SentinelPod is null ? null! : this.SentinelPod.DeepCopy());
             target.Storage = (this.Storage is null ? null! : this.Storage.DeepCopy());

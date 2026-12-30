@@ -49,6 +49,13 @@ public sealed class ValkeyClusterWebhookTests
 
     [Theory]
     [InlineData("redis:7.2")]
+    [InlineData("redis:9.2.2")]
+    [InlineData("redis/redis-stack:latest")]
+    [InlineData("redis/redis-stack-server:latest")]
+    [InlineData("localhost:5000/cache/REDIS-SERVER:9.2.2")]
+    [InlineData("localhost:5000/valkey/valkey:9.1.0")]
+    [InlineData("valkey/val key:9.2.2")]
+    [InlineData("valkey/valkey:9.2.2\t")]
     [InlineData("valkey/valkey:8.1.0")]
     [InlineData("valkey/valkey:9.0.0")]
     [InlineData("valkey/valkey:9.1.4")]
@@ -59,6 +66,44 @@ public sealed class ValkeyClusterWebhookTests
         obj.Spec.Pod.Image = image;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(obj));
+    }
+
+    [Theory]
+    [InlineData("localhost:5000/valkey/valkey:9.2.2")]
+    [InlineData("valkey/valkey:9.2.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")]
+    public async Task ValidateCreateAsync_SupportedImage_Succeeds(string image)
+    {
+        var obj = CreateValidCluster();
+        obj.Spec.Pod.Image = image;
+        Assert.Null(await new ValkeyClusterWebhook().ValidateCreateAsync(obj));
+    }
+
+    [Fact]
+    public async Task ValidateCreateAsync_NullSections_UseDefaultsIncludingEnabledTls()
+    {
+        var webhook = new ValkeyClusterWebhook();
+        var obj = CreateValidCluster();
+        obj.Spec.Pod = null!;
+        obj.Spec.Placement = null!;
+        obj.Spec.Persistence = null!;
+        obj.Spec.Storage = null!;
+        Assert.Null(await webhook.ValidateCreateAsync(obj));
+
+        obj.Spec.Tls = null!;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(obj));
+        Assert.Contains("spec.tls", error.Message);
+    }
+
+    [Theory]
+    [InlineData("az-a")]
+    [InlineData("az-a", "az-b")]
+    [InlineData("az-a", "az-b", "az-a")]
+    [InlineData("az-a", "az-b", " ")]
+    public async Task ValidateCreateAsync_InvalidStrictZones_Rejects(params string[] zones)
+    {
+        var obj = CreateValidCluster();
+        obj.Spec.Placement.PreferredZones = [.. zones];
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new ValkeyClusterWebhook().ValidateCreateAsync(obj));
     }
 
     [Fact]
@@ -119,6 +164,37 @@ public sealed class ValkeyClusterWebhookTests
         var obj = CreateValidCluster(new string('a', 55));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(obj));
+    }
+
+    [Theory]
+    [InlineData("prod.cache")]
+    [InlineData("1-cache")]
+    [InlineData("cache-")]
+    [InlineData("Cache")]
+    public async Task ValidateCreateAsync_InvalidDnsLabel_Rejects(string name)
+    {
+        var obj = CreateValidCluster(name);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new ValkeyClusterWebhook().ValidateCreateAsync(obj));
+    }
+
+    [Fact]
+    public async Task ValidateUpdateAsync_ImplicitRetainToDeleteDuringOperation_Rejects()
+    {
+        var webhook = new ValkeyClusterWebhook();
+        var oldObj = CreateValidCluster();
+        oldObj.Status = new ValkeyClusterStatus
+        {
+            Operation = new ValkeyOperationRecord { Id = "op-1", Phase = ValkeyOperationPhases.Dispatched }
+        };
+        var newObj = CreateValidCluster();
+        newObj.Spec.Storage.RetentionPolicy.WhenDeleted = ValkeyRetentionPolicies.Delete;
+
+        oldObj.Spec.Storage.RetentionPolicy.WhenDeleted = null!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateUpdateAsync(oldObj, newObj));
+        oldObj.Spec.Storage.RetentionPolicy = null!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateUpdateAsync(oldObj, newObj));
+        oldObj.Spec.Storage = null!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateUpdateAsync(oldObj, newObj));
     }
 
     [Fact]

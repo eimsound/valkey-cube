@@ -87,14 +87,14 @@ public sealed partial class ValkeySentinelWebhook : ICustomValidator<ValkeySenti
         }
 
         ValkeyAdmissionRules.ValidateRetentionNoEscalationDuringOperation(
-            oldObj.Spec.Storage.RetentionPolicy,
-            newObj.Spec.Storage.RetentionPolicy,
+            oldObj.Spec.Storage?.RetentionPolicy,
+            newObj.Spec.Storage?.RetentionPolicy,
             oldObj.Status?.Operation,
             "spec.storage.retentionPolicy");
 
         ValkeyAdmissionRules.ValidateRetentionNoEscalationDuringOperation(
-            oldObj.Spec.SentinelStorage?.RetentionPolicy,
-            newObj.Spec.SentinelStorage?.RetentionPolicy,
+            oldObj.Spec.SentinelStorage?.RetentionPolicy ?? oldObj.Spec.Storage?.RetentionPolicy,
+            newObj.Spec.SentinelStorage?.RetentionPolicy ?? newObj.Spec.Storage?.RetentionPolicy,
             oldObj.Status?.Operation,
             "spec.sentinelStorage.retentionPolicy");
 
@@ -138,7 +138,7 @@ public sealed partial class ValkeySentinelWebhook : ICustomValidator<ValkeySenti
                 $"spec.quorum ({obj.Spec.Quorum}) must be within [{majority}, {obj.Spec.SentinelReplicas}].");
         }
 
-        ValkeyAdmissionRules.ValidateValkey92Image(obj.Spec.Pod.Image, "spec.pod.image");
+        ValkeyAdmissionRules.ValidateValkey92Image((obj.Spec.Pod ?? new()).Image, "spec.pod.image");
         if (obj.Spec.SentinelPod is not null)
         {
             ValkeyAdmissionRules.ValidateValkey92Image(obj.Spec.SentinelPod.Image, "spec.sentinelPod.image");

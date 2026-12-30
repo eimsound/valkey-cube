@@ -176,6 +176,7 @@ public sealed partial class ValkeyStorageSpec
     [KubebuilderValidation(EnumValues = [ValkeyAccessModes.ReadWriteOncePod, ValkeyAccessModes.ReadWriteOnce])]
     public string AccessMode { get; set; } = ValkeyAccessModes.ReadWriteOncePod;
 
+    // +kubebuilder:default={}
     [JsonPropertyName("retentionPolicy")]
     public ValkeyPvcRetentionPolicy RetentionPolicy { get; set; } = new();
 }
@@ -357,7 +358,7 @@ public sealed partial class ValkeyPlacementSpec
     public string TopologyKey { get; set; } = "topology.kubernetes.io/zone";
 
     [JsonPropertyName("preferredZones")]
-    [KubebuilderValidation(MaxItems = 16, UniqueItems = true)]
+    [KubebuilderValidation(MaxItems = 16, ListType = "set")]
     public List<string>? PreferredZones { get; set; }
 
     /// <summary>
@@ -384,6 +385,7 @@ public sealed partial class ValkeyPlacementSpec
     [KubebuilderValidation(MaxLength = 253)]
     public string? PriorityClassName { get; set; }
 
+    // +kubebuilder:default={}
     [JsonPropertyName("failback")]
     public ValkeyFailbackSpec Failback { get; set; } = new();
 }
@@ -408,8 +410,8 @@ public sealed partial class ValkeyMaintenanceSpec
 public sealed partial class ValkeyBootstrapSpec
 {
     [JsonPropertyName("restoreName")]
-    [KubebuilderValidation(MinLength = 1, MaxLength = 253, Pattern = "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")]
-    public string? RestoreName { get; set; }
+    [KubebuilderValidation(Required = true, MinLength = 1, MaxLength = 253, Pattern = "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")]
+    public string RestoreName { get; set; } = string.Empty;
 }
 
 /// <summary>

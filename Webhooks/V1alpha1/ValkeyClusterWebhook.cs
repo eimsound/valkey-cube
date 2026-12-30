@@ -82,8 +82,8 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
         }
 
         ValkeyAdmissionRules.ValidateRetentionNoEscalationDuringOperation(
-            oldObj.Spec.Storage.RetentionPolicy,
-            newObj.Spec.Storage.RetentionPolicy,
+            oldObj.Spec.Storage?.RetentionPolicy,
+            newObj.Spec.Storage?.RetentionPolicy,
             oldObj.Status?.Operation,
             "spec.storage.retentionPolicy");
 
@@ -115,7 +115,7 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
             throw new InvalidOperationException("spec.readReplicas must be non-negative.");
         }
 
-        ValkeyAdmissionRules.ValidateValkey92Image(obj.Spec.Pod.Image, "spec.pod.image");
+        ValkeyAdmissionRules.ValidateValkey92Image((obj.Spec.Pod ?? new()).Image, "spec.pod.image");
         ValkeyAdmissionRules.ValidateTlsSpec(obj.Spec.Tls, "spec.tls");
         ValkeyAdmissionRules.ValidatePersistenceSpec(obj.Spec.Persistence);
         ValkeyAdmissionRules.ValidateDataConfig(obj.Spec.Config, "spec.config");

@@ -56,6 +56,8 @@ spec:
                     minLength: 1
                     pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                     type: string
+                required:
+                - restoreName
                 type: object
               config:
                 additionalProperties:
@@ -83,6 +85,7 @@ spec:
                 minimum: 5000
                 type: integer
               maintenance:
+                default: {}
                 description: 'Maintenance pause gate (P05: pauses planned mutations while keeping observation active).'
                 properties:
                   paused:
@@ -93,6 +96,7 @@ spec:
                     type: string
                 type: object
               metrics:
+                default: {}
                 description: 'Prometheus Exporter sidecar settings (P03: standard oliver006/redis_exporter).'
                 properties:
                   enabled:
@@ -144,7 +148,14 @@ spec:
                         type: string
                     type: object
                 type: object
+              parallelSyncs:
+                default: 1
+                format: int32
+                maximum: 16
+                minimum: 1
+                type: integer
               persistence:
+                default: {}
                 description: Valkey on-disk persistence settings (AOF and RDB save schedules).
                 properties:
                   appendFsync:
@@ -165,9 +176,11 @@ spec:
                     type: array
                 type: object
               placement:
+                default: {}
                 description: Topology-aware scheduling and primary placement policy (P03).
                 properties:
                   failback:
+                    default: {}
                     description: Primary auto-failback stability and anti-flapping thresholds (P01).
                     properties:
                       cooldownSeconds:
@@ -220,7 +233,7 @@ spec:
                       type: string
                     maxItems: 16
                     type: array
-                    uniqueItems: true
+                    x-kubernetes-list-type: set
                   priorityClassName:
                     maxLength: 253
                     type: string
@@ -256,10 +269,9 @@ spec:
                     maxLength: 253
                     minLength: 1
                     type: string
-                required:
-                - failback
                 type: object
               pod:
+                default: {}
                 description: 'Pod container image, pull policy, and resource requests/limits.'
                 properties:
                   image:
@@ -315,7 +327,7 @@ spec:
                 default: 2
                 description: Sentinel ODOWN quorum threshold (must be a strict majority of sentinelReplicas).
                 format: int32
-                maximum: 5
+                maximum: 9
                 minimum: 2
                 type: integer
               readReplicas:
@@ -399,6 +411,7 @@ spec:
                     - ReadWriteOnce
                     type: string
                   retentionPolicy:
+                    default: {}
                     description: 'PVC retention policy across destructive lifecycle transitions (P06: Retain by default).'
                     properties:
                       whenDeleted:
@@ -429,10 +442,9 @@ spec:
                   storageClassName:
                     maxLength: 253
                     type: string
-                required:
-                - retentionPolicy
                 type: object
               storage:
+                default: {}
                 description: Persistent volume settings for stateful data or sentinel nodes.
                 properties:
                   accessMode:
@@ -442,6 +454,7 @@ spec:
                     - ReadWriteOnce
                     type: string
                   retentionPolicy:
+                    default: {}
                     description: 'PVC retention policy across destructive lifecycle transitions (P06: Retain by default).'
                     properties:
                       whenDeleted:
@@ -472,10 +485,9 @@ spec:
                   storageClassName:
                     maxLength: 253
                     type: string
-                required:
-                - retentionPolicy
                 type: object
               tls:
+                default: {}
                 description: 'TLS and mutual TLS configuration (P03: consumes standard Kubernetes TLS Secrets or cert-manager).'
                 properties:
                   autoReloadIntervalSeconds:
@@ -517,14 +529,6 @@ spec:
                     maxLength: 253
                     type: string
                 type: object
-            required:
-            - maintenance
-            - metrics
-            - persistence
-            - placement
-            - pod
-            - storage
-            - tls
             type: object
             x-kubernetes-validations:
             - message: sentinelReplicas must be an odd number

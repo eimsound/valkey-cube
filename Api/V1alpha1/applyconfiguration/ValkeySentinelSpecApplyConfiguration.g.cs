@@ -65,6 +65,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("failoverTimeoutMilliseconds")]
         public int? FailoverTimeoutMilliseconds { get; set; }
 
+        [global::System.Text.Json.Serialization.JsonPropertyName("parallelSyncs")]
+        public int? ParallelSyncs { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("pod")]
         public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? Pod { get; set; }
 
@@ -161,6 +164,12 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeySentinelSpecApplyConfiguration WithFailoverTimeoutMilliseconds(int? value)
         {
             FailoverTimeoutMilliseconds = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithParallelSyncs(int? value)
+        {
+            ParallelSyncs = value;
             return this;
         }
 

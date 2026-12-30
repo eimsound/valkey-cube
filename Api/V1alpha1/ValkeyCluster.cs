@@ -61,24 +61,31 @@ public sealed partial class ValkeyClusterSpec
     [JsonPropertyName("shardAutoscaling")]
     public ValkeyShardAutoscalingSpec? ShardAutoscaling { get; set; }
 
+    // +kubebuilder:default={}
     [JsonPropertyName("pod")]
     public ValkeyPodSpec Pod { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("storage")]
     public ValkeyStorageSpec Storage { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("persistence")]
     public ValkeyPersistenceSpec Persistence { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("tls")]
     public ValkeyTlsSpec Tls { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("metrics")]
     public ValkeyMetricsSpec Metrics { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("placement")]
     public ValkeyPlacementSpec Placement { get; set; } = new();
 
+    // +kubebuilder:default={}
     [JsonPropertyName("maintenance")]
     public ValkeyMaintenanceSpec Maintenance { get; set; } = new();
 
