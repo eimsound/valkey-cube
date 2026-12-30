@@ -145,10 +145,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         var growing = ct != null && !Bootstrap && (cs?.CurrentShards < shards.Length ||
             checkpoint is { Kind: "ShardScaleOut", Phase: "Preparing" or "Dispatched" or "Verifying" } ||
             desired.Any(d => d.Member.Role == MemberRole.Primary && (d.Seen == null || Slots(d.Seen).Count == 0)) ||
-            // Success verifies one migration batch. Seeding the last empty shard still leaves the bulk transfers.
-            checkpoint is { Kind: "ShardScaleOut", Phase: "Succeeded", SlotRanges.Count: > 0 } &&
-                Enumerable.Range(0, shards.Length).Any(i =>
-                    Slots(Primary(shards[i])).Sum(r => r.End - r.Start + 1) != Share(SlotCount, shards.Length, i)));
+            !shrinking && ct.AssignedSlotCount == SlotCount && shards.Length >= 2 && HasSlotSkew());
         var kind = restoreName != null ? "Restore" : Bootstrap ? "Bootstrap" :
             shrinking ? "ShardScaleIn" : growing ? "ShardScaleOut" :
             (cs?.ReadReplicas ?? ss?.ReadReplicas) < readers || desired.Count(d => d.Member.Tier == MemberTier.Reader && d.Seen != null) < readers ||
@@ -210,6 +207,14 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         Labels();
         if (steps.Count > 0) return Emit("ConfigSync");
         return Failback() ?? new NoOp("Desired topology converged", CanRetire);
+    }
+
+    private bool HasSlotSkew()
+    {
+        // A checkpoint covers only one batch. Any primary can hold a remainder slot.
+        var counts = desired.Where(d => d.Member.Role == MemberRole.Primary)
+            .Select(d => Slots(d.Seen!).Sum(r => r.End - r.Start + 1)).ToArray();
+        return counts.Sum() == SlotCount && counts.Max() - counts.Min() > 1;
     }
 
     private bool HasConfirmedPrimary()

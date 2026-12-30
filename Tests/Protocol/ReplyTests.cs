@@ -77,6 +77,26 @@ public sealed class ReplyTests
         await peer;
     }
 
+    [Theory]
+    [InlineData("IMPORT", "source_node", "target_node")]
+    [InlineData("IMPORT", "target_node", "source_node")]
+    [InlineData("EXPORT", null, "source_node")]
+    public async Task MigrationRejectsMissingNodeIdentities(string operation, string? present, string missing)
+    {
+        using var server = new Loopback();
+        var peer = server.Respond(async stream =>
+        {
+            await Expect(stream, "CLUSTER", "GETSLOTMIGRATIONS");
+            var node = present == null ? "" : $"+{present}\r\n+a\r\n";
+            await Send(stream, $"*1\r\n%{(present == null ? 5 : 6)}\r\n+name\r\n+m\r\n+operation\r\n+{operation}\r\n" +
+                $"+slot_ranges\r\n+4096-4096\r\n{node}+state\r\n+success\r\n+message\r\n+\r\n");
+        });
+        using var client = await ValkeyClient.ConnectAsync(server.Options);
+        var error = await Assert.ThrowsAsync<Resp3ProtocolException>(() => client.ClusterGetSlotMigrationsAsync());
+        Assert.Contains(missing, error.Message);
+        await peer;
+    }
+
     [Fact]
     public async Task OptionalShardAddressesAndMigrationRanges()
     {

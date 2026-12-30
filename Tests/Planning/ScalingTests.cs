@@ -110,8 +110,12 @@ public class ScalingTests
         Blocked(Plan(Cluster(), new() { Placement = new() { PreferredZones = ["a", "b"] } }), ZoneQuorumUnsafe);
     }
 
-    [Fact]
-    public void VerifiedSeedDoesNotCompleteTheWholeScaleOut()
+    [Theory]
+    [InlineData("ShardScaleOut", "Succeeded", "4096-4096")]
+    [InlineData("ShardScaleOut", "Failed", "4097-5120")]
+    [InlineData("ShardScaleOut", "Succeeded", null)]
+    [InlineData("AclSync", "Succeeded", null)]
+    public void ScaleOutContinuesAfterSeedRegardlessOfLastOperation(string kind, string phase, string? range)
     {
         var cluster = Cluster(4, allocated: 3);
         var ledger = cluster.SlotsByNativeId.ToDictionary();
@@ -120,11 +124,87 @@ public class ScalingTests
         var status = new ValkeyClusterStatus
         {
             CurrentShards = 4,
-            Operation = new() { Kind = "ShardScaleOut", Phase = "Succeeded", SlotRanges = ["4096-4096"] }
+            Operation = new() { Kind = kind, Phase = phase, SlotRanges = range == null ? null : [range] }
         };
         var next = Execute(Plan(cluster with { SlotsByNativeId = ledger }, Spec(4), status: status), "ShardScaleOut");
         Assert.Equal(4095, next.Steps.Cast<ClusterMigrateSlotsStep>().SelectMany(s => s.SlotRanges).Sum(r => r.End - r.Start + 1));
         Assert.IsType<PlanDecision.NoOp>(Plan(Cluster(4), Spec(4), status: status));
+    }
+
+    [Theory]
+    [InlineData(5461, 5461, 5462)]
+    [InlineData(3276, 3277, 3277, 3277, 3277)]
+    public void BalancedRemaindersCanBelongToAnyPrimary(params int[] counts)
+    {
+        var cluster = Cluster(counts.Length);
+        var ledger = cluster.SlotsByNativeId.ToDictionary();
+        int start = 0;
+        for (int i = 0; i < counts.Length; i++)
+        {
+            ledger[cluster.Shards[i].Members[0].Name] = [new(start, start + counts[i] - 1)];
+            start += counts[i];
+        }
+        var status = new ValkeyClusterStatus
+        {
+            CurrentShards = counts.Length,
+            Operation = new() { Kind = "ShardScaleOut", Phase = "Succeeded", SlotRanges = ["0-0"] }
+        };
+        Assert.IsType<PlanDecision.NoOp>(Plan(cluster with { SlotsByNativeId = ledger }, Spec(counts.Length), status: status));
+    }
+
+    [Fact]
+    public void SlotsOwnedByAStaleNodeDoNotTriggerScaleOut()
+    {
+        var cluster = Cluster();
+        var ledger = cluster.SlotsByNativeId.ToDictionary();
+        ledger["db-vkc-s0-0"] = [new(3, 5461)];
+        ledger["stale"] = [new(0, 2)];
+        var snapshot = cluster with { SlotsByNativeId = ledger, StaleClusterNodeIds = new HashSet<string> { "stale" } };
+        Assert.Contains("Stale ID", Blocked(Plan(snapshot), AmbiguousTopology).Reason);
+    }
+
+    [Fact]
+    public void ScaleOutFromThreeToFiveConvergesOneBatchAtATime()
+    {
+        var cluster = Cluster(5, allocated: 3);
+        var spec = new ValkeyClusterSpec { Shards = 5 };
+        var status = new ValkeyClusterStatus { CurrentShards = 3 };
+        var ledger = cluster.SlotsByNativeId.ToDictionary();
+        PlanDecision Next() => Plan(cluster with { SlotsByNativeId = ledger }, spec, status: status);
+
+        // Only the first batch is dispatched before the next observation.
+        int remaining = 3277 + 3276;
+        var decision = Next();
+        while (decision is PlanDecision.Execute)
+        {
+            var move = Assert.IsType<ClusterMigrateSlotsStep>(Execute(decision, "ShardScaleOut").Steps[0]);
+            int size = move.SlotRanges.Sum(r => r.End - r.Start + 1);
+            Assert.InRange(size, 1, remaining);
+            remaining -= size;
+            var source = ledger[move.ExpectedSourceNativeId].ToList();
+            foreach (var range in move.SlotRanges)
+            {
+                var owned = Assert.Single(source, r => r.Start <= range.Start && range.End <= r.End);
+                source.Remove(owned);
+                if (owned.Start < range.Start) source.Add(new(owned.Start, range.Start - 1));
+                if (range.End < owned.End) source.Add(new(range.End + 1, owned.End));
+            }
+            ledger[move.ExpectedSourceNativeId] = source;
+            ledger[move.ExpectedTargetNativeId] =
+                [.. ledger.GetValueOrDefault(move.ExpectedTargetNativeId, []), .. move.SlotRanges];
+            status.CurrentShards = ledger.Count;
+            status.Operation = new()
+            {
+                Kind = "ShardScaleOut",
+                Phase = "Succeeded",
+                SlotRanges = move.SlotRanges.Select(r => $"{r.Start}-{r.End}").ToList()
+            };
+            decision = Next();
+        }
+        Assert.IsType<PlanDecision.NoOp>(decision);
+        Assert.Equal(0, remaining);
+        Assert.Equal([3277, 3277, 3277, 3277, 3276],
+            cluster.Shards.Select(s => ledger[s.Members[0].Name].Sum(r => r.End - r.Start + 1)));
     }
 
     [Fact]
