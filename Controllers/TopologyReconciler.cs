@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using ControllerRuntime;
 using ControllerRuntime.Client;
+using ControllerRuntime.Handler;
 using ControllerRuntime.Manager;
 using ControllerRuntime.Reconcile;
 using ControllerRuntime.Recorder;
@@ -42,7 +43,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 labels.TryGetValue(WorkloadLabels.Target, out var name) && !string.IsNullOrWhiteSpace(name)
                     ? [new ReconcileRequest(p.Metadata.NamespaceProperty, name)] : [])
             .Watches<ValkeyUser>(MapUser)
-            .Watches<V1Secret>(MapSecret)
+            .Watches<V1Secret>(new EnqueueRequestsFromMapFunc<V1Secret>(MapSecret))
             .Complete(controller);
     }
 
@@ -51,14 +52,17 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             ? [new(user.Metadata.NamespaceProperty, reference.Name)] : [];
 
     // The runtime's watch delegates are synchronous. Both lists are informer-backed.
-    private IEnumerable<ReconcileRequest> MapSecret(V1Secret secret)
+    private IEnumerable<ReconcileRequest> MapSecret(V1Secret secret, CancellationToken ct)
     {
         var ns = secret.Metadata.NamespaceProperty;
         var name = secret.Metadata.Name;
         var options = new ListOptions { Namespace = ns };
-        var targets = client.ListAsync<T>(options).GetAwaiter().GetResult();
-        var users = client.ListAsync<ValkeyUser>(options).GetAwaiter().GetResult();
-        return targets.Where(r => Target(r).TlsSecret == name).Select(r => new ReconcileRequest(ns, r.Metadata.Name))
+        var targets = client.ListAsync<T>(options, ct).GetAwaiter().GetResult();
+        var users = client.ListAsync<ValkeyUser>(options, ct).GetAwaiter().GetResult();
+        return targets.Where(r => !string.IsNullOrWhiteSpace(r.Metadata.Uid) &&
+                (r is ValkeyCluster { Spec: not null } or ValkeySentinel { Spec: not null }) &&
+                Target(r).TlsSecret == name)
+            .Select(r => new ReconcileRequest(ns, r.Metadata.Name))
             .Concat(users.Where(u => u.Spec?.PasswordSecretRef.Name == name).SelectMany(MapUser)).Distinct();
     }
 
@@ -93,21 +97,51 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             var target = Target(resource);
             var tracker = trackers.AddOrUpdate(request.NamespacedName, _ => (target.Uid, new()),
                 (_, old) => old.Uid == target.Uid ? old : (target.Uid, new())).Tracker;
+            var maintenance = target.Cluster?.Maintenance ?? target.Sentinel!.Maintenance;
+            bool OwnsAcl(V1Secret acl) =>
+                acl.Metadata.Labels?.TryGetValue(WorkloadLabels.TargetUid, out var owner) == true && owner == target.Uid &&
+                acl.Metadata.OwnerReferences?.Any(r => r.Controller == true && r.Uid != target.Uid) != true;
+            Task<ReconcileResult> ForeignAclAsync() =>
+                CredentialErrorAsync(resource, "ForeignAclSecret", "Internal ACL Secret belongs to another target", ct);
+
+            var secret = await ReadAsync<V1Secret>(target, target.Names.Acl, ct);
+            if (secret != null && !OwnsAcl(secret)) return await ForeignAclAsync();
+
+            async Task<(ExecutionSnapshot Snapshot, PlanningPolicyContext Policy, DateTimeOffset Now)> ObservePolicyAsync(bool secondary)
+            {
+                var observed = await ObserveAsync(resource, ct);
+                var config = await ReadAsync<V1ConfigMap>(target, target.Names.Config, ct);
+                bool missing = config?.Data?.ContainsKey(PodBuilder.Guard) != true ||
+                    target.Sentinel != null && !config.Data.ContainsKey(PodBuilder.VoterConfig);
+                var at = Now;
+                var step = executor.State.TryGetDispatchedStep(target.Uid, observed.Operation);
+                var evidence = tracker.Observe(observed, at, step, missing, secondary,
+                    Annotation(resource, "replace-member-volume"), metrics);
+                return (observed, evidence, at);
+            }
+
+            if (maintenance.Paused)
+            {
+                // DP5 checks dispatched work first. Keep its checkpoint intact until maintenance ends.
+                var (observed, evidence, at) = await ObservePolicyAsync(false);
+                var pause = observed.Plan(at, evidence) as PlanDecision.Paused;
+                await PublishAsync(resource, observed, "Paused", "MaintenancePaused",
+                    pause?.Reason ?? maintenance.Reason ?? "Maintenance paused", [], null, Active(observed.Operation), ct);
+                return After(30);
+            }
+
             var warnings = await ProjectEcosystemAsync(resource, target, ct);
             var users = await ResolveUsersAsync(target, ct);
             if (users.Any(u => ValkeyAclPolicy.GetValidationError(u.Spec) != null) ||
                 users.Select(u => u.Spec.Username).Distinct(StringComparer.Ordinal).Count() != users.Count)
                 return await CredentialErrorAsync(resource, "InvalidApplicationAcl", "Application ACLs contain duplicate or invalid users", ct);
-            var secret = await ReadAsync<V1Secret>(target, target.Names.Acl, ct);
             if (secret == null)
             {
                 await new WorkloadProjector(client, target).ApplyFilesAsync(InternalCredentialBundle.Generate(), users, null, ct);
                 secret = await reader.GetAsync<V1Secret>(new(target.Namespace, target.Names.Acl), ct);
+                if (!OwnsAcl(secret)) return await ForeignAclAsync();
             }
 
-            if (secret.Metadata.Labels?.TryGetValue(WorkloadLabels.TargetUid, out var owner) == true && owner != target.Uid ||
-                    secret.Metadata.OwnerReferences?.Any(r => r.Controller == true && r.Uid != target.Uid) == true)
-                return await CredentialErrorAsync(resource, "ForeignAclSecret", "Internal ACL Secret belongs to another target", ct);
             InternalCredentialBundle credentials;
             try
             {
@@ -130,14 +164,8 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 await RotateAsync(resource, secret, credentials, rotation, ct);
             }
 
-            var snapshot = await ObserveAsync(resource, ct);
-            var config = await ReadAsync<V1ConfigMap>(target, target.Names.Config, ct);
-            bool missing = config?.Data?.ContainsKey(PodBuilder.Guard) != true ||
-                target.Sentinel != null && !config.Data.ContainsKey(PodBuilder.VoterConfig);
+            var (snapshot, policy, now) = await ObservePolicyAsync(credentials.OperatorSecondaryPassword != null);
             var op = snapshot.Operation;
-            var now = Now;
-            var policy = tracker.Observe(snapshot, now, executor.State.TryGetDispatchedStep(target.Uid, op), missing,
-                credentials.OperatorSecondaryPassword != null, Annotation(resource, "replace-member-volume"), metrics);
             bool bootstrap = Initial(resource) || Health(snapshot) == TopologyHealthVerdict.Unbootstrapped;
             string progressing = bootstrap ? "Bootstrapping" : "Progressing";
 
@@ -164,7 +192,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 return await Finish(progressing, "AwaitingObservation", "Waiting for the dispatched step to converge", 2);
             }
 
-            if (resource is ValkeyCluster { Spec.ShardAutoscaling.Enabled: true, Spec.Maintenance.Paused: false } cluster &&
+            if (resource is ValkeyCluster { Spec.ShardAutoscaling.Enabled: true } cluster &&
                 Health(snapshot) == TopologyHealthVerdict.Healthy && !Active(op) &&
                 await ScaleAsync(cluster, snapshot, tracker, now, policy, ct)) return ReconcileResult.RequeueNow();
 
@@ -182,8 +210,6 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                         dispatched || result == ExecutionStatus.Succeeded ? plan : null,
                         dispatched || result == ExecutionStatus.BlockedByDisruptionBudget ||
                         Active(op) && (result == ExecutionStatus.Blocked || op?.Kind == "BackupBarrier"));
-                case PlanDecision.Paused paused:
-                    return await Finish("Paused", "MaintenancePaused", paused.Reason, 30);
                 case PlanDecision.Blocked block:
                     var phase = block.Kind switch
                     {
@@ -196,6 +222,12 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     };
                     return await Finish(phase, block.Kind.ToString(), block.Reason, block.RequeueAfter?.TotalSeconds ?? 10);
                 case PlanDecision.NoOp noop:
+                    if (op is { RequestUid: null, Phase: "Blocked" })
+                    {
+                        if (pass != 0 || await executor.VerifyAsync(snapshot, policy, ct) != ExecutionStatus.Succeeded)
+                            return After(1);
+                        continue;
+                    }
                     if (noop.CanRetireOperatorSecondaryPassword && credentials.OperatorSecondaryPassword != null && !Active(op))
                     {
                         await RotateAsync(resource, secret, credentials with { OperatorSecondaryPassword = null }, null, ct);

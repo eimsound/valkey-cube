@@ -75,6 +75,12 @@ public class ScalingTests
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(cold, 5));
         spec.AllowAutomaticScaleIn = true;
         Assert.Equal(3, Assert.IsType<ShardRecommendation.Scale>(Evaluate(cold, 5)).TargetShards);
+        var memoryOnly = cold with { UtilizationHistory = [new(Now.AddHours(-1), 25), new(Now, 25)] };
+        Assert.Equal(3, Assert.IsType<ShardRecommendation.Scale>(Evaluate(memoryOnly, 5)).TargetShards);
+        Assert.IsType<ShardRecommendation.Hold>(Evaluate(memoryOnly with
+        {
+            UtilizationHistory = [.. memoryOnly.UtilizationHistory, new(Now.AddMinutes(-1), 25, 95)]
+        }, 5));
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(cold));
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(hot, spec.MaxShards));
     }

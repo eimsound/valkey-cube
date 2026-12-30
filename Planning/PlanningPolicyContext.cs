@@ -3,7 +3,7 @@ using ValkeyCube.Protocol;
 
 namespace ValkeyCube.Planning;
 
-public sealed record UtilizationSample(DateTimeOffset At, decimal MemoryPercent, decimal CpuPercent);
+public sealed record UtilizationSample(DateTimeOffset At, decimal MemoryPercent, decimal? CpuPercent = null);
 public sealed record MemberHealthSample(string Member, DateTimeOffset At, bool Healthy, string? RunId = null);
 public sealed record VolumeReplacement(string Member, int ExpectedIncarnation, string ExpectedPvcUid);
 public sealed record ColdRestoreInput(string RestoreName, BackupManifest Manifest, ValkeyS3DestinationSpec S3,

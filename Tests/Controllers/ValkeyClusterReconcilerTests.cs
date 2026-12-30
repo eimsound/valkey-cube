@@ -39,6 +39,163 @@ public sealed class ValkeyClusterReconcilerTests
         Assert.Equal(root.Metadata.ResourceVersion, (await f.Cluster()).Metadata.ResourceVersion);
     }
 
+    [Fact]
+    public async Task LostPrimaryQuorumSurvivesRepeatedReconcilesWithoutSlotEvidence()
+    {
+        using var f = new TopologyFixture();
+        await f.Bootstrap();
+        var primaries = (await f.Cluster()).Status!.Members!.Where(m => m.ObservedRole == "Primary").Take(2).ToArray();
+        foreach (var member in primaries)
+        {
+            var claim = await f.Client.GetAsync<V1PersistentVolumeClaim>(new("ns", member.PvcName!));
+            claim.Status.Phase = "Lost";
+            await f.Client.Status().UpdateAsync(claim);
+        }
+        await f.Client.DeleteAsync(await f.Client.GetAsync<V1Pod>(new("ns", primaries[0].Name)));
+        f.Unreachable.UnionWith(Enumerable.Range(0, 6));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            await f.Turn();
+            var status = (await f.Cluster()).Status!;
+            Assert.Equal("RecoveryRequired", status.Phase);
+            foreach (var member in primaries)
+                Assert.Equal("Primary", status.Members!.Single(m => m.Name == member.Name).ObservedRole);
+            Assert.Null(status.Members!.Single(m => m.Name == primaries[0].Name).RunId);
+            Assert.Equal(primaries[1].RunId, status.Members!.Single(m => m.Name == primaries[1].Name).RunId);
+        }
+    }
+
+    [Fact]
+    public async Task ReaderScaleOutPreservesUnreachableMemberHistoryAndSettlesInMapOrder()
+    {
+        using var f = new TopologyFixture();
+        await f.Bootstrap();
+        var root = await f.Cluster();
+        root.Spec!.ReadReplicas = 1;
+        await f.Client.UpdateAsync(root);
+        f.Unreachable.Add(1);
+        await f.Turn();
+        var provisioned = (await f.Cluster()).Status!;
+        Assert.Equal("ReaderScale", provisioned.Operation!.Kind);
+        var replica = provisioned.Members!.Single(m => m.Name == "db-vkc-s0-1");
+        Assert.Equal("Replica", replica.ObservedRole);
+        Assert.Equal("run1", replica.RunId);
+        f.Unreachable.Clear();
+        await f.ReadyPods();
+        await f.Turn();
+        root = await f.Cluster();
+        Assert.Equal("Ready", root.Status!.Phase);
+        Assert.Equal(1, root.Status.ReadyReadReplicas);
+        // Store the map in append order even when FakeClient reorders entries on apply.
+        root.Status.Members = root.Status.Members!.OrderBy(m => m.Tier == "Reader").ToList();
+        await f.Client.Status().UpdateAsync(root);
+        root = await f.Cluster();
+        Assert.Equal("Reader", root.Status!.Members!.Last().Tier);
+        await f.Turn();
+        await f.Turn();
+        Assert.Equal(root.Metadata.ResourceVersion, (await f.Cluster()).Metadata.ResourceVersion);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PausedMaintenanceFreezesFilesCredentialsAndEcosystem(bool existing)
+    {
+        using var f = new TopologyFixture(mapper: new Mapper(true), spec: new()
+        {
+            Tls = new() { IssuerRef = new() { Name = "issuer" } },
+            Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } }
+        });
+        if (existing) await f.Start();
+        else await f.Turn(); // Finalizer only.
+        async Task<string[]> Versions() =>
+        [
+            .. (await f.Client.ListAsync(EcosystemProjector.Certificate)).Select(x => x.Metadata.ResourceVersion),
+            .. (await f.Client.ListAsync(EcosystemProjector.ServiceMonitor)).Select(x => x.Metadata.ResourceVersion),
+            .. (await f.Client.ListAsync<V1ConfigMap>()).Select(x => x.Metadata.ResourceVersion),
+            .. (await f.Client.ListAsync<V1Secret>()).Select(x => x.Metadata.ResourceVersion)
+        ];
+        var before = await Versions();
+        Assert.Equal(existing ? 4 : 0, before.Length);
+        var root = await f.Cluster();
+        root.Spec!.Maintenance.Paused = true;
+        root.Metadata.Annotations = new Dictionary<string, string> { ["valkey-cube.io/rotate-operator-credentials"] = "next" };
+        foreach (bool enable in new[] { false, true })
+        {
+            root.Spec!.Metrics.ServiceMonitor!.Enabled = enable;
+            root.Spec.Tls.IssuerRef = enable ? new() { Name = "next" } : null;
+            await f.Client.UpdateAsync(root);
+            await f.Turn();
+            root = await f.Cluster();
+            Assert.Equal("Paused", root.Status!.Phase);
+            Assert.Equal(before, await Versions());
+        }
+        Assert.Empty(f.Wire.Sent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnlabelledAclSecretIsForeignEvenWithValidCredentials(bool paused)
+    {
+        using var f = new TopologyFixture();
+        var root = await f.Cluster();
+        root.Spec!.Maintenance.Paused = paused;
+        root.Metadata.Annotations = new Dictionary<string, string> { ["valkey-cube.io/rotate-operator-credentials"] = "next" };
+        await f.Client.UpdateAsync(root);
+        var secret = new V1Secret
+        {
+            Metadata = new() { Name = f.Target.Names.Acl, NamespaceProperty = "ns" },
+            Data = InternalCredentialBundle.Generate().ToSecretData()
+        };
+        await f.Client.CreateAsync(secret);
+        await f.Start();
+        Assert.Contains((await f.Cluster()).Status!.Conditions!, c => c.Reason == "ForeignAclSecret");
+        Assert.Equal(secret.Metadata.ResourceVersion, (await f.Acl()).Metadata.ResourceVersion);
+        Assert.Empty(await f.Client.ListAsync<V1ConfigMap>());
+    }
+
+    [Fact]
+    public async Task RevertingPdbBlockedUpgradeClearsCheckpointAndOperationGauge()
+    {
+        using var f = new TopologyFixture();
+        await f.Bootstrap();
+        var root = await f.Cluster();
+        var original = root.Spec!.Pod.Image;
+        root.Spec.Pod.Image = "valkey/valkey:9.2.3";
+        await f.Client.UpdateAsync(root);
+
+        // FakeClient doesn't enforce PDBs. Seed the checkpoint left by an HTTP 429.
+        root = await f.Cluster();
+        var blocked = new ValkeyOperationRecordApplyConfiguration
+        {
+            Id = "upgrade",
+            Kind = "RollingUpgrade",
+            TargetUid = root.Metadata.Uid,
+            Phase = "Blocked",
+            Message = "Pod eviction blocked by disruption budget"
+        };
+        await f.Client.Status().ApplyAsync(ValkeyClusterApplyConfiguration.Create("db", "ns")
+            .WithStatus(ValkeyClusterStatusApplyConfiguration.Create().WithOperation(blocked)),
+            new ApplyOptions { FieldManager = FieldManagers.OperationExecutor, Force = true });
+        root = await f.Cluster();
+        var snapshot = new ExecutionSnapshot(root, await new ClusterObserver(f.Client, f).ObserveAsync(root));
+        var executor = new TransitionExecutor(new(f.Client, f.Clock), f.Wire);
+        Assert.Equal(ExecutionStatus.Blocked, await executor.VerifyAsync(snapshot, new(), CancellationToken.None));
+
+        root.Spec!.Pod.Image = original;
+        await f.Client.UpdateAsync(root);
+        await f.Turn();
+        var status = (await f.Cluster()).Status!;
+        Assert.Equal("Ready", status.Phase);
+        Assert.Equal("upgrade", status.Operation!.Id);
+        Assert.Equal("Succeeded", status.Operation.Phase);
+        Assert.Equal("Superseded; desired topology converged", status.Operation.Message);
+        Assert.Equal(6, (await f.Client.ListAsync<V1Pod>()).Count);
+        Assert.Contains(f.Registry.ScrapePrometheusText().Split('\n'),
+            l => l.StartsWith("valkey_cube_operation_in_progress{") && l.Contains("ValkeyCluster") && l.EndsWith(" 0"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -232,7 +389,9 @@ public sealed class ValkeyClusterReconcilerTests
         Assert.Equal(now, first.TlsPendingSince);
         root.Spec!.Pod.Resources = new() { Limits = new() { ["memory"] = "1Ki" } };
         var next = tracker.Observe(new(root, pending), now.AddSeconds(20), null, false, true, "member:2:pvc", null);
-        Assert.Equal(50m, Assert.Single(next.UtilizationHistory).MemoryPercent);
+        var sample = Assert.Single(next.UtilizationHistory);
+        Assert.Equal(600m * 100 / 1024, sample.MemoryPercent);
+        Assert.Null(sample.CpuPercent);
         Assert.Equal(2, next.Recovery!.ExpectedIncarnation);
         Assert.Equal(now, next.TlsPendingSince);
         var last = tracker.Observe(new(root, Topology.Cluster()), now.AddSeconds(22), null, false, false, null, null);

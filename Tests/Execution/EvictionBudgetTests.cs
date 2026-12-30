@@ -88,6 +88,10 @@ public sealed class EvictionBudgetTests
             InternalCredentialBundle.Generate(), [], CancellationToken.None));
         Assert.Equal(["Dispatched", "Blocked"], handler.Phases);
         Assert.Equal(conflict ? 1 : 0, handler.Reads);
+        // A fresh observation after reverting the upgrade must release the actual 429 checkpoint.
+        var reverted = await client.GetAsync<ValkeyCluster>(new("ns", "db"));
+        Assert.Equal(ExecutionStatus.Succeeded, await executor.VerifyAsync(new(reverted, Cluster()), new(), CancellationToken.None));
+        Assert.Equal(["Dispatched", "Blocked", "Succeeded"], handler.Phases);
         Assert.Equal(1, handler.Evictions);
     }
 }

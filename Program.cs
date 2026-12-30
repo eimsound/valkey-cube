@@ -201,7 +201,7 @@ await using var mgr = Ctrl.NewManager(Ctrl.GetConfig(), managerOptions);
 
 var stateMachine = new OperationStateMachine(mgr.Client);
 using var nodeProbe = new LiveValkeyNodeProbe();
-var executionTransport = new LiveValkeyExecutionTransport(mgr.Client);
+var executionTransport = new LiveValkeyExecutionTransport(mgr.ApiReader);
 var executor = new TransitionExecutor(stateMachine, executionTransport);
 using var operatorMetrics = new ValkeyOperatorMetrics();
 

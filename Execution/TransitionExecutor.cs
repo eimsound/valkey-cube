@@ -47,6 +47,15 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 await cursor.SaveAsync(expired, ct);
                 return ExecutionStatus.Succeeded;
             }
+            if (cursor.Active is { RequestUid: null, Phase: Blocked } blocked)
+            {
+                if (snapshot.Plan(state.Now, policy) is not PlanDecision.NoOp) return ExecutionStatus.Blocked;
+                var superseded = blocked.DeepCopy();
+                superseded.Phase = Succeeded;
+                superseded.Message = "Superseded; desired topology converged";
+                await cursor.SaveAsync(superseded, ct);
+                return ExecutionStatus.Succeeded;
+            }
             if (cursor.Active is not { RequestUid: null, Phase: Dispatched or Verifying or Preparing } op) return ExecutionStatus.Blocked;
             if (op.Phase == Preparing)
             {

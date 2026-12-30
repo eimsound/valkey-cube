@@ -77,27 +77,38 @@ internal sealed partial class TopologyReconciler<T>
                 PvcUid = m.RecordedPvcUid ?? m.PvcUid,
                 NativeId = m.RecordedNativeId ?? m.Live?.NativeId,
                 RunId = m.Live?.RunId,
-                ObservedRole = m.Live?.Role.ToString(),
+                ObservedRole = m.Live?.Role == ObservedNodeRole.Primary && snapshot.IsUnattached(m)
+                    ? null : m.Live?.Role.ToString(),
                 Zone = (m.Zone as Observation<string>.Known)?.Value,
                 Ready = Ready(m)
             }).ToList();
         }
-        return records.OrderBy(m => m.Name, StringComparer.Ordinal).Select(m => new ValkeyMemberRecordApplyConfiguration
+        // Provision and recovery can emit a plan while other members are unreachable.
+        // Role history follows the volume incarnation, run identity follows the Pod.
+        var history = previous.ToDictionary(m => m.Name, StringComparer.Ordinal);
+        ValkeyMemberRecordApplyConfiguration Apply(ValkeyMemberRecord m)
         {
-            Name = m.Name,
-            Tier = m.Tier,
-            ShardId = m.ShardId,
-            MemberId = m.MemberId,
-            Incarnation = m.Incarnation,
-            PodUid = m.PodUid,
-            PvcName = m.PvcName,
-            PvcUid = m.PvcUid,
-            NativeId = m.NativeId,
-            RunId = m.RunId,
-            ObservedRole = m.ObservedRole,
-            Zone = m.Zone,
-            Ready = m.Ready
-        }).ToList();
+            var seen = snapshot?.Members.GetValueOrDefault(m.Name);
+            var prior = history.GetValueOrDefault(m.Name);
+            if (seen?.Live != null || prior?.Incarnation != m.Incarnation) prior = null;
+            return new()
+            {
+                Name = m.Name,
+                Tier = m.Tier,
+                ShardId = m.ShardId,
+                MemberId = m.MemberId,
+                Incarnation = m.Incarnation,
+                PodUid = m.PodUid,
+                PvcName = m.PvcName,
+                PvcUid = m.PvcUid,
+                NativeId = m.NativeId,
+                RunId = m.RunId ?? (prior?.PodUid != null && prior.PodUid == seen?.PodUid ? prior.RunId : null),
+                ObservedRole = m.ObservedRole ?? prior?.ObservedRole,
+                Zone = m.Zone,
+                Ready = m.Ready
+            };
+        }
+        return records.OrderBy(m => m.Name, StringComparer.Ordinal).Select(Apply).ToList();
     }
 
     private async Task PublishAsync(T resource, ExecutionSnapshot? snapshot, string phase, string reason, string message,
@@ -186,8 +197,7 @@ internal sealed partial class TopologyReconciler<T>
                 NextMemberId = nextMember,
                 ReadyDataNodes = snapshot?.Sentinel?.Core.Count(Ready) ?? ss?.ReadyDataNodes ?? 0,
                 ReadySentinels = readyVoters,
-                CurrentPrimary = snapshot == null ? ss?.CurrentPrimary :
-                    (snapshot.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known)?.Value
+                CurrentPrimary = (snapshot?.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known)?.Value ?? ss?.CurrentPrimary
             };
             if (!Same(ss, status))
                 await client.Status().ApplyAsync(ValkeySentinelApplyConfiguration.Create(meta.Name, target.Namespace)
@@ -201,13 +211,23 @@ internal sealed partial class TopologyReconciler<T>
         var old = JsonNode.Parse(KubeJsonSerializer.Serialize(current, current.GetType()))!.AsObject();
         old.Remove("operation");
         old.Remove("completedRestoreUid");
-        var next = JsonNode.Parse(KubeJsonSerializer.Serialize(desired, desired.GetType()))!;
+        var next = JsonNode.Parse(KubeJsonSerializer.Serialize(desired, desired.GetType()))!.AsObject();
         // Conditions are a map. Ignore ordering and unrelated condition owners.
         if (old["conditions"] is JsonArray existing && next["conditions"] is JsonArray wanted)
         {
             if (wanted.Any(condition => !existing.Any(item => JsonNode.DeepEquals(item, condition)))) return false;
             old.Remove("conditions");
-            next.AsObject().Remove("conditions");
+            next.Remove("conditions");
+        }
+        // SSA preserves map insertion order when a reader or shard is added.
+        if (old["members"] is JsonArray members && next["members"] is JsonArray desiredMembers)
+        {
+            if (members.Count != desiredMembers.Count) return false;
+            var byName = members.ToDictionary(m => m!["name"]!.GetValue<string>(), StringComparer.Ordinal);
+            if (desiredMembers.Any(m => !JsonNode.DeepEquals(m, byName.GetValueOrDefault(m!["name"]!.GetValue<string>()))))
+                return false;
+            old.Remove("members");
+            next.Remove("members");
         }
         return JsonNode.DeepEquals(old, next);
     }

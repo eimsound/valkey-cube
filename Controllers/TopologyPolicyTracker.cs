@@ -99,7 +99,7 @@ internal sealed class TopologyPolicyTracker
                 if (cluster.Health == TopologyHealthVerdict.Healthy && MemoryPercent(snapshot) is decimal percent)
                 {
                     // DP4 only collects memory. CPU contributes no scale-out signal.
-                    Append(utilization, new(now, percent, CpuPercent: 0m));
+                    Append(utilization, new(now, percent, CpuPercent: null));
                 }
                 else utilization.Clear();
             }
@@ -142,10 +142,10 @@ internal sealed class TopologyPolicyTracker
         foreach (var shard in snapshot.Cluster!.Shards)
         {
             if (shard.PrimaryMember is not Observation<string>.Known primary ||
-                snapshot.Members[primary.Value].Live?.Memory is not { UsedMemory: >= 0 } memory) return null;
+                snapshot.Members[primary.Value].Live?.Memory is not { UsedMemory: >= 0, UsedMemoryRss: >= 0 } memory) return null;
             var ceiling = memory.MaxMemory is > 0 and var max ? Math.Min(max, limit ?? max) : limit;
             if (ceiling is not > 0) return null;
-            decimal percent = memory.UsedMemory * 100m / ceiling.Value;
+            decimal percent = Math.Max(memory.UsedMemory, memory.UsedMemoryRss) * 100m / ceiling.Value;
             worst = Math.Max(percent, worst ?? percent);
         }
         return worst;

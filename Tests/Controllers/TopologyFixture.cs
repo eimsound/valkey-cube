@@ -36,6 +36,9 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal readonly WorkloadTarget Target;
     internal static readonly NamespacedName Key = new("ns", "db");
     internal bool Failover;
+    internal readonly HashSet<int> Unreachable = [];
+    internal bool EmptyFormerPrimary;
+    private int clusterNodes = 6;
     internal bool Secondary { get; set; }
     internal int Used = 50;
     internal string? Timeout { get; set; }
@@ -108,7 +111,13 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         {
             var labels = pod.Metadata.Labels;
             int i = int.Parse(labels[WorkloadLabels.Prefix + "member-id"]);
-            if (cluster) i += int.Parse(labels[WorkloadLabels.ShardId]) * 2;
+            if (cluster && labels[WorkloadLabels.Tier] == "reader")
+            {
+                // The first reader has its own endpoint and follows shard 0.
+                i = 6;
+                clusterNodes = 7;
+            }
+            else if (cluster) i += int.Parse(labels[WorkloadLabels.ShardId]) * 2;
             else if (labels[WorkloadLabels.Tier] == "sentinel") i += 3;
             pod.Spec.NodeName = $"node{i % 3}";
             await Client.UpdateAsync(pod);
@@ -137,7 +146,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
 
     private static string Ip(int i) => ObservationFixture.Ip(i);
     private static string Id(int i) => (i + 1).ToString("x40");
-    private int Leader(int i) => cluster ? i < 2 && Failover ? 1 : i / 2 * 2 : 0;
+    private int Leader(int i) => cluster && i is >= 2 and < 6 ? i / 2 * 2 : Failover ? 1 : 0;
     private ClusterNode Node(int i, bool joined)
     {
         bool primary = !joined || i == Leader(i);
@@ -149,11 +158,14 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     public Task<Observation<NodeReadings>> ProbeAsync(ProbeRequest request, CancellationToken ct = default)
     {
         int i = int.Parse(request.Endpoint.Host.Split('.')[3]) - 1;
+        if (Unreachable.Contains(i))
+            return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Unreachable("probe timed out"));
         bool voter = request.Kind == ProbeKind.SentinelVoter;
         bool joined = Wire.Sent.Any(s => s.StartsWith(cluster ? "replicate " : "replicaof "));
         bool primary = !joined || i == Leader(i);
         var upstream = new ValkeyEndpoint(Ip(Leader(i)), 6379);
-        RoleInfo role = voter ? new RoleInfo.Sentinel(["mymaster"]) : primary ?
+        RoleInfo role = voter ? new RoleInfo.Sentinel(["mymaster"]) :
+            EmptyFormerPrimary && i == 0 ? new RoleInfo.Primary(0, []) : primary ?
             new RoleInfo.Primary(joined ? 100 : 0, []) : new RoleInfo.Replica(upstream, "connected", 95);
         var acl = voter ? ValkeyAclRenderer.RenderSentinel(request.Credentials, false) : loadedAcl!;
         var users = acl.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' '))
@@ -168,7 +180,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         config["save"] = "";
         if (Timeout != null) config["timeout"] = Timeout;
         var mode = voter ? "sentinel" : cluster ? "cluster" : "standalone";
-        ClusterNode[] nodes = joined ? Enumerable.Range(0, 6).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
+        ClusterNode[] nodes = joined ? Enumerable.Range(0, clusterNodes).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
         var response = new NodeReadings(new("valkey", version, i, mode, null), new(version, $"run{i}", mode, 60),
             role, Secondary ? OperatorCredentialUsed.Secondary : OperatorCredentialUsed.Primary, "digest", users,
             config, voter || cluster ? Id(i) : null,
@@ -177,7 +189,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
             Memory: new(Used, Used, 100),
             Cluster: cluster ? new(new(joined ? "ok" : "fail", joined ? 16384 : 0, joined ? 16384 : 0, 0,
                 Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,
-            Sentinel: voter ? new(1, false, null, 0) : null, Voter: voter ? ObservationFixture.Vote(Ip(0)) : null);
+            Sentinel: voter ? new(1, false, null, 0) : null, Voter: voter ? ObservationFixture.Vote(Ip(Leader(i))) : null);
         return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Known(response));
     }
 

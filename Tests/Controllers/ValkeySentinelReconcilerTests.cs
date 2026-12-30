@@ -3,6 +3,7 @@ using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Api.V1alpha1.ApplyConfiguration;
 using k8s.Models;
 using ControllerRuntime.Reconcile;
+using ValkeyCube.Observation;
 using ValkeyCube.Workloads;
 using Xunit;
 
@@ -27,6 +28,38 @@ public sealed class ValkeySentinelReconcilerTests
     }
 
     [Fact]
+    public async Task ReturningEmptyFormerPrimaryIsStillCompetingAfterQuorumLoss()
+    {
+        using var f = new TopologyFixture(false);
+        await f.Bootstrap();
+        var sent = f.Wire.Sent.Count;
+        f.Unreachable.UnionWith([0, 3, 4]);
+        await f.Turn();
+        var status = (await f.Sentinel()).Status!;
+        Assert.Equal("db-vks-data-0", status.CurrentPrimary);
+        var former = status.Members!.Single(m => m.Name == status.CurrentPrimary);
+        Assert.Equal("Primary", former.ObservedRole);
+        Assert.Equal("run0", former.RunId);
+
+        f.Failover = true;
+        f.Unreachable.ExceptWith([3, 4]);
+        await f.Turn();
+        status = (await f.Sentinel()).Status!;
+        Assert.Equal("db-vks-data-1", status.CurrentPrimary);
+        Assert.Equal("Primary", status.Members!.Single(m => m.Name == former.Name).ObservedRole);
+
+        f.Unreachable.Clear();
+        f.EmptyFormerPrimary = true;
+        var observed = await new SentinelObserver(f.Client, f).ObserveAsync(await f.Sentinel());
+        Assert.Contains("Competing data primaries", observed.Reasons);
+        await f.Turn();
+        status = (await f.Sentinel()).Status!;
+        Assert.Equal("Degraded", status.Phase);
+        Assert.Equal("db-vks-data-1", status.CurrentPrimary);
+        Assert.Equal(sent, f.Wire.Sent.Count);
+    }
+
+    [Fact]
     public async Task PauseThenRestoreGateBlocksDataPlaneWork()
     {
         using var f = new TopologyFixture(false);
@@ -38,10 +71,13 @@ public sealed class ValkeySentinelReconcilerTests
         root = await f.Sentinel();
         Assert.Equal("Paused", root.Status!.Phase);
         Assert.Contains(root.Status.Conditions!, c => c.Type == "Progressing" && c.Status == "False");
+        Assert.Empty(await f.Client.ListAsync<V1Secret>());
+        Assert.Empty(await f.Client.ListAsync<V1ConfigMap>());
         root.Spec!.Maintenance.Paused = false;
         await f.Client.UpdateAsync(root);
         await f.Turn();
         root = await f.Sentinel();
+        Assert.NotNull(InternalCredentialBundle.FromSecret(await f.Acl()));
         Assert.Equal("Bootstrapping", root.Status!.Phase);
         Assert.Contains(root.Status.Conditions!, c => c.Reason == "AwaitingBootstrapRestore");
         Assert.Empty(await f.Client.ListAsync<V1Pod>());
