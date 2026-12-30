@@ -1,0 +1,179 @@
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Observation;
+using ValkeyCube.Planning;
+using ValkeyCube.Protocol;
+using ValkeyCube.Workloads;
+using static ValkeyCube.Api.V1alpha1.ValkeyOperationPhases;
+using Cursor = ValkeyCube.Execution.OperationStateMachine.Cursor;
+
+namespace ValkeyCube.Execution;
+
+public sealed partial class TransitionExecutor(OperationStateMachine state, IValkeyExecutionTransport transport,
+    TimeSpan? stepTimeout = null)
+{
+    internal OperationStateMachine State => state;
+
+    public Task<ExecutionStatus> ExecuteAsync(ExecutionSnapshot snapshot, TransitionPlan plan,
+        InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct) =>
+        state.RunAsync(snapshot, cursor =>
+        {
+            if (cursor.Active is { Phase: not Blocked } or { RequestUid: not null } || plan.OperationKind is "Restore" or "BackupBarrier")
+                return Task.FromResult(ExecutionStatus.Blocked);
+            return DispatchAsync(cursor, snapshot, plan, credentials, users, ct);
+        }, ct);
+
+    // Only DP5 can prove an in-flight action converged. A deadline never grants permission to replay.
+    public Task<ExecutionStatus> VerifyAsync(ExecutionSnapshot snapshot, PlanningPolicyContext policy, CancellationToken ct) =>
+        state.RunAsync(snapshot, async cursor =>
+        {
+            if (cursor.Active is not { RequestUid: null, Phase: Dispatched or Verifying } op) return ExecutionStatus.Blocked;
+            if (AwaitingProof(snapshot, policy)) return ExecutionStatus.AwaitingObservation;
+            var done = op.DeepCopy();
+            done.Phase = Succeeded;
+            await cursor.SaveAsync(done, ct);
+            return ExecutionStatus.Succeeded;
+        }, ct);
+
+    private bool AwaitingProof(ExecutionSnapshot snapshot, PlanningPolicyContext policy) =>
+        snapshot.Plan(state.Now, policy with
+        {
+            DispatchedStep = state.TryGetDispatchedStep(snapshot.Target.Uid, snapshot.Operation)
+        }) is PlanDecision.Blocked
+        {
+            Kind: PlanBlockKind.DispatchedOperationInFlight or PlanBlockKind.VerificationTimedOut
+        };
+
+    private static bool Matches(ExecutionSnapshot snapshot, MemberExpectation e) =>
+        snapshot.Members.TryGetValue(e.Member, out var m) &&
+        (m.Live?.NativeId ?? m.RecordedNativeId) == e.NativeId && m.Live?.RunId == e.RunId &&
+        m.PodUid == e.PodUid && m.PodIp?.ToString() == e.NumericAddress && m.PvcUid == e.PvcUid;
+
+    internal async Task<ExecutionStatus> DispatchAsync(Cursor cursor, ExecutionSnapshot snapshot, TransitionPlan plan,
+        InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct)
+    {
+        if (plan.Steps.SelectMany(s => s.Expectations).Any(e => !Matches(snapshot, e)))
+            return ExecutionStatus.PreconditionFailed;
+        var restore = cursor.Active?.Kind == "Restore";
+        var operation = restore ? cursor.Active! : cursor.Start(plan.OperationKind);
+        for (int index = 0; index < plan.Steps.Count; index++)
+        {
+            var step = plan.Steps[index];
+            var op = new ValkeyOperationRecord
+            {
+                Id = operation.Id,
+                Kind = operation.Kind,
+                TargetUid = operation.TargetUid,
+                RequestUid = operation.RequestUid,
+                StartedAt = operation.StartedAt,
+                CurrentStepId = step.StepId,
+                PlanDigest = plan.PlanDigest,
+                Phase = Dispatched,
+                DeadlineAt = (state.Now + (stepTimeout ?? TimeSpan.FromMinutes(5))).UtcDateTime
+            };
+            RecordEvidence(op, step);
+            await cursor.SaveAsync(op, ct);
+            state.Remember(op, step);
+            cursor.MutationStarted = false;
+            ExecutionStatus result;
+            try
+            {
+                result = await RunStepAsync(cursor, snapshot, step, credentials, users, ct);
+            }
+            catch (Resp3ServerException) { result = ExecutionStatus.Failed; }
+            catch (Exception e) when (!cursor.MutationStarted && OperationStateMachine.IsTransportFailure(e))
+            {
+                result = ExecutionStatus.PreconditionFailed;
+            }
+
+            if (result == ExecutionStatus.Succeeded && index + 1 < plan.Steps.Count) continue;
+            op.Phase = result switch
+            {
+                ExecutionStatus.AwaitingObservation => Verifying,
+                _ when restore => Preparing,
+                ExecutionStatus.Succeeded => Succeeded,
+                ExecutionStatus.BlockedByDisruptionBudget => Blocked,
+                _ => Failed
+            };
+            op.Message = result == ExecutionStatus.BlockedByDisruptionBudget ? "Pod eviction blocked by disruption budget" : result.ToString();
+            await cursor.SaveAsync(op, ct);
+            return result;
+        }
+        throw new InvalidOperationException("Empty transition plan");
+    }
+
+    private static void RecordEvidence(ValkeyOperationRecord op, TransitionStep step)
+    {
+        switch (step)
+        {
+            case ControlledClusterFailoverStep f:
+                (op.SourceMember, op.SourceNativeId, op.TargetMember, op.TargetNativeId, op.ExpectedEpoch) =
+                    (f.CurrentPrimaryMember, f.ExpectedPrimaryNativeId, f.TargetReplicaMember, f.ExpectedTargetNativeId, f.ExpectedEpoch);
+                break;
+            case ControlledSentinelFailoverStep f:
+                op.SourceMember = f.CurrentPrimaryMember;
+                break;
+            case ClusterMigrateSlotsStep m:
+                (op.SourceMember, op.SourceNativeId, op.TargetMember, op.TargetNativeId, op.ExpectedEpoch) =
+                    (m.SourcePrimaryMember, m.ExpectedSourceNativeId, m.TargetPrimaryMember, m.ExpectedTargetNativeId, m.ExpectedEpoch);
+                op.SlotRanges = m.SlotRanges.Select(r => $"{r.Start}-{r.End}").ToList();
+                break;
+            case ClusterAddSlotsRangeStep a:
+                (op.TargetMember, op.TargetNativeId) = (a.TargetMember, a.ExpectedTargetNativeId);
+                op.SlotRanges = a.SlotRanges.Select(r => $"{r.Start}-{r.End}").ToList();
+                break;
+        }
+    }
+
+    private async Task<ExecutionStatus> RunStepAsync(Cursor cursor, ExecutionSnapshot snapshot, TransitionStep step,
+        InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct)
+    {
+        var t = snapshot.Target;
+        var projector = new WorkloadProjector(state.Client, t);
+        switch (step)
+        {
+            case ProjectInfrastructureStep s:
+                cursor.MutationStarted = true;
+                await projector.ApplyInfrastructureAsync(s.ActiveShardIds, ct);
+                break;
+            case ProjectFilesStep s:
+                cursor.MutationStarted = true;
+                await projector.ApplyFilesAsync(credentials, users, s.InitialSentinelPrimaryIp, ct);
+                break;
+            case EnsureMemberStep s:
+                cursor.MutationStarted = true;
+                await projector.ApplyMemberAsync(s.Member, credentials, ct, s.ColdRestore);
+                break;
+            case SyncRoleLabelStep s:
+                cursor.MutationStarted = true;
+                await projector.SyncMemberRoleLabelAsync(s.Member, ct);
+                break;
+            case DeleteReplacedPvcStep s:
+                var old = snapshot.Members.Values.SingleOrDefault(m => m.PvcName == s.PvcName);
+                if (old == null || old.PvcUid != s.ExpectedPvcUid) return ExecutionStatus.PreconditionFailed;
+                cursor.MutationStarted = true;
+                var cleanup = await PvcRetentionGuard.DeletePvcIfPolicyAllowsAsync(state.Client, t.Namespace,
+                    s.PvcName, s.ExpectedPvcUid, t.Storage(old.Tier).RetentionPolicy, PvcCleanupReason.Replaced, ct);
+                if (cleanup is PvcCleanupResult.UidMismatch or PvcCleanupResult.Retained) return ExecutionStatus.PreconditionFailed;
+                break;
+            case EvictMemberPodStep s:
+                if (!snapshot.Members.TryGetValue(s.MemberName, out var m) || m.PodUid != s.ExpectedPodUid ||
+                    s.PvcTransition != null && (m.PvcName != s.PvcName || (m.PvcUid ?? m.RecordedPvcUid) != s.ExpectedPvcUid))
+                    return ExecutionStatus.PreconditionFailed;
+                cursor.MutationStarted = true;
+                var result = await EvictionHelper.EvictPodAsync(state.Client, t.Namespace, s.MemberName, s.ExpectedPodUid, ct);
+                if (result == EvictionResult.BlockedByPdb) return ExecutionStatus.BlockedByDisruptionBudget;
+                if (result == EvictionResult.UidMismatch) return ExecutionStatus.PreconditionFailed;
+                if (s.PvcTransition is { } transition && s.ExpectedPvcUid != null)
+                {
+                    var reason = transition == PvcLifecycleTransition.WhenScaled ? PvcCleanupReason.Scaled : PvcCleanupReason.Replaced;
+                    if (await PvcRetentionGuard.DeletePvcIfPolicyAllowsAsync(state.Client, t.Namespace, s.PvcName,
+                        s.ExpectedPvcUid, t.Storage(m.Tier).RetentionPolicy, reason, ct) == PvcCleanupResult.UidMismatch)
+                        return ExecutionStatus.PreconditionFailed;
+                }
+                return ExecutionStatus.AwaitingObservation;
+            default:
+                return await RunWireAsync(cursor, snapshot, step, credentials, ct);
+        }
+        return ExecutionStatus.Succeeded;
+    }
+}

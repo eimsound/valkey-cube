@@ -1,0 +1,105 @@
+using System.Collections.Immutable;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Observation;
+using ValkeyCube.Planning;
+using ValkeyCube.Protocol;
+using ValkeyCube.Workloads;
+using static ValkeyCube.Api.V1alpha1.ValkeyOperationPhases;
+
+namespace ValkeyCube.Execution;
+
+public sealed record AclSyncResult(ExecutionStatus Status, IReadOnlyList<string> Applied, IReadOnlyList<string> Failed);
+
+public sealed partial class PeripheralOperationCoordinator(TransitionExecutor executor, string clusterDomain = "cluster.local")
+{
+    private OperationStateMachine State => executor.State;
+
+    public Task<ExecutionStatus> AcquireRestoreBarrierAsync(ExecutionSnapshot snapshot, string restoreUid, CancellationToken ct) =>
+        State.RunAsync(snapshot, async cursor =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(restoreUid);
+            if (snapshot.CompletedRestoreUid is { } done)
+                return done == restoreUid ? ExecutionStatus.Succeeded : ExecutionStatus.PreconditionFailed;
+            if (cursor.Active is { } op)
+                return op.Kind == "Restore" && op.RequestUid == restoreUid && await cursor.IsCurrentAsync(ct)
+                    ? ExecutionStatus.Succeeded : ExecutionStatus.Blocked;
+            var barrier = cursor.Start("Restore", restoreUid);
+            barrier.Phase = Preparing;
+            await cursor.SaveAsync(barrier, ct);
+            return ExecutionStatus.Succeeded;
+        }, ct);
+
+    /// <summary>Recompute DP5's diff on the current observation. A successful write still needs a later observation.</summary>
+    public Task<ExecutionStatus> VerifyColdRestoreDiffAndCompleteAsync(ExecutionSnapshot snapshot, ColdRestoreInput input,
+        InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct) =>
+        State.RunAsync(snapshot, async cursor =>
+        {
+            if (input.RestoreUid == null) return ExecutionStatus.PreconditionFailed;
+            if (snapshot.CompletedRestoreUid == input.RestoreUid) return ExecutionStatus.Succeeded;
+            if (cursor.Active is not { Kind: "Restore" } active || active.RequestUid != input.RestoreUid ||
+                (snapshot.Target.Cluster?.Bootstrap ?? snapshot.Target.Sentinel?.Bootstrap)?.RestoreName != input.RestoreName)
+                return ExecutionStatus.PreconditionFailed;
+            var policy = new PlanningPolicyContext
+            {
+                ActiveRestoreBarrierUid = input.RestoreUid,
+                ColdRestore = input,
+                DispatchedStep = State.TryGetDispatchedStep(snapshot.Target.Uid, active)
+            };
+            var decision = snapshot.Plan(State.Now, policy);
+            if (decision is PlanDecision.Execute { Plan.OperationKind: "Restore" } next)
+            {
+                var result = await executor.DispatchAsync(cursor, snapshot, next.Plan, credentials, users, ct);
+                return result == ExecutionStatus.Succeeded ? ExecutionStatus.AwaitingObservation : result;
+            }
+            if (decision is not PlanDecision.NoOp || Fingerprint(snapshot) == null)
+                return ExecutionStatus.Blocked;
+            var done = active.DeepCopy();
+            done.Phase = Succeeded;
+            await cursor.SaveAsync(done, ct, input.RestoreUid);
+            return ExecutionStatus.Succeeded;
+        }, ct);
+
+    public async Task<AclSyncResult> ExecuteAclUserSyncAsync(ExecutionSnapshot snapshot, string requestId,
+        InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, IReadOnlyList<ValkeyUserSpec> revoked,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
+        var applied = ImmutableArray.CreateBuilder<string>();
+        var failed = ImmutableArray.CreateBuilder<string>();
+        var status = await State.RunAsync(snapshot, async cursor =>
+        {
+            if (cursor.Active != null) return ExecutionStatus.Blocked;
+            var disconnect = revoked.Concat(users.Where(u => !u.Spec.Enabled).Select(u => u.Spec))
+                .Where(u => u.DisconnectOnRevoke).DistinctBy(u => u.Username).ToArray();
+            if (disconnect.Any(u => ValkeyAclPolicy.GetValidationError(u) != null)) return ExecutionStatus.PreconditionFailed;
+            var op = cursor.Start("AclSync", requestId);
+            await cursor.SaveAsync(op, ct);
+            var primary = snapshot.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known;
+            var address = primary == null ? null : snapshot.Members.GetValueOrDefault(primary.Value)?.PodIp;
+            cursor.MutationStarted = true;
+            await new WorkloadProjector(State.Client, snapshot.Target).ApplyFilesAsync(credentials, users, address, ct);
+            foreach (var member in snapshot.Members.Values.Where(m => m.Tier != MemberTier.Sentinel).OrderBy(m => m.Name, StringComparer.Ordinal))
+            {
+                bool sending = false;
+                try
+                {
+                    using var session = await executor.VerifiedSessionAsync(snapshot, member, null, credentials, ct);
+                    if (session == null) { failed.Add(member.Name); continue; }
+                    sending = true;
+                    await session.AclLoadAsync();
+                    foreach (var user in disconnect) await session.ClientKillUserAsync(user.Username);
+                    applied.Add(member.Name);
+                }
+                catch (Exception e) when (e is Resp3ServerException ||
+                    !sending && !ct.IsCancellationRequested && OperationStateMachine.IsTransportFailure(e))
+                {
+                    failed.Add(member.Name);
+                }
+            }
+            op.Phase = failed.Count == 0 && applied.Count > 0 ? Succeeded : Failed;
+            await cursor.SaveAsync(op, ct);
+            return op.Phase == Succeeded ? ExecutionStatus.Succeeded : ExecutionStatus.Failed;
+        }, ct);
+        return new(status, applied.ToImmutable(), failed.ToImmutable());
+    }
+}

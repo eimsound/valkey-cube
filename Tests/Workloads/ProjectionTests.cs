@@ -17,6 +17,21 @@ public sealed class ProjectionTests
     private readonly InMemoryFakeClient client = new FakeClientBuilder().WithScheme(Scheme.CreateDefault()).Build();
     private readonly CancellationToken ct = CancellationToken.None;
 
+    [Fact]
+    public async Task ExplicitInventoryPrunesOnlyRetiredOwnedShardBudgets()
+    {
+        var target = Target();
+        var projector = new WorkloadProjector(client, target);
+        await projector.ApplyInfrastructureAsync([0, 2, 7], ct);
+        await new WorkloadProjector(client, Target(uid: "foreign")).ApplyAsync(
+            PdbBuilder.Build(Target(uid: "foreign"), [9]).Single(), ct);
+        await projector.ApplyInfrastructureAsync(null, ct);
+        Assert.Contains(await client.ListAsync<V1PodDisruptionBudget>(), p => p.Metadata.Name == target.Names.ShardPdb(7));
+        await projector.ApplyInfrastructureAsync([0, 2], ct);
+        Assert.Equal(new[] { 0, 2, 9 }.Select(target.Names.ShardPdb),
+            (await client.ListAsync<V1PodDisruptionBudget>()).Select(p => p.Metadata.Name).Order());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

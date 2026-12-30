@@ -54,7 +54,32 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
     public async Task ApplyInfrastructureAsync(IEnumerable<int>? shardIds, CancellationToken ct)
     {
         foreach (var service in ServiceBuilder.Build(target)) await ApplyAsync(service, ct);
-        foreach (var budget in PdbBuilder.Build(target, shardIds)) await ApplyAsync(budget, ct);
+        var active = shardIds?.ToHashSet();
+        foreach (var budget in PdbBuilder.Build(target, active)) await ApplyAsync(budget, ct);
+        if (!target.Names.IsCluster || active == null) return;
+
+        // Legacy budgets carry the shard ID only in the selector and generated name.
+        var options = new ListOptions
+        {
+            Namespace = target.Namespace,
+            LabelSelectorObject = new() { MatchLabels = WorkloadLabels.Selector(target) }
+        };
+        var prefix = target.Names.ShardPdb(0)[..^1];
+        foreach (var budget in await client.ListAsync<V1PodDisruptionBudget>(options, ct))
+        {
+            var meta = budget.Metadata;
+            VerifyOwner(meta.Labels, budget.Kind, meta.Name);
+            if (meta.Name.StartsWith(prefix, StringComparison.Ordinal) &&
+                int.TryParse(meta.Name.AsSpan(prefix.Length), out int id) && id >= 0)
+            {
+                if (meta.Name != target.Names.ShardPdb(id)) continue;
+            }
+            else if (!meta.Labels.TryGetValue(WorkloadLabels.ShardId, out var label) ||
+                !int.TryParse(label, out id) || id < 0) continue;
+            if (active.Contains(id)) continue;
+            try { await client.DeleteAsync(budget, new DeleteOptions { PreconditionsUid = meta.Uid }, ct); }
+            catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { }
+        }
     }
 
     public async Task ApplyFilesAsync(InternalCredentialBundle credentials, IEnumerable<ApplicationUser> users,

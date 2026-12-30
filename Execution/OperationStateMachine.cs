@@ -1,0 +1,207 @@
+using ControllerRuntime.Client;
+using KubeMachinery.Meta;
+using KubeMachinery.Schema;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Api.V1alpha1.ApplyConfiguration;
+using ValkeyCube.Observation;
+using ValkeyCube.Planning;
+using ValkeyCube.Workloads;
+using static ValkeyCube.Api.V1alpha1.ValkeyOperationPhases;
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ValkeyCube.Tests")]
+
+namespace ValkeyCube.Execution;
+
+public enum ExecutionStatus
+{
+    Succeeded, AwaitingObservation, Blocked, PreconditionFailed, BlockedByDisruptionBudget,
+    AmbiguousOutcomeAwaitingObservation, Failed
+}
+
+/// <summary>Pair DP4's observation with the exact root read for that pass. Never refresh just the version.</summary>
+public sealed class ExecutionSnapshot
+{
+    public WorkloadTarget Target { get; }
+    internal string Version { get; }
+    internal ValkeyOperationRecord? Operation => ClusterStatus?.Operation ?? SentinelStatus?.Operation;
+    internal string? CompletedRestoreUid => ClusterStatus?.CompletedRestoreUid ?? SentinelStatus?.CompletedRestoreUid;
+    internal ObservedClusterTopology? Cluster { get; }
+    internal ObservedSentinelTopology? Sentinel { get; }
+    private ValkeyClusterStatus? ClusterStatus { get; }
+    private ValkeySentinelStatus? SentinelStatus { get; }
+    internal IReadOnlyDictionary<string, ObservedMember> Members { get; }
+
+    public ExecutionSnapshot(ValkeyCluster live, ObservedClusterTopology observed)
+    {
+        Target = new(live.DeepCopy());
+        Version = live.Metadata.ResourceVersion;
+        ClusterStatus = live.Status?.DeepCopy();
+        Cluster = observed;
+        Members = observed.Shards.SelectMany(s => s.Members).Concat(observed.Readers).Concat(observed.Orphans)
+            .ToDictionary(m => m.Name);
+    }
+
+    public ExecutionSnapshot(ValkeySentinel live, ObservedSentinelTopology observed)
+    {
+        Target = new(live.DeepCopy());
+        Version = live.Metadata.ResourceVersion;
+        SentinelStatus = live.Status?.DeepCopy();
+        Sentinel = observed;
+        Members = observed.Core.Concat(observed.Readers).Concat(observed.Voters).Concat(observed.Orphans)
+            .ToDictionary(m => m.Name);
+    }
+
+    internal PlanDecision Plan(DateTimeOffset now, PlanningPolicyContext policy) => Cluster != null
+        ? ClusterPlanner.Plan(Target.Names.Name, Target.Cluster!, ClusterStatus, Cluster, now, policy)
+        : SentinelPlanner.Plan(Target.Names.Name, Target.Sentinel!, SentinelStatus, Sentinel!, now, policy);
+}
+
+public sealed class OperationStateMachine(IKubeClient client, TimeProvider? clock = null)
+{
+    internal IKubeClient Client => client;
+    internal DateTimeOffset Now => (clock ?? TimeProvider.System).GetUtcNow();
+
+    private sealed class Gate
+    {
+        internal readonly SemaphoreSlim Semaphore = new(1, 1);
+        internal int Users;
+    }
+
+    private static readonly Dictionary<(string Namespace, string Kind, string Uid), Gate> Gates = [];
+    private readonly Dictionary<(string Target, string Operation, string Step), TransitionStep> cache = [];
+    private readonly Queue<(string, string, string)> order = new();
+
+    public TransitionStep? TryGetDispatchedStep(string targetUid, ValkeyOperationRecord? checkpoint)
+    {
+        if (checkpoint is not { Id: { } id, CurrentStepId: { } step }) return null;
+        lock (cache) return cache.GetValueOrDefault((targetUid, id, step));
+    }
+
+    internal void Remember(ValkeyOperationRecord op, TransitionStep step)
+    {
+        var key = (op.TargetUid!, op.Id!, op.CurrentStepId!);
+        lock (cache)
+        {
+            if (cache.TryAdd(key, step)) order.Enqueue(key);
+            if (order.Count > 256) cache.Remove(order.Dequeue());
+        }
+    }
+
+    internal sealed class Cursor(OperationStateMachine owner, ExecutionSnapshot snapshot)
+    {
+        private string version = snapshot.Version;
+        internal bool MutationStarted { get; set; }
+        internal ValkeyOperationRecord? Active => snapshot.Operation is { Phase: not (Succeeded or Failed) } op ? op : null;
+
+        // A re-entrant acquisition does not issue SSA. Check that the observed lease is still current.
+        internal async Task<bool> IsCurrentAsync(CancellationToken ct)
+        {
+            var t = snapshot.Target;
+            var key = new NamespacedName(t.Namespace, t.Names.Name);
+            var meta = t.Names.IsCluster ? (await owner.Client.GetAsync<ValkeyCluster>(key, ct)).Metadata
+                : (await owner.Client.GetAsync<ValkeySentinel>(key, ct)).Metadata;
+            return meta.Uid == t.Uid && meta.ResourceVersion == version;
+        }
+
+        internal ValkeyOperationRecord Start(string kind, string? requestUid = null) => new()
+        {
+            Kind = kind,
+            TargetUid = snapshot.Target.Uid,
+            Id = Guid.NewGuid().ToString("N"),
+            StartedAt = owner.Now.UtcDateTime,
+            Phase = Dispatched,
+            RequestUid = requestUid
+        };
+
+        internal async Task SaveAsync(ValkeyOperationRecord? op, CancellationToken ct, string? completedRestoreUid = null)
+        {
+            var t = snapshot.Target;
+            ArgumentException.ThrowIfNullOrWhiteSpace(version);
+            if (op != null) op.UpdatedAt = owner.Now.UtcDateTime;
+            var patch = op == null ? null : new ValkeyOperationRecordApplyConfiguration
+            {
+                Id = op.Id,
+                TargetUid = op.TargetUid,
+                Kind = op.Kind,
+                Phase = op.Phase,
+                RequestUid = op.RequestUid,
+                RequestGeneration = op.RequestGeneration,
+                CurrentStepId = op.CurrentStepId,
+                PlanDigest = op.PlanDigest,
+                SourceMember = op.SourceMember,
+                SourceNativeId = op.SourceNativeId,
+                TargetMember = op.TargetMember,
+                TargetNativeId = op.TargetNativeId,
+                ExpectedEpoch = op.ExpectedEpoch,
+                SlotRanges = op.SlotRanges,
+                Attempt = op.Attempt,
+                StartedAt = op.StartedAt,
+                UpdatedAt = op.UpdatedAt,
+                DeadlineAt = op.DeadlineAt,
+                Message = op.Message
+            };
+            // SSA prunes omitted fields owned by this manager, including a prior restore marker.
+            var restored = completedRestoreUid ?? snapshot.CompletedRestoreUid;
+            var options = new ApplyOptions { FieldManager = FieldManagers.OperationExecutor, Force = true };
+            if (t.Names.IsCluster)
+            {
+                var request = ValkeyClusterApplyConfiguration.Create(t.Names.Name, t.Namespace)
+                    .WithUid(t.Uid).WithResourceVersion(version)
+                    .WithStatus(ValkeyClusterStatusApplyConfiguration.Create().WithOperation(patch).WithCompletedRestoreUid(restored));
+                await owner.Client.Status().ApplyAsync(request, options, ct);
+                version = request.Metadata!.ResourceVersion!;
+            }
+            else
+            {
+                var request = ValkeySentinelApplyConfiguration.Create(t.Names.Name, t.Namespace)
+                    .WithUid(t.Uid).WithResourceVersion(version)
+                    .WithStatus(ValkeySentinelStatusApplyConfiguration.Create().WithOperation(patch).WithCompletedRestoreUid(restored));
+                await owner.Client.Status().ApplyAsync(request, options, ct);
+                version = request.Metadata!.ResourceVersion!;
+            }
+        }
+    }
+
+    internal async Task<ExecutionStatus> RunAsync(ExecutionSnapshot snapshot, Func<Cursor, Task<ExecutionStatus>> action, CancellationToken ct)
+    {
+        var t = snapshot.Target;
+        var key = (t.Namespace, t.Names.Kind, t.Uid);
+        Gate gate;
+        lock (Gates)
+        {
+            if (!Gates.TryGetValue(key, out gate!)) Gates.Add(key, gate = new());
+            gate.Users++;
+        }
+        try
+        {
+            await gate.Semaphore.WaitAsync(ct);
+            var cursor = new Cursor(this, snapshot);
+            try
+            {
+                if (cursor.Active is { } op && op.TargetUid != t.Uid) return ExecutionStatus.PreconditionFailed;
+                return await action(cursor);
+            }
+            catch (Exception e) when (cursor.MutationStarted && (IsTransportFailure(e) || KubeErrorHelper.IsConflict(e)))
+            {
+                // Never refresh the CAS token or clear the durable dispatch on a lost response.
+                return ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
+            }
+            catch (Exception e) when (KubeErrorHelper.IsConflict(e)) { return ExecutionStatus.PreconditionFailed; }
+            finally { gate.Semaphore.Release(); }
+        }
+        finally
+        {
+            lock (Gates)
+            {
+                if (--gate.Users == 0)
+                {
+                    Gates.Remove(key);
+                    gate.Semaphore.Dispose();
+                }
+            }
+        }
+    }
+
+    internal static bool IsTransportFailure(Exception e) => e is IOException or System.Net.Sockets.SocketException
+        or TimeoutException or OperationCanceledException or HttpRequestException;
+}

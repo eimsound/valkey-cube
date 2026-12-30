@@ -2,6 +2,7 @@ namespace ValkeyCube.Workloads;
 
 public static class FieldManagers
 {
+    public const string OperationExecutor = "valkey-operation-executor";
     public const string ClusterController = "valkey-cluster-controller";
     public const string SentinelController = "valkey-sentinel-controller";
     public const string ClusterRoleLabels = "valkey-cluster-role-labels";
