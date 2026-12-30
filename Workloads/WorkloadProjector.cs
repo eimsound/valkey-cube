@@ -9,6 +9,7 @@ using KubeMachinery.Apply.Builtins.Policy.V1;
 using KubeMachinery.Apply;
 using KubeMachinery.Apply.Builtins.Core.V1;
 using KubeMachinery.Meta;
+using ValkeyCube.Workloads.Jobs;
 
 namespace ValkeyCube.Workloads;
 
@@ -80,11 +81,12 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
             .WithLabels(WorkloadLabels.Common(target)).WithOwnerReferences(target.Owner()).WithData(data), ct);
     }
 
-    public async Task ApplyMemberAsync(WorkloadMember member, InternalCredentialBundle credentials, CancellationToken ct)
+    public async Task ApplyMemberAsync(WorkloadMember member, InternalCredentialBundle credentials, CancellationToken ct,
+        ColdRestorePodOptions? coldRestore = null)
     {
         await ApplyAsync(PvcBuilder.Build(target, member), ct);
         await EnsurePodAsync(target.Names.Pod(member),
-            () => PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
+            () => PodBuilder.Build(target, member, Render(member.Tier, credentials), coldRestore), ct);
     }
 
     private void VerifyOwner(IDictionary<string, string>? labels, string kind, string name)

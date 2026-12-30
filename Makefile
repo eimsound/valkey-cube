@@ -51,9 +51,9 @@ manifests: ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefin
 .PHONY: generate
 generate: ## Generate DeepCopy code and Native AOT serialization metadata for API objects.
 	if [ -f "hack/boilerplate.cs.txt" ]; then \
-		$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.cs.txt",year=$(YEAR) paths="./..."; \
+		$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.cs.txt",year=$(YEAR) paths="./Api/..."; \
 	else \
-		$(CONTROLLER_GEN) object paths="./..."; \
+		$(CONTROLLER_GEN) object paths="./Api/..."; \
 	fi
 
 .PHONY: fmt

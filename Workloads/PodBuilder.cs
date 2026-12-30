@@ -2,6 +2,7 @@ using k8s.Models;
 using KubeMachinery.Apply;
 using KubeMachinery.Apply.Builtins.Core.V1;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Workloads.Jobs;
 
 namespace ValkeyCube.Workloads;
 
@@ -15,7 +16,8 @@ public static class PodBuilder
     internal const string Bootstrap = "sentinel-bootstrap.conf";
     internal static string DataConfig(MemberTier tier) => tier == MemberTier.Reader ? "reader.conf" : "core.conf";
 
-    public static PodApplyConfiguration Build(WorkloadTarget target, WorkloadMember member, ManagedConfig config)
+    public static PodApplyConfiguration Build(WorkloadTarget target, WorkloadMember member, ManagedConfig config,
+        ColdRestorePodOptions? coldRestore = null)
     {
         var names = target.Names;
         var name = names.Pod(member);
@@ -85,6 +87,11 @@ public static class PodBuilder
         {
             spec.Volumes.Add(new() { Name = "tls", Secret = new() { SecretName = target.TlsSecret, DefaultMode = SecretMode } });
             container.VolumeMounts.Add(TlsMount());
+        }
+        if (coldRestore != null)
+        {
+            if (voter) throw new ArgumentException("Cold restore requires a data member", nameof(member));
+            spec.InitContainers = [ColdRestoreBuilder.Build(target, coldRestore, spec.Volumes)];
         }
         if (target.Metrics.Enabled) spec.Containers.Add(Exporter(target, port));
         var annotations = new Dictionary<string, string>(pod.PodAnnotations ?? []) { [WorkloadLabels.StaticConfigHash] = config.StaticHash };

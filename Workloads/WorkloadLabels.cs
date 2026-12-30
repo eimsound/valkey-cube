@@ -1,3 +1,5 @@
+using ValkeyCube.Api.V1alpha1;
+
 namespace ValkeyCube.Workloads;
 
 public static class WorkloadLabels
@@ -11,6 +13,26 @@ public static class WorkloadLabels
     public const string ShardId = Prefix + "shard-id";
     public const string Component = Prefix + "component";
     public const string StaticConfigHash = Prefix + "static-config-hash";
+
+    public const string Backup = Prefix + "backup";
+    public const string BackupUid = Prefix + "backup-uid";
+
+    public static Dictionary<string, string> ForBackup(WorkloadTarget target, ValkeyBackup backup)
+    {
+        var metadata = backup.Metadata;
+        ArgumentException.ThrowIfNullOrWhiteSpace(metadata.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(metadata.Uid);
+        if (metadata.NamespaceProperty != target.Namespace || backup.Spec?.TargetRef.Kind != target.Names.Kind ||
+            backup.Spec.TargetRef.Name != target.Names.Name ||
+            (backup.Status?.TargetUid is { } uid && uid != target.Uid))
+            throw new ArgumentException("Backup does not match the target", nameof(backup));
+
+        var labels = Common(target);
+        labels[Component] = "backup";
+        labels[Backup] = metadata.Name.Length <= 63 ? metadata.Name : WorkloadNaming.BackupJob(metadata.Name, metadata.Uid);
+        labels[BackupUid] = metadata.Uid;
+        return labels;
+    }
 
     public static string FormatReaderSelector(string kind, string name)
     {

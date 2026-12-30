@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using ValkeyCube.Api.V1alpha1;
 
 namespace ValkeyCube.Workloads;
@@ -87,6 +89,27 @@ public sealed class WorkloadNaming
         if (pvc.Length > 253 || !pvc.Split('.').All(ValidLabel))
             throw new ArgumentException("Invalid PVC DNS subdomain", nameof(memberPodName));
         return pvc;
+    }
+
+    public static string BackupJob(string backupName, string backupUid) =>
+        BackupResource(backupName, $"job:{backupUid}");
+
+    public static string VolumeSnapshot(string backupName, string backupUid, string shardId, string pvcName) =>
+        BackupResource(backupName, $"snapshot:{backupUid}:{shardId}:{pvcName}");
+
+    private static string BackupResource(string name, string identity)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{name}:{identity}"));
+        var stem = name[..Math.Min(name.Length, 42)].Replace('.', '-');
+        return $"vkb-{stem}-{Convert.ToHexStringLower(hash.AsSpan(0, 8))}";
+    }
+
+    internal static string CaptureName(string shardId)
+    {
+        var name = $"{Protocol.ValkeyToolContract.SubcommandCapture}-{shardId}";
+        if (name.Length > 63 || !ValidLabel(shardId))
+            throw new ArgumentException("Invalid shard ID for capture container", nameof(shardId));
+        return name;
     }
 
     public static string PodFqdn(string podName, string headlessServiceName, string ns, string clusterDomain = "cluster.local") =>
