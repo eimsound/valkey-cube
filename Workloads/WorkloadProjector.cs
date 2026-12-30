@@ -1,0 +1,137 @@
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using ControllerRuntime.Client;
+using k8s.Models;
+using KubeMachinery.Schema;
+using KubeMachinery.Serialization;
+using KubeMachinery.Apply.Builtins.Policy.V1;
+using KubeMachinery.Apply;
+using KubeMachinery.Apply.Builtins.Core.V1;
+using KubeMachinery.Meta;
+
+namespace ValkeyCube.Workloads;
+
+public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
+{
+    public async Task ApplyAsync(IApplyConfiguration resource, CancellationToken ct)
+    {
+        if (resource.Namespace != target.Namespace) throw new ArgumentException("Resource outside target namespace");
+        if (resource is PodApplyConfiguration pod)
+        {
+            await EnsurePodAsync(pod.Name!, () => pod, ct);
+            return;
+        }
+        var manager = target.FieldManager;
+        var desired = KubeJsonSerializer.Serialize(resource, resource.GetType());
+        // ApplyAsync populates its input with the full response. Keep caller intent sparse across retries.
+        var request = (IApplyConfiguration)KubeJsonSerializer.Deserialize(desired, resource.GetType())!;
+        try
+        {
+            var live = await client.GetAsync(new(target.Namespace, resource.Name!),
+                new UnstructuredObject { ApiVersion = resource.ApiVersion!, Kind = resource.Kind! }, ct);
+            VerifyOwner(live.Metadata.Labels, resource.Kind!, resource.Name!);
+            // Compare only this manager's fields, including fields that should be relinquished.
+            IApplyConfiguration owned = resource switch
+            {
+                ServiceApplyConfiguration => ServiceApplyConfiguration.Extract(live, manager),
+                PersistentVolumeClaimApplyConfiguration => PersistentVolumeClaimApplyConfiguration.Extract(live, manager),
+                PodDisruptionBudgetApplyConfiguration => PodDisruptionBudgetApplyConfiguration.Extract(live, manager),
+                SecretApplyConfiguration => SecretApplyConfiguration.Extract(live, manager),
+                ConfigMapApplyConfiguration => ConfigMapApplyConfiguration.Extract(live, manager),
+                _ => throw new ArgumentException("Unsupported workload resource")
+            };
+            var current = JsonNode.Parse(KubeJsonSerializer.Serialize(owned, owned.GetType()))!.AsObject();
+            current.Remove("status"); // The workload manager never projects the status subresource.
+            if (JsonNode.DeepEquals(JsonNode.Parse(desired), current)) return;
+            if (request is PersistentVolumeClaimApplyConfiguration pvc) pvc.WithUid(live.Metadata.Uid);
+        }
+        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex)) { }
+        await client.ApplyAsync(request, new ApplyOptions { FieldManager = manager }, ct);
+    }
+
+    public async Task ApplyInfrastructureAsync(IEnumerable<int>? shardIds, CancellationToken ct)
+    {
+        foreach (var service in ServiceBuilder.Build(target)) await ApplyAsync(service, ct);
+        foreach (var budget in PdbBuilder.Build(target, shardIds)) await ApplyAsync(budget, ct);
+    }
+
+    public async Task ApplyFilesAsync(InternalCredentialBundle credentials, IEnumerable<ApplicationUser> users,
+        IPAddress? initialPrimaryIp, CancellationToken ct)
+    {
+        var names = target.Names;
+        var data = credentials.ToSecretData();
+        var config = new Dictionary<string, string> { [PodBuilder.Guard] = StartupGuardScript.Script };
+        data["users.acl"] = Encoding.UTF8.GetBytes(ValkeyAclRenderer.RenderData(credentials, !names.IsCluster, target.Metrics.Enabled, users));
+        foreach (var tier in new[] { MemberTier.Core, MemberTier.Reader })
+            data[PodBuilder.DataConfig(tier)] = Encoding.UTF8.GetBytes(Render(tier, credentials).Text);
+
+        if (target.Sentinel is { } sentinel)
+        {
+            config[PodBuilder.VoterConfig] = ValkeyConfigRenderer.RenderSentinelManaged(sentinel).Text;
+            data["sentinel-users.acl"] = Encoding.UTF8.GetBytes(ValkeyAclRenderer.RenderSentinel(credentials, target.Metrics.Enabled));
+            // Sentinel data Pods can start before the initial primary has an IP.
+            if (initialPrimaryIp != null)
+                data[PodBuilder.Bootstrap] = Encoding.UTF8.GetBytes(ValkeyConfigRenderer.RenderSentinelBootstrap(sentinel, initialPrimaryIp, credentials));
+        }
+        await ApplyAsync(ConfigMapApplyConfiguration.Create(names.Config, target.Namespace)
+            .WithLabels(WorkloadLabels.Common(target)).WithOwnerReferences(target.Owner()).WithData(config), ct);
+        await ApplyAsync(SecretApplyConfiguration.Create(names.Acl, target.Namespace)
+            .WithLabels(WorkloadLabels.Common(target)).WithOwnerReferences(target.Owner()).WithData(data), ct);
+    }
+
+    public async Task ApplyMemberAsync(WorkloadMember member, InternalCredentialBundle credentials, CancellationToken ct)
+    {
+        await ApplyAsync(PvcBuilder.Build(target, member), ct);
+        await EnsurePodAsync(target.Names.Pod(member),
+            () => PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
+    }
+
+    private void VerifyOwner(IDictionary<string, string>? labels, string kind, string name)
+    {
+        if (labels?.TryGetValue(WorkloadLabels.TargetUid, out var uid) != true || uid != target.Uid)
+            throw new InvalidOperationException($"Foreign {kind} {name}. Check target UID and incarnation.");
+    }
+
+    private async Task<V1Pod> GetOwnedPodAsync(string name, CancellationToken ct)
+    {
+        var pod = await client.GetAsync<V1Pod>(new(target.Namespace, name), ct);
+        VerifyOwner(pod.Metadata.Labels, "Pod", name);
+        return pod;
+    }
+
+    private async Task EnsurePodAsync(string name, Func<PodApplyConfiguration> build, CancellationToken ct)
+    {
+        try
+        {
+            // The existing spec and static hash describe the running incarnation until replacement.
+            await GetOwnedPodAsync(name, ct);
+        }
+        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex))
+        {
+            // POST cannot overwrite a Pod created between the read and the write.
+            var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(build()))!;
+            await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct);
+        }
+    }
+
+    public async Task SyncMemberRoleLabelAsync(WorkloadMember member, CancellationToken ct)
+    {
+        var name = target.Names.Pod(member);
+        var pod = await GetOwnedPodAsync(name, ct);
+        var role = member.Role.ToString().ToLowerInvariant();
+        if (pod.Metadata.Labels.TryGetValue(WorkloadLabels.Role, out var current) && current == role) return;
+
+        // Transfer only the routing label to its own manager, conditional on the Pod we observed.
+        var patch = PodApplyConfiguration.Create(name, target.Namespace)
+            .WithUid(pod.Metadata.Uid).WithResourceVersion(pod.Metadata.ResourceVersion)
+            .WithLabels(new Dictionary<string, string> { [WorkloadLabels.Role] = role });
+        var manager = target.Names.IsCluster ? FieldManagers.ClusterRoleLabels : FieldManagers.SentinelRoleLabels;
+        await client.ApplyAsync(patch, new() { FieldManager = manager, Force = true }, ct);
+    }
+
+    private ManagedConfig Render(MemberTier tier, InternalCredentialBundle credentials) =>
+        target.Cluster is { } cluster ? ValkeyConfigRenderer.RenderCluster(cluster, tier, credentials) :
+        tier == MemberTier.Sentinel ? ValkeyConfigRenderer.RenderSentinelManaged(target.Sentinel!) :
+        ValkeyConfigRenderer.RenderSentinelData(target.Sentinel!, tier, credentials);
+}

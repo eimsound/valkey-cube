@@ -1,0 +1,59 @@
+namespace ValkeyCube.Workloads;
+
+public static class WorkloadLabels
+{
+    public const string Prefix = "valkey-cube.io/";
+    public const string Kind = Prefix + "kind";
+    public const string Target = Prefix + "target";
+    public const string TargetUid = Prefix + "target-uid";
+    public const string Tier = Prefix + "tier";
+    public const string Role = Prefix + "role";
+    public const string ShardId = Prefix + "shard-id";
+    public const string Component = Prefix + "component";
+    public const string StaticConfigHash = Prefix + "static-config-hash";
+
+    public static string FormatReaderSelector(string kind, string name)
+    {
+        var names = new WorkloadNaming(kind, name);
+        return $"{Kind}={names.Kind},{Target}={names.Name},{Tier}=reader";
+    }
+
+    public static Dictionary<string, string> Selector(WorkloadTarget target, MemberTier? tier = null, int? shardId = null)
+    {
+        Dictionary<string, string> labels = new()
+        {
+            [Kind] = target.Names.Kind,
+            [Target] = target.Names.Name,
+            [TargetUid] = target.Uid
+        };
+        if (tier.HasValue) labels[Tier] = tier.Value.ToString().ToLowerInvariant();
+        if (shardId.HasValue) labels[ShardId] = shardId.Value.ToString();
+        return labels;
+    }
+
+    public static Dictionary<string, string> Common(WorkloadTarget target, Dictionary<string, string>? extra = null)
+    {
+        var labels = Selector(target);
+        labels["app.kubernetes.io/name"] = "valkey-cube";
+        labels["app.kubernetes.io/instance"] = target.Names.Name;
+        labels["app.kubernetes.io/managed-by"] = "valkey-cube";
+        foreach (var (key, value) in extra ?? [])
+            if (!key.StartsWith(Prefix, StringComparison.Ordinal)) labels.TryAdd(key, value);
+        return labels;
+    }
+
+    public static Dictionary<string, string> Member(WorkloadTarget target, WorkloadMember member, bool pod = true)
+    {
+        var labels = Common(target, pod ? target.Pod(member.Tier).PodLabels : null);
+        labels[Tier] = member.Tier.ToString().ToLowerInvariant();
+        if (member.ShardId.HasValue) labels[ShardId] = member.ShardId.Value.ToString();
+        labels[Prefix + "member-id"] = member.MemberId.ToString();
+        labels[Prefix + "incarnation"] = member.Incarnation.ToString();
+        if (pod)
+        {
+            labels[Role] = member.Role.ToString().ToLowerInvariant();
+            labels[Component] = member.Tier == MemberTier.Sentinel ? "sentinel" : "data";
+        }
+        return labels;
+    }
+}

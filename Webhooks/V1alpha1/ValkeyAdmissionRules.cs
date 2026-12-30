@@ -25,39 +25,10 @@ internal static class ValkeyAdmissionRules
     private const int MaxClusterMemberSuffixLength = 15; // e.g. "-vkc-s999-999" / "-vkc-peers"
     private const int MaxSentinelMemberSuffixLength = 16; // e.g. "-vks-sent-999"
 
-    private static readonly HashSet<string> ReservedUsernames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "default",
-        "operator",
-        "admin",
-        "replication",
-        "repl",
-        "sentinel",
-        "sentinel-user",
-        "sentinel-peer",
-        "exporter",
-        "backup",
-        "restore",
-        "recovery",
-        "probe"
-    };
-
     private static readonly HashSet<string> RedisRepositories = new(StringComparer.OrdinalIgnoreCase)
     {
         "redis", "redis-stack", "redis-stack-server", "redis-server"
     };
-
-    private static readonly string[] ForbiddenAclPrefixes =
-    [
-        "+@all", "+@admin", "+@dangerous", "+@module", "+@slow",
-        "+acl", "+config", "+cluster", "+sentinel",
-        "+module", "+shutdown", "+debug", "+replicaof",
-        "+slaveof", "+failover", "+migrate", "+psync",
-        "+sync", "+replconf", "+bgsave", "+bgrewriteaof",
-        "+save", "+flushall", "+flushdb", "+swapdb",
-        "+client|kill", "+client|pause", "+client|unpause",
-        "allcommands", "clearselectors", "resetpass", "nopass", "reset", "on", "off"
-    ];
 
     public static void ValidateClusterNameBudget(string? name, bool isCluster)
     {
@@ -275,59 +246,8 @@ internal static class ValkeyAdmissionRules
 
     public static void ValidateUserSpec(ValkeyUserSpec spec)
     {
-        if (string.IsNullOrWhiteSpace(spec.Username))
-        {
-            throw new InvalidOperationException("spec.username must not be empty.");
-        }
-
-        if (ReservedUsernames.Contains(spec.Username) ||
-            spec.Username.StartsWith("valkey-cube-", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                $"spec.username '{spec.Username}' is reserved for operator internal identities.");
-        }
-
-        if (spec.AclRules is null || spec.AclRules.Count == 0)
-        {
-            throw new InvalidOperationException("spec.aclRules must contain at least one explicit ACL rule.");
-        }
-
-        foreach (var rawRule in spec.AclRules)
-        {
-            if (string.IsNullOrWhiteSpace(rawRule) || ValkeyConfigSchema.ContainsControlCharacters(rawRule))
-            {
-                throw new InvalidOperationException("spec.aclRules must not contain empty values or control characters.");
-            }
-
-            if (rawRule.Any(c => char.IsWhiteSpace(c) || c is '(' or ')' or '"' or '\'' or '\\'))
-            {
-                throw new InvalidOperationException(
-                    "spec.aclRules tokens must not contain whitespace, parentheses, quotes or backslashes.");
-            }
-
-            // Block the whole command grant while allowing safe subcommands such as +client|setname.
-            if (rawRule.Equals("+client", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("spec.aclRules must not grant unrestricted CLIENT access.");
-            }
-
-            if (rawRule.StartsWith('>') || rawRule.StartsWith('<') || rawRule.StartsWith('#') || rawRule.StartsWith('!'))
-            {
-                throw new InvalidOperationException(
-                    $"spec.aclRules must not embed inline passwords or hashes ('{rawRule}'); use spec.passwordSecretRef.");
-            }
-
-            foreach (var forbidden in ForbiddenAclPrefixes)
-            {
-                if (rawRule.Equals(forbidden, StringComparison.OrdinalIgnoreCase) ||
-                    (forbidden.StartsWith('+') && !forbidden.StartsWith("+@", StringComparison.Ordinal) &&
-                     rawRule.StartsWith(forbidden + "|", StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new InvalidOperationException(
-                        $"spec.aclRules token '{rawRule}' is forbidden for application ValkeyUser accounts.");
-                }
-            }
-        }
+        if (ValkeyAclPolicy.GetValidationError(spec) is { } error)
+            throw new InvalidOperationException(error);
     }
 
     private static bool IsOperationActive(ValkeyOperationRecord? op) =>
