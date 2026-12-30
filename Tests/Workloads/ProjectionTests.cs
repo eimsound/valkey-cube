@@ -4,6 +4,7 @@ using ControllerRuntime.Client;
 using k8s.Models;
 using KubeMachinery.Apply.Builtins.Core.V1;
 using KubeMachinery.Schema;
+using KubeMachinery.Serialization;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Workloads;
 using Xunit;
@@ -55,6 +56,97 @@ public sealed class ProjectionTests
         await projector.ApplyMemberAsync(member, InternalCredentialBundle.Generate(), ct);
         Assert.Equal(before.Metadata.ResourceVersion, (await client.GetAsync<V1Pod>(key)).Metadata.ResourceVersion);
         await Assert.ThrowsAsync<InvalidOperationException>(() => new WorkloadProjector(client, Target(cluster, "different")).ApplyMemberAsync(member, creds, ct));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task OnlyRoleSyncMutatesExistingMemberAndPreservesStaticDrift(bool cluster, bool previouslyApplied)
+    {
+        var target = Target(cluster);
+        var projector = new WorkloadProjector(client, target);
+        var creds = InternalCredentialBundle.Generate();
+        var member = new WorkloadMember(MemberRole.Primary, 0, 1, cluster ? 0 : null);
+        var key = new NamespacedName(target.Namespace, target.Names.Pod(member));
+        ManagedConfig Render() => cluster ? ValkeyConfigRenderer.RenderCluster(target.Cluster!, member.Tier, creds)
+            : ValkeyConfigRenderer.RenderSentinelData(target.Sentinel!, member.Tier, creds);
+        if (previouslyApplied)
+            await client.ApplyAsync(PodBuilder.Build(target, member, Render()), new() { FieldManager = target.FieldManager }, ct);
+        else
+            await projector.ApplyMemberAsync(member, creds, ct);
+        var before = await client.GetAsync<V1Pod>(key);
+        var hash = before.Metadata.Annotations[WorkloadLabels.StaticConfigHash];
+        var spec = KubeJsonSerializer.Serialize(before.Spec);
+        Assert.NotEmpty(before.Spec.Containers);
+
+        target.Tls.Enabled = false;
+        target.Metrics.Enabled = true;
+        Assert.NotEqual(hash, Render().StaticHash);
+        await projector.ApplyMemberAsync(member, creds, ct);
+        var unchanged = await client.GetAsync<V1Pod>(key);
+        Assert.Equal(before.Metadata.ResourceVersion, unchanged.Metadata.ResourceVersion);
+        Assert.Equal(hash, unchanged.Metadata.Annotations[WorkloadLabels.StaticConfigHash]);
+        Assert.Equal(spec, KubeJsonSerializer.Serialize(unchanged.Spec));
+
+        var replica = member with { Role = MemberRole.Replica };
+        await projector.SyncMemberRoleLabelAsync(replica, ct);
+        var updated = await client.GetAsync<V1Pod>(key);
+        Assert.Equal("replica", updated.Metadata.Labels[WorkloadLabels.Role]);
+        Assert.Equal(target.Uid, updated.Metadata.Labels[WorkloadLabels.TargetUid]);
+        Assert.Equal(hash, updated.Metadata.Annotations[WorkloadLabels.StaticConfigHash]);
+        Assert.NotEmpty(updated.Spec.Containers);
+        Assert.Equal(spec, KubeJsonSerializer.Serialize(updated.Spec));
+        await projector.SyncMemberRoleLabelAsync(replica, ct);
+        await projector.ApplyMemberAsync(member, creds, ct);
+        Assert.Equal(updated.Metadata.ResourceVersion, (await client.GetAsync<V1Pod>(key)).Metadata.ResourceVersion);
+    }
+
+    [Fact]
+    public async Task ForeignPodCannotBeAdoptedOrRelabeledEvenWithOwnedClaim()
+    {
+        var target = Target();
+        var projector = new WorkloadProjector(client, target);
+        var member = new WorkloadMember(MemberRole.Primary, 0, 1, 0);
+        var key = new NamespacedName(target.Namespace, target.Names.Pod(member));
+        var pod = new V1Pod
+        {
+            Metadata = new()
+            {
+                Name = key.Name,
+                NamespaceProperty = key.Namespace,
+                Labels = new Dictionary<string, string> { [WorkloadLabels.TargetUid] = "foreign" }
+            }
+        };
+        await client.CreateAsync(pod);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            projector.ApplyMemberAsync(member, InternalCredentialBundle.Generate(), ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => projector.SyncMemberRoleLabelAsync(member, ct));
+        Assert.Equal(pod.Metadata.ResourceVersion, (await client.GetAsync<V1Pod>(key)).Metadata.ResourceVersion);
+    }
+
+    [Fact]
+    public async Task VoterCanMountConfigAfterBootstrapIsRemoved()
+    {
+        var target = Target(false);
+        var projector = new WorkloadProjector(client, target);
+        var member = new WorkloadMember(MemberRole.Sentinel, 0, 1);
+        var creds = InternalCredentialBundle.Generate();
+        var key = new NamespacedName(target.Namespace, target.Names.Acl);
+        await projector.ApplyFilesAsync(creds, [], IPAddress.Loopback, ct);
+        await projector.ApplyMemberAsync(member, creds, ct);
+        Assert.Contains("sentinel-bootstrap.conf", (await client.GetAsync<V1Secret>(key)).Data.Keys);
+        await projector.ApplyFilesAsync(creds, [], null, ct);
+        var secret = await client.GetAsync<V1Secret>(key);
+        Assert.DoesNotContain("sentinel-bootstrap.conf", secret.Data.Keys);
+        Assert.Contains("sentinel-users.acl", secret.Data.Keys);
+        var pod = await client.GetAsync<V1Pod>(new(target.Namespace, target.Names.Pod(member)));
+        var config = pod.Spec.Volumes.Single(v => v.Name == "config").Projected;
+        var projection = config.Sources.Single(s => s.Secret != null).Secret;
+        Assert.Equal(key.Name, projection.Name);
+        Assert.True(projection.Optional);
+        Assert.Equal("sentinel-bootstrap.conf", Assert.Single(projection.Items).Key);
     }
 
     [Theory]

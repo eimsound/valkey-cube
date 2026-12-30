@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Webhooks.V1alpha1;
 using ValkeyCube.Workloads;
 using Xunit;
 
@@ -23,7 +24,7 @@ public sealed class RendererTests
         Assert.Contains("save \"\"\nsave 60 100\nsave 600 1\n", rendered.Text);
         Assert.Contains("loglevel \"a \\\"b\\\\c\"\nmaxmemory 128mb\nnotify-keyspace-events \"\"", rendered.Text);
         Assert.Contains($"masterauth {credentials.ReplicationPassword}", rendered.Text);
-        foreach (var line in new[] { "cluster-enabled yes","cluster-config-file /data/nodes.conf",
+        foreach (var line in new[] { "bind 0.0.0.0 -::", "cluster-enabled yes","cluster-config-file /data/nodes.conf",
             "cluster-allow-replica-migration no","cluster-replica-no-failover yes","tls-cluster yes","tls-replication yes",
             "tls-client-cert-file /etc/valkey-tls/tls.crt","tls-client-key-file /etc/valkey-tls/tls.key",
             "tls-auth-clients yes","port 0","tls-port 6379","appenddirname \"appendonlydir\"" })
@@ -71,6 +72,7 @@ public sealed class RendererTests
     {
         var spec = new ValkeySentinelSpec { SentinelConfig = new() { ["loglevel"] = "notice", ["sentinel deny-scripts-reconfig"] = "yes" } };
         var voter = ValkeyConfigRenderer.RenderSentinelManaged(spec);
+        Assert.Contains("bind 0.0.0.0 -::", voter.Text);
         Assert.Contains("tls-port 26379", voter.Text);
         Assert.Contains("tls-replication yes", voter.Text);
         Assert.Contains("sentinel deny-scripts-reconfig yes", voter.Text);
@@ -87,8 +89,10 @@ public sealed class RendererTests
         Assert.Contains("sentinel auth-user mymaster valkey-cube-sentinel-auth", seed);
         Assert.Contains("sentinel sentinel-user valkey-cube-sentinel-peer", seed);
         Assert.DoesNotContain("myid", seed);
+        Assert.DoesNotContain("include", seed);
         spec.Tls.Enabled = false;
         var data = ValkeyConfigRenderer.RenderSentinelData(spec, MemberTier.Reader, credentials);
+        Assert.Contains("bind 0.0.0.0 -::", data.Text);
         Assert.Contains("replica-priority 0", data.Text);
         Assert.Contains("cluster-enabled no", data.Text);
         Assert.Contains("port 6379\ntls-port 0", data.Text);
@@ -113,6 +117,9 @@ public sealed class RendererTests
             foreach (var secret in bundle.ToSecretData().Values) Assert.DoesNotContain(Encoding.UTF8.GetString(secret), acl);
             Assert.DoesNotContain("plaintext", acl);
         }
+        var exporter = data.Split('\n').Single(line => line.StartsWith($"user {InternalUsers.Exporter} "));
+        Assert.Contains("+cluster|slot-stats", exporter.Split(' '));
+        Assert.DoesNotContain("+cluster|slot-stats", voter);
         Assert.Contains("+failover +client|pause", data);
         Assert.DoesNotContain("+sentinel", data);
         Assert.Contains($"user a on {Hash("plaintext")} resetkeys resetchannels -@all ~app:* +@write -@admin -@dangerous\nuser z", data);
@@ -130,9 +137,22 @@ public sealed class RendererTests
     [InlineData("app", ">password")]
     [InlineData("app", "+@all")]
     [InlineData("app", "+get\nuser")]
-    public void RejectsUnsafeUsers(string username, string rule)
+    [InlineData("bad name", "+get")]
+    [InlineData("app", "+@connection")]
+    [InlineData("app", "+MONITOR")]
+    [InlineData("app", "+slowlog|get")]
+    [InlineData("app", "+commandlog|len")]
+    [InlineData("app", "+client|list")]
+    [InlineData("app", "+client|unblock")]
+    [InlineData("app", "+client|no-evict")]
+    public async Task AdmissionAndRenderingRejectUnsafeUsers(string username, string rule)
     {
         var app = new ApplicationUser(new() { Username = username, AclRules = [rule] }, "pw");
-        Assert.Throws<ArgumentException>(() => ValkeyAclRenderer.RenderData(credentials, false, false, [app]));
+        app.Spec.TargetRef.Name = "cache";
+        app.Spec.PasswordSecretRef.Name = "password";
+        var admission = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new ValkeyUserWebhook().ValidateCreateAsync(new ValkeyUser { Spec = app.Spec }));
+        var rendering = Assert.Throws<ArgumentException>(() => ValkeyAclRenderer.RenderData(credentials, false, false, [app]));
+        Assert.Equal(admission.Message, rendering.Message);
     }
 }

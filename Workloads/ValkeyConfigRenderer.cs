@@ -13,6 +13,7 @@ public sealed record ManagedConfig(string Text, string StaticHash)
 public static class ValkeyConfigRenderer
 {
     public const int DataPort = 6379;
+    public const int ClusterBusPort = 16379;
     public const int SentinelPort = 26379;
 
     public static ManagedConfig RenderCluster(ValkeyClusterSpec spec, MemberTier tier, InternalCredentialBundle credentials) =>
@@ -84,14 +85,13 @@ public static class ValkeyConfigRenderer
             sentinel auth-pass {name} {Password(credentials.SentinelDataAuthPassword)}
             sentinel sentinel-user {InternalUsers.SentinelPeer}
             sentinel sentinel-pass {Password(credentials.SentinelPeerPassword)}
-            include /etc/valkey/sentinel-managed.conf
 
             """;
     }
 
     private static List<string> Network(ValkeyTlsSpec tls, int port, bool cluster)
     {
-        List<string> lines = ["protected-mode yes", "bind 0.0.0.0 ::"];
+        List<string> lines = ["protected-mode yes", "bind 0.0.0.0 -::"];
         if (!tls.Enabled)
         {
             lines.Add($"port {port}");

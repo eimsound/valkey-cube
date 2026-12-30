@@ -60,28 +60,17 @@ public static class StartupGuardScript
             }' "$1" || native_error "missing, duplicate, malformed or mismatched ID in $1"
         }
 
-        ensure_include() {
-          file=$1
-          include="include $2"
-          if [ -f "$file" ] && awk -v path="$2" '$1 == "include" && $2 == path && NF == 2 { found=1 }
-              END { exit !found }' "$file"; then return; fi
-          temp=$(mktemp "$file.XXXXXX")
-          if [ -f "$file" ]; then
-            cat "$file" > "$temp"
-            printf '\n' >> "$temp"
-          fi
-          printf '%s\n' "$include" >> "$temp"
-          mv "$temp" "$file"
-        }
-
         case "$mode" in
           cluster-data)
             if [ -s "$data/nodes.conf" ]; then check_native "$data/nodes.conf"
-            elif [ -n "$native" ]; then native_error "missing nodes.conf"; fi
+            elif [ -e "$data/nodes.conf" ] || [ -n "$native" ]; then
+              native_error "empty or missing nodes.conf"
+            fi
             exec valkey-server "$config/managed.conf" ;;
           sentinel-data)
-            ensure_include "$data/valkey.conf" "$config/managed.conf"
-            exec valkey-server "$data/valkey.conf" ;;
+            [ -e "$data/valkey.conf" ] || : > "$data/valkey.conf"
+            # CLI includes are evaluated after all directives appended by CONFIG REWRITE.
+            exec valkey-server "$data/valkey.conf" --include "$config/managed.conf" ;;
           sentinel-voter)
             file="$data/sentinel.conf"
             if [ -s "$file" ]; then
@@ -89,13 +78,14 @@ public static class StartupGuardScript
             elif [ -e "$file" ] || [ -n "$native" ]; then
               native_error "empty or missing sentinel.conf"
             else
+              [ -r "$config/sentinel-bootstrap.conf" ] && [ -s "$config/sentinel-bootstrap.conf" ] ||
+                native_error "missing or empty sentinel-bootstrap.conf"
               temp=$(mktemp "$file.XXXXXX")
               cat "$config/sentinel-bootstrap.conf" > "$temp"
               chmod 600 "$temp"
               mv "$temp" "$file"
             fi
-            ensure_include "$file" "$config/sentinel-managed.conf"
-            exec valkey-sentinel "$file" ;;
+            exec valkey-sentinel "$file" --include "$config/sentinel-managed.conf" ;;
         esac
         """;
 }

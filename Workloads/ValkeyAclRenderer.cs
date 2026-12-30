@@ -69,7 +69,7 @@ public static class ValkeyAclRenderer
 {
     private const string ReplicationRules = "-@all +psync +replconf +ping +hello +client|setname";
     private const string SentinelAuthRules = "&__sentinel__:hello -@all +ping +hello +info +role +replicaof +slaveof +failover +client|pause +client|unpause +client|setname +client|kill +config|rewrite +publish +subscribe +unsubscribe +psubscribe +punsubscribe +script|kill";
-    private const string ExporterRules = "-@all +ping +hello +client|setname +info +config|get +cluster|info +cluster|nodes +cluster|shards +cluster|slots +dbsize +slowlog|len +slowlog|get +commandlog|len +commandlog|get +latency|latest +memory|stats +role";
+    private const string ExporterRules = "-@all +ping +hello +client|setname +info +config|get +cluster|info +cluster|nodes +cluster|shards +cluster|slots +cluster|slot-stats +dbsize +slowlog|len +slowlog|get +commandlog|len +commandlog|get +latency|latest +memory|stats +role";
 
     private static string Hash(string password)
     {
@@ -100,7 +100,8 @@ public static class ValkeyAclRenderer
         string? previous = null;
         foreach (var (spec, password) in (users ?? []).OrderBy(u => u.Spec.Username, StringComparer.Ordinal))
         {
-            Validate(spec);
+            if (ValkeyAclPolicy.GetValidationError(spec) is { } error)
+                throw new ArgumentException(error);
             if (previous == spec.Username) throw new ArgumentException("Duplicate application username");
             previous = spec.Username;
             result.Append($"user {spec.Username} {(spec.Enabled ? "on" : "off")} {Hash(password)} resetkeys resetchannels -@all ");
@@ -117,31 +118,5 @@ public static class ValkeyAclRenderer
         if (metricsEnabled)
             result.Append($"user {InternalUsers.Exporter} on {Hash(credentials.ExporterPassword)} -@all +ping +hello +info +sentinel +role +client|setname\n");
         return result.ToString();
-    }
-
-    private static void Validate(ValkeyUserSpec user)
-    {
-        if (string.IsNullOrEmpty(user.Username) || user.Username.Length > 64 ||
-            user.Username.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')) ||
-            user.Username.StartsWith("valkey-cube-", StringComparison.OrdinalIgnoreCase) ||
-            user.Username.ToLowerInvariant() is "default" or "operator" or "admin" or "replication" or "repl" or "sentinel"
-                or "sentinel-user" or "sentinel-peer" or "exporter" or "backup" or "restore" or "recovery" or "probe" ||
-            user.AclRules is not { Count: > 0 })
-            throw new ArgumentException("Invalid application username or missing rules");
-
-        foreach (var token in user.AclRules)
-        {
-            if (string.IsNullOrEmpty(token) || token.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '(' or ')' or '"' or '\'' or '\\') ||
-                token[0] is '>' or '<' or '#' or '!')
-                throw new ArgumentException("Unsafe ACL token");
-            var rule = token.ToLowerInvariant();
-            if (rule is "+client" or "+client|kill" or "+client|pause" or "+client|unpause" ||
-                rule.Split('|')[0] is "+@all" or "+@admin" or "+@dangerous" or "+@module" or "+@slow" or
-                "+acl" or "+config" or "+cluster" or "+sentinel" or "+module" or "+shutdown" or "+debug" or
-                "+replicaof" or "+slaveof" or "+failover" or "+migrate" or "+psync" or "+sync" or "+replconf" or
-                "+bgsave" or "+bgrewriteaof" or "+save" or "+flushall" or "+flushdb" or "+swapdb" or
-                "allcommands" or "clearselectors" or "resetpass" or "nopass" or "reset" or "on" or "off")
-                throw new ArgumentException("Forbidden application ACL rule");
-        }
     }
 }

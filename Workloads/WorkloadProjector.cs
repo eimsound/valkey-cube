@@ -1,7 +1,8 @@
 using System.Net;
 using System.Text;
-using ControllerRuntime.Client;
 using System.Text.Json.Nodes;
+using ControllerRuntime.Client;
+using k8s.Models;
 using KubeMachinery.Schema;
 using KubeMachinery.Serialization;
 using KubeMachinery.Apply.Builtins.Policy.V1;
@@ -16,6 +17,11 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
     public async Task ApplyAsync(IApplyConfiguration resource, CancellationToken ct)
     {
         if (resource.Namespace != target.Namespace) throw new ArgumentException("Resource outside target namespace");
+        if (resource is PodApplyConfiguration pod)
+        {
+            await EnsurePodAsync(pod.Name!, () => pod, ct);
+            return;
+        }
         var manager = target.FieldManager;
         var desired = KubeJsonSerializer.Serialize(resource, resource.GetType());
         // ApplyAsync populates its input with the full response. Keep caller intent sparse across retries.
@@ -24,12 +30,10 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         {
             var live = await client.GetAsync(new(target.Namespace, resource.Name!),
                 new UnstructuredObject { ApiVersion = resource.ApiVersion!, Kind = resource.Kind! }, ct);
-            if (live.Metadata.Labels?.TryGetValue(WorkloadLabels.TargetUid, out var uid) != true || uid != target.Uid)
-                throw new InvalidOperationException($"Foreign {resource.Kind} {resource.Name}. Check target UID and incarnation.");
+            VerifyOwner(live.Metadata.Labels, resource.Kind!, resource.Name!);
             // Compare only this manager's fields, including fields that should be relinquished.
             IApplyConfiguration owned = resource switch
             {
-                PodApplyConfiguration => PodApplyConfiguration.Extract(live, manager),
                 ServiceApplyConfiguration => ServiceApplyConfiguration.Extract(live, manager),
                 PersistentVolumeClaimApplyConfiguration => PersistentVolumeClaimApplyConfiguration.Extract(live, manager),
                 PodDisruptionBudgetApplyConfiguration => PodDisruptionBudgetApplyConfiguration.Extract(live, manager),
@@ -78,10 +82,52 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
 
     public async Task ApplyMemberAsync(WorkloadMember member, InternalCredentialBundle credentials, CancellationToken ct)
     {
-        var claim = PvcBuilder.Build(target, member);
-        var pod = PodBuilder.Build(target, member, Render(member.Tier, credentials));
-        await ApplyAsync(claim, ct);
-        await ApplyAsync(pod, ct);
+        await ApplyAsync(PvcBuilder.Build(target, member), ct);
+        await EnsurePodAsync(target.Names.Pod(member),
+            () => PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
+    }
+
+    private void VerifyOwner(IDictionary<string, string>? labels, string kind, string name)
+    {
+        if (labels?.TryGetValue(WorkloadLabels.TargetUid, out var uid) != true || uid != target.Uid)
+            throw new InvalidOperationException($"Foreign {kind} {name}. Check target UID and incarnation.");
+    }
+
+    private async Task<V1Pod> GetOwnedPodAsync(string name, CancellationToken ct)
+    {
+        var pod = await client.GetAsync<V1Pod>(new(target.Namespace, name), ct);
+        VerifyOwner(pod.Metadata.Labels, "Pod", name);
+        return pod;
+    }
+
+    private async Task EnsurePodAsync(string name, Func<PodApplyConfiguration> build, CancellationToken ct)
+    {
+        try
+        {
+            // The existing spec and static hash describe the running incarnation until replacement.
+            await GetOwnedPodAsync(name, ct);
+        }
+        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex))
+        {
+            // POST cannot overwrite a Pod created between the read and the write.
+            var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(build()))!;
+            await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct);
+        }
+    }
+
+    public async Task SyncMemberRoleLabelAsync(WorkloadMember member, CancellationToken ct)
+    {
+        var name = target.Names.Pod(member);
+        var pod = await GetOwnedPodAsync(name, ct);
+        var role = member.Role.ToString().ToLowerInvariant();
+        if (pod.Metadata.Labels.TryGetValue(WorkloadLabels.Role, out var current) && current == role) return;
+
+        // Transfer only the routing label to its own manager, conditional on the Pod we observed.
+        var patch = PodApplyConfiguration.Create(name, target.Namespace)
+            .WithUid(pod.Metadata.Uid).WithResourceVersion(pod.Metadata.ResourceVersion)
+            .WithLabels(new Dictionary<string, string> { [WorkloadLabels.Role] = role });
+        var manager = target.Names.IsCluster ? FieldManagers.ClusterRoleLabels : FieldManagers.SentinelRoleLabels;
+        await client.ApplyAsync(patch, new() { FieldManager = manager, Force = true }, ct);
     }
 
     private ManagedConfig Render(MemberTier tier, InternalCredentialBundle credentials) =>

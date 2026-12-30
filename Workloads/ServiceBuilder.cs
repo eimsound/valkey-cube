@@ -10,7 +10,13 @@ public static class ServiceBuilder
         var names = target.Names;
         var data = WorkloadLabels.Selector(target);
         data[WorkloadLabels.Component] = "data";
-        yield return Service(names.Peers, data, headless: true);
+        var peers = Service(names.Peers, data, headless: true);
+        if (names.IsCluster)
+        {
+            const int bus = ValkeyConfigRenderer.ClusterBusPort;
+            peers.Spec!.Ports!.Add(new() { Name = "cluster-bus", Port = bus, TargetPort = bus, Protocol = "TCP" });
+        }
+        yield return peers;
         var clients = new Dictionary<string, string>(data);
         if (!names.IsCluster) clients[WorkloadLabels.Role] = "primary";
         yield return Service(names.Client, clients);

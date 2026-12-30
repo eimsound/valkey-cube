@@ -44,6 +44,8 @@ public static class PodBuilder
             ReadinessProbe = new() { TcpSocket = new() { Port = port }, PeriodSeconds = 5 },
             StartupProbe = new() { TcpSocket = new() { Port = port }, PeriodSeconds = 10, FailureThreshold = 180 }
         };
+        if (names.IsCluster)
+            container.Ports.Add(new() { Name = "cluster-bus", ContainerPort = ValkeyConfigRenderer.ClusterBusPort, Protocol = "TCP" });
         var placement = target.Placement;
         var peers = new LabelSelectorApplyConfiguration { MatchLabels = WorkloadLabels.Selector(target, member.Tier, member.ShardId) };
         var spec = new PodSpecApplyConfiguration
@@ -98,8 +100,8 @@ public static class PodBuilder
         List<KeyToPathApplyConfiguration> files = [new() { Key = Guard, Path = Guard, Mode = Executable }];
         if (voter) files.Add(new() { Key = VoterConfig, Path = VoterConfig });
         // Only project the files required by this tier. Never expose raw admin credentials.
-        KeyToPathApplyConfiguration secret = voter ? new() { Key = Bootstrap, Path = Bootstrap } :
-            new() { Key = DataConfig(tier), Path = "managed.conf" };
+        KeyToPathApplyConfiguration secret = voter ? new() { Key = Bootstrap, Path = Bootstrap, Mode = SecretMode } :
+            new() { Key = DataConfig(tier), Path = "managed.conf", Mode = SecretMode };
         return [
             new() { Name = "data", PersistentVolumeClaim = new() { ClaimName = target.Names.Pvc(member) } },
             new() { Name = "tmp", EmptyDir = new() },
@@ -108,11 +110,11 @@ public static class PodBuilder
                 DefaultMode = ReadOnly,
                 Sources = [
                     new() { ConfigMap = new() { Name = target.Names.Config, Items = files } },
-                    new() { Secret = new() { Name = target.Names.Acl, Items = [secret] } }
+                    new() { Secret = new() { Name = target.Names.Acl, Items = [secret], Optional = voter } }
                 ]
             } },
             new() { Name = "acl", Secret = new() { SecretName = target.Names.Acl, DefaultMode = SecretMode,
-                Items = [new() { Key = acl, Path = acl }] } }
+                Items = [new() { Key = acl, Path = acl, Mode = SecretMode }] } }
         ];
     }
 
@@ -170,7 +172,7 @@ public static class PodBuilder
             env.Add(new() { Name = "REDIS_EXPORTER_TLS_CLIENT_CERT_FILE", Value = "/etc/valkey-tls/tls.crt" });
             env.Add(new() { Name = "REDIS_EXPORTER_TLS_CLIENT_KEY_FILE", Value = "/etc/valkey-tls/tls.key" });
         }
-        if (target.Metrics.IncludeClusterSlotStats)
+        if (target.Names.IsCluster && target.Metrics.IncludeClusterSlotStats)
             env.Add(new() { Name = "REDIS_EXPORTER_INCL_CLUSTER_SLOT_STATS", Value = "true" });
         return new()
         {

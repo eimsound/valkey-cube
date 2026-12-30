@@ -96,6 +96,45 @@ public sealed class BuilderTests
             }
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void BusAndSlotStatsAreClusterOnlyAndSecretFilesArePrivate(bool cluster, bool slotStats)
+    {
+        var target = Target(cluster);
+        target.Metrics.Enabled = true;
+        target.Metrics.IncludeClusterSlotStats = slotStats;
+        foreach (var service in ServiceBuilder.Build(target))
+        {
+            if (cluster && service.Name == target.Names.Peers)
+                Assert.Contains(service.Spec!.Ports!, p => p.Name == "cluster-bus" && p.Port == 16379 && p.TargetPort?.ToString() == "16379");
+            else
+                Assert.DoesNotContain(service.Spec!.Ports!, p => p.Name == "cluster-bus" || p.Port == 16379);
+        }
+
+        foreach (var member in Members(cluster))
+        {
+            var spec = PodBuilder.Build(target, member, new("", "hash")).Spec!;
+            var ports = spec.Containers![0].Ports!;
+            if (cluster) Assert.Contains(ports, p => p.Name == "cluster-bus" && p.ContainerPort == 16379);
+            else Assert.DoesNotContain(ports, p => p.Name == "cluster-bus" || p.ContainerPort == 16379);
+            var env = spec.Containers.Single(c => c.Name == "exporter").Env!;
+            const string flag = "REDIS_EXPORTER_INCL_CLUSTER_SLOT_STATS";
+            if (cluster && slotStats) Assert.Contains(env, e => e.Name == flag && e.Value == "true");
+            else Assert.DoesNotContain(env, e => e.Name == flag);
+
+            var volumes = spec.Volumes!.ToDictionary(v => v.Name!);
+            var source = volumes["config"].Projected!.Sources!.Single(s => s.Secret != null).Secret!;
+            var voter = member.Tier == MemberTier.Sentinel;
+            Assert.Equal(voter, source.Optional);
+            var item = Assert.Single(source.Items!);
+            Assert.Equal(voter ? "sentinel-bootstrap.conf" : "managed.conf", item.Path);
+            Assert.Equal(288, item.Mode);
+            Assert.Equal(288, Assert.Single(volumes["acl"].Secret!.Items!).Mode);
+        }
+    }
+
     [Fact]
     public void SecurePodProjectsOnlyTierFilesAndUsesSecretForExporter()
     {
@@ -136,7 +175,7 @@ public sealed class BuilderTests
         var env = exporter.Env!.ToDictionary(e => e.Name!);
         Assert.Equal("rediss://127.0.0.1:26379", env["REDIS_ADDR"].Value);
         Assert.Equal(InternalUsers.Exporter, env["REDIS_PASSWORD"].ValueFrom!.SecretKeyRef!.Key);
-        Assert.Equal("true", env["REDIS_EXPORTER_INCL_CLUSTER_SLOT_STATS"].Value);
+        Assert.DoesNotContain("REDIS_EXPORTER_INCL_CLUSTER_SLOT_STATS", env.Keys);
         var volumes = spec.Volumes!.ToDictionary(v => v.Name!);
         Assert.Equal(t.Names.Pvc(member), volumes["data"].PersistentVolumeClaim!.ClaimName);
         Assert.Equal("sentinel-users.acl", Assert.Single(volumes["acl"].Secret!.Items!).Key);
