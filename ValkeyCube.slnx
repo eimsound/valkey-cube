@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="ValkeyCube.csproj" />
+  <Project Path="src/ValkeyCube.Protocol/ValkeyCube.Protocol.csproj" />
+  <Project Path="src/ValkeyCube.Storage/ValkeyCube.Storage.csproj" />
+  <Project Path="src/ValkeyCube.Tool/ValkeyCube.Tool.csproj" />
+  <Project Path="Tests/ValkeyCube.Tests.csproj" />
+  <Project Path="Tests/Protocol/ValkeyCube.Protocol.Tests.csproj" />
+  <Project Path="Tests/Storage/ValkeyCube.Storage.Tests.csproj" />
+</Solution>

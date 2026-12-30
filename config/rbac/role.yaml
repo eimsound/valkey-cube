@@ -1,0 +1,47 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups
+  - valkeyclusters
+  - valkeyrestores
+  - valkeyscheduledbackups
+  - valkeysentinels
+  - valkeyusers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups/finalizers
+  - valkeyclusters/finalizers
+  - valkeyrestores/finalizers
+  - valkeyscheduledbackups/finalizers
+  - valkeysentinels/finalizers
+  - valkeyusers/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups/status
+  - valkeyclusters/status
+  - valkeyrestores/status
+  - valkeyscheduledbackups/status
+  - valkeysentinels/status
+  - valkeyusers/status
+  verbs:
+  - get
+  - patch
+  - update

@@ -1,0 +1,14 @@
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+.idea/
+TestResults/
+coveragereport/
+
+# Local kubeconfig & env
+kubeconfig
+.env

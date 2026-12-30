@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>ValkeyCube.Storage</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.1.100.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../ValkeyCube.Protocol/ValkeyCube.Protocol.csproj" />
+  </ItemGroup>
+</Project>

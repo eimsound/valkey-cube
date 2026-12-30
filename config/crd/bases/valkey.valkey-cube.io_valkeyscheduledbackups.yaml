@@ -1,0 +1,69 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.1.0
+  name: valkeyscheduledbackups.valkey.valkey-cube.io
+spec:
+  group: valkey.valkey-cube.io
+  names:
+    kind: ValkeyScheduledBackup
+    listKind: ValkeyScheduledBackupList
+    plural: valkeyscheduledbackups
+    singular: valkeyscheduledbackup
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ValkeyScheduledBackup is the Schema for the valkeyscheduledbackups API.
+        properties:
+          apiVersion:
+            description: APIVersion defines the versioned schema of this representation of an object.
+            type: string
+          kind:
+            description: Kind is a string value representing the REST resource this object represents.
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Defines the desired state of ValkeyScheduledBackup.
+            properties:
+              foo:
+                description: Foo is an example field of ValkeyScheduledBackup. Edit ValkeyScheduledBackup.cs to remove/update.
+                type: string
+            type: object
+          status:
+            description: Defines the observed state of ValkeyScheduledBackup.
+            properties:
+              conditions:
+                description: 'Represents the observations of a ValkeyScheduledBackup''s current state.'
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                    reason:
+                      type: string
+                    status:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  type: object
+                type: array
+            required:
+            - conditions
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
