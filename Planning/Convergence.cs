@@ -1,0 +1,152 @@
+using System.Collections.Immutable;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Observation;
+using ValkeyCube.Workloads;
+using static ValkeyCube.Planning.PlanDecision;
+using static ValkeyCube.Planning.PlanBlockKind;
+
+namespace ValkeyCube.Planning;
+
+internal sealed partial class Planner
+{
+    private bool CaughtUp(ObservedMember m) => Ready(m) && m.Live is
+    {
+        Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
+        ReplicationLagBytes: Observation<long>.Known { Value: >= 0 } lag
+    } && lag.Value <= placement.Failback.MaxLagBytes;
+
+    private static bool HealthyVoter(ObservedMember m) => Ready(m) && m.Live is
+    {
+        NativeId: not null, Vote: { Tilt: false, QuorumAvailable: true } vote
+    } && !vote.MasterFlags.Any(f => f is "s_down" or "o_down" or "disconnected");
+
+    private PlanDecision? Drift()
+    {
+        bool project = artifacts.AclSecretResourceVersion == null || policy.ConfigMapMissing;
+        var reload = Active.Where(m => project || m.Live!.AclDrifted).ToArray();
+        if (reload.Length > 0)
+        {
+            ProjectFiles();
+            foreach (var m in reload) Add(new AclLoadStep(m.Name, m.Live!.NativeId ?? m.Live.RunId), m);
+            return Emit("AclSync");
+        }
+        var configured = new Dictionary<string, string>(cluster?.Config ?? sentinel?.Config ?? [], StringComparer.OrdinalIgnoreCase);
+        string DesiredValue(string key, ConfigDriftEntry entry)
+        {
+            if (!ValkeyConfigSchema.TryGetDataRule(key, out var rule)) return entry.Desired;
+            return configured.GetValueOrDefault(key, rule.DefaultValue92);
+        }
+        foreach (var m in Active.Where(m => m.Live!.DynamicConfigDrift.Count > 0))
+        {
+            if (steps.Count == 0) ProjectFiles();
+            // DP4 selects the active aliases and normalizes persistence and TLS directives.
+            var runtime = m.Live!;
+            var directives = runtime.DynamicConfigDrift.OrderBy(k => k.Key, StringComparer.Ordinal)
+                .Select(k => KeyValuePair.Create(k.Key, m.Tier == MemberTier.Sentinel ? k.Value.Desired : DesiredValue(k.Key, k.Value))).ToImmutableArray();
+            if (m.Tier == MemberTier.Sentinel)
+                Add(new SentinelSetStep(m.Name, runtime.NativeId!, sentinel!.PrimaryName, directives), m);
+            else
+                Add(new DynamicConfigSetStep(m.Name, runtime.NativeId ?? runtime.RunId, directives, ct == null), m);
+        }
+        if (steps.Count > 0) return Emit("ConfigSync");
+
+        var interval = TimeSpan.FromSeconds((cluster?.Tls ?? sentinel!.Tls).AutoReloadIntervalSeconds);
+        bool expired = interval == TimeSpan.Zero || policy.TlsPendingSince is { } since && now - since >= interval;
+        bool Restart(ObservedMember m) => m.ImageDrifted || m.PodTemplateDrifted || m.StaticConfigDrifted ||
+            expired && m.Live!.TlsRotationStatus == TlsRotationStatus.PendingReload;
+        var drift = Active.Where(Restart).ToArray();
+        if (drift.Length == 0)
+        {
+            if (Active.Any(m => m.Live!.TlsRotationStatus == TlsRotationStatus.PendingReload))
+                return new Blocked(Stabilizing, "Waiting for certificate reload", (policy.TlsPendingSince ?? now) + interval - now);
+            return null;
+        }
+
+        var candidate = drift.FirstOrDefault(m => m.Tier == MemberTier.Reader) ??
+            drift.FirstOrDefault(m => m.Tier == MemberTier.Core && m.Live!.Role == ObservedNodeRole.Replica) ??
+            drift.FirstOrDefault(m => m.Tier == MemberTier.Sentinel) ?? drift.First();
+        if (sentinel != null && Active.Count(m => m.Tier == MemberTier.Sentinel && m != candidate && HealthyVoter(m)) < sentinel.Quorum)
+            return Wait("Restart would lose healthy voter quorum");
+        if (candidate.Tier == MemberTier.Core)
+        {
+            var group = Active.Where(m => m.Tier == MemberTier.Core && m.ShardId == candidate.ShardId).ToArray();
+            if (group.Any(m => ct != null && m.Live!.ClusterState != "ok") ||
+                group.Any(m => m != candidate && m.Live!.Role == ObservedNodeRole.Replica && !CaughtUp(m)))
+                return Wait("Waiting for shard health and replica catch-up");
+            if (candidate.Live!.Role == ObservedNodeRole.Primary)
+            {
+                var targets = group.Where(m => m != candidate).ToArray();
+                if (targets.Length != replicas || targets.Any(m => Restart(m) || !CaughtUp(m)))
+                    return Wait("All core replicas must be upgraded and caught up before failover");
+                return Switch(candidate, targets[0], "RollingUpgrade");
+            }
+        }
+        ProjectFiles();
+        Evict(candidate, null);
+        return Emit("RollingUpgrade");
+    }
+
+    private PlanDecision Switch(ObservedMember primary, ObservedMember target, string kind)
+    {
+        if (ct != null)
+        {
+            if (primary.Live!.ClusterState != "ok" || target.Live!.ClusterState != "ok")
+                return Wait("Waiting for healthy cluster state");
+            Add(new ControlledClusterFailoverStep(target.Name, target.Live.NativeId!, primary.Name,
+                primary.Live.NativeId!, Epoch), primary, target);
+        }
+        else
+        {
+            var voters = Active.Where(m => m.Tier == MemberTier.Sentinel && HealthyVoter(m)).ToArray();
+            if (voters.Length < sentinel!.Quorum) return Wait("No healthy Sentinel quorum");
+            if (Active.Any(m => m.Tier == MemberTier.Core && m.Name != primary.Name && !CaughtUp(m)))
+                return Wait("All eligible Sentinel candidates must be caught up");
+            var voter = voters[0];
+            Add(new ControlledSentinelFailoverStep(voter.Name, voter.Live!.NativeId!, sentinel.PrimaryName,
+                primary.Name), voter, primary);
+        }
+        return Emit(kind);
+    }
+
+    private PlanDecision? Failback()
+    {
+        var spec = placement.Failback;
+        if (!spec.Enabled) return null;
+        var primaries = desired.Where(d => d.Member.Role == MemberRole.Primary).Select(d => d.Seen!).ToArray();
+        var counts = zones.ToDictionary(z => z, z => primaries.Count(m => Known(m.Zone) == z));
+        bool imbalanced = ct != null && counts.Count > 1 && counts.Values.Max() - counts.Values.Min() > 1;
+        var candidates = desired.Where(d => d.Member.Role == MemberRole.Replica).Select(d => d.Seen!);
+        foreach (var target in candidates)
+        {
+            var primary = Primary(target.ShardId);
+            var from = Known(primary.Zone);
+            var to = Known(target.Zone);
+            bool across = ct != null && counts.Count > 1 && from != to;
+            if (imbalanced)
+            {
+                if (!across || from == null || to == null || !counts.TryGetValue(from, out var a) ||
+                    !counts.TryGetValue(to, out var b) || a - b < 2) continue;
+            }
+            else if (target.MemberId != 0 || across && (from == null || to == null ||
+                !counts.TryGetValue(from, out var source) || !counts.TryGetValue(to, out var dest) || source <= dest)) continue;
+
+            if (!CaughtUp(target) || target.Live!.LastPrimaryAckSeconds is not Observation<long>.Known { Value: >= 0 } ack ||
+                ack.Value > spec.MaxAckAgeSeconds) return Wait("Failback needs known low lag and recent acknowledgement");
+
+            var samples = policy.HealthHistory.Where(s => s.Member == target.Name && s.At <= now).ToArray();
+            bool Good(MemberHealthSample s) => s.Healthy && (s.RunId == null || s.RunId == target.Live.RunId);
+            var reset = samples.Where(s => !Good(s)).Max(s => (DateTimeOffset?)s.At);
+            var start = samples.Where(s => Good(s) && (!reset.HasValue || s.At > reset)).Min(s => (DateTimeOffset?)s.At);
+            var remaining = (start ?? now).AddSeconds(spec.StabilizationSeconds) - now;
+            if (remaining > TimeSpan.Zero) return new Blocked(Stabilizing, "Waiting for continuous target health", remaining);
+            if (policy.LastFailoverAt is { } last && now < last.AddSeconds(spec.CooldownSeconds))
+                return new Blocked(CooldownActive, "Failover cooldown", last.AddSeconds(spec.CooldownSeconds) - now);
+            var flaps = policy.FlapHistory.Where(t => t <= now && t > now.AddSeconds(-spec.FlapWindowSeconds)).Order().ToArray();
+            if (flaps.Length >= spec.MaxFlapsInWindow)
+                return new Blocked(FlapCircuitOpen, "Failover budget exhausted",
+                    flaps[^spec.MaxFlapsInWindow].AddSeconds(spec.FlapWindowSeconds) - now);
+            return Switch(primary, target, "Failback");
+        }
+        return imbalanced ? new Blocked(ZoneQuorumUnsafe, "No replica can improve primary distribution") : null;
+    }
+}

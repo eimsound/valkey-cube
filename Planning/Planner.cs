@@ -1,0 +1,237 @@
+using System.Collections.Immutable;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Observation;
+using ValkeyCube.Workloads;
+using static ValkeyCube.Planning.PlanDecision;
+using static ValkeyCube.Planning.PlanBlockKind;
+
+namespace ValkeyCube.Planning;
+
+public static class ClusterPlanner
+{
+    public static PlanDecision Plan(string name, ValkeyClusterSpec spec, ValkeyClusterStatus? status,
+        ObservedClusterTopology observed, DateTimeOffset nowUtc, PlanningPolicyContext policy) =>
+        new Planner(new(ValkeyTargetKinds.ValkeyCluster, name), spec, status, observed,
+            null, null, null, nowUtc, policy).Decide();
+}
+
+public static class SentinelPlanner
+{
+    public static PlanDecision Plan(string name, ValkeySentinelSpec spec, ValkeySentinelStatus? status,
+        ObservedSentinelTopology observed, DateTimeOffset nowUtc, PlanningPolicyContext policy) =>
+        new Planner(new(ValkeyTargetKinds.ValkeySentinel, name), null, null, null,
+            spec, status, observed, nowUtc, policy).Decide();
+}
+
+// All working state belongs to one evaluation. Never write back through API or observation references.
+internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? cluster, ValkeyClusterStatus? cs,
+    ObservedClusterTopology? ct, ValkeySentinelSpec? sentinel, ValkeySentinelStatus? ss,
+    ObservedSentinelTopology? st, DateTimeOffset now, PlanningPolicyContext policy)
+{
+    private sealed record Desired(string Name, WorkloadMember Member, ObservedMember? Seen);
+    private readonly List<Desired> desired = [];
+    private readonly List<TransitionStep> steps = [];
+    private readonly Dictionary<string, ObservedMember> inventory = (ct != null
+        ? ct.Shards.SelectMany(s => s.Members).Concat(ct.Readers).Concat(ct.Orphans)
+        : st!.Core.Concat(st.Readers).Concat(st.Voters).Concat(st.Orphans))
+        .ToDictionary(m => m.Name, StringComparer.Ordinal);
+    private readonly ValkeyPlacementSpec placement = cluster?.Placement ?? sentinel!.Placement;
+    private readonly ValkeyOperationRecord? checkpoint = cs?.Operation ?? ss?.Operation;
+    private readonly TopologyHealthVerdict health = ct?.Health ?? st!.Health;
+    private readonly ObservedArtifacts artifacts = ct?.Artifacts ?? st!.Artifacts;
+    private readonly IReadOnlyList<ValkeyMemberRecord> records = cs?.Members ?? ss?.Members ?? [];
+    private readonly int replicas = cluster?.ReplicasPerShard ?? sentinel!.DataReplicas;
+    private readonly int readers = cluster?.ReadReplicas ?? sentinel!.ReadReplicas;
+    private readonly string? restoreName = (cs?.CompletedRestoreUid ?? ss?.CompletedRestoreUid) == null
+        ? cluster?.Bootstrap?.RestoreName ?? sentinel?.Bootstrap?.RestoreName : null;
+    private int nextShard = cs?.NextShardId ?? 0;
+    private int nextMember = cs?.NextMemberId ?? ss?.NextMemberId ?? 0;
+    private int[] shards = [];
+    private string[] zones = [];
+    private bool Bootstrap => health == TopologyHealthVerdict.Unbootstrapped || restoreName != null ||
+        (cs?.Phase ?? ss?.Phase) == "Bootstrapping";
+    private bool Barrier => policy.ActiveBackupBarrierUid != null ||
+        policy.ActiveRestoreBarrierUid is { } uid && (restoreName == null || policy.ColdRestore?.RestoreUid != uid);
+    private long? Epoch => (ct?.MaxClusterEpoch as Observation<long>.Known)?.Value;
+    private IEnumerable<ObservedMember> Active => desired.Select(d => d.Seen).OfType<ObservedMember>();
+    private bool CanRetire => policy.OperatorSecondaryPasswordActive && desired.Count > 0 &&
+        desired.All(d => d.Seen is
+        {
+            PodPresence: ObjectPresence.Present, PodTerminating: false,
+            Live.OperatorCredentialUsed: OperatorCredentialUsed.Primary
+        });
+    private static string? Known(Observation<string>? value) => (value as Observation<string>.Known)?.Value;
+    private static bool Ready(ObservedMember m) => m is
+    {
+        PodPresence: ObjectPresence.Present, PodReady: true,
+        PodTerminating: false, PodUid: not null, PodIp: not null, PvcBound: true, Live: not null
+    } &&
+        m.Live.Persistence is not ({ Loading: true } or { LastSaveStatus: "err" } or { LastAofWriteStatus: "err" });
+    private static Blocked Wait(string reason) => new(AwaitingPodReadiness, reason, TimeSpan.FromSeconds(5));
+    private static Blocked Ambiguous(string reason) => new(AmbiguousTopology, reason);
+    private static Blocked Held() => new(ActiveBarrier, "Backup or restore owns the topology barrier");
+    private static string? Native(ObservedMember m) => m.Live?.NativeId ?? m.RecordedNativeId;
+    private static MemberExpectation Expect(ObservedMember m) =>
+        new(m.Name, Native(m), m.Live?.RunId, m.PodUid, m.PodIp?.ToString(), m.PvcUid);
+    private void Add(TransitionStep step, params IEnumerable<ObservedMember> members) =>
+        steps.Add(step with { Expectations = members.Select(Expect).ToImmutableArray() });
+
+    private Execute Emit(string kind)
+    {
+        ValkeyMemberRecord Record(Desired d)
+        {
+            var m = d.Seen;
+            return new()
+            {
+                Name = d.Name,
+                Tier = d.Member.Tier.ToString(),
+                ShardId = d.Member.ShardId,
+                MemberId = d.Member.MemberId,
+                Incarnation = d.Member.Incarnation,
+                PvcName = names.Pvc(d.Member),
+                PvcUid = m?.PvcUid ?? m?.RecordedPvcUid,
+                PodUid = m?.PodUid,
+                NativeId = d.Member.ExpectedNativeId,
+                RunId = m?.Live?.RunId,
+                ObservedRole = m?.Live?.Role.ToString(),
+                Zone = Known(m?.Zone),
+                Ready = m?.PodReady
+            };
+        }
+        return new(new(kind, steps, desired.Select(Record), nextShard, nextMember, CanRetire));
+    }
+
+    internal PlanDecision Decide()
+    {
+        if (VerifyDispatched() is { } waiting) return waiting;
+        var maintenance = cluster?.Maintenance ?? sentinel!.Maintenance;
+        if (maintenance.Paused) return new Paused(maintenance.Reason ?? "Maintenance paused");
+        if (health == TopologyHealthVerdict.Unknown || ct?.ConflictingSlots.Count > 0 ||
+            st != null && !Bootstrap && health != TopologyHealthVerdict.RecoveryRequired && st.Core.Count(m => m.Live?.Role == ObservedNodeRole.Primary) != 1 ||
+            inventory.Values.Any(m => m.PodPresence == ObjectPresence.Conflicting || m.PvcPresence == ObjectPresence.Conflicting))
+            return Ambiguous("Topology or member identity is uncertain");
+        if (health == TopologyHealthVerdict.RecoveryRequired)
+            return Recover();
+        if (ct?.Migrations.Count > 0)
+            return new Blocked(DispatchedOperationInFlight, "Waiting for active slot migration", TimeSpan.FromSeconds(5));
+        if (restoreName != null)
+        {
+            if (policy.ColdRestore is not { } input || input.RestoreName != restoreName ||
+                string.IsNullOrWhiteSpace(input.ManifestSha256) || string.IsNullOrWhiteSpace(input.IsolatedS3Prefix) ||
+                string.IsNullOrWhiteSpace(input.S3.Bucket))
+                return new Blocked(AwaitingBootstrapRestore, "Awaiting verified restore artifacts");
+            if (input.Manifest.Shards.Count < 1 || input.Manifest.Shards.Count > (cluster?.Shards ?? 1))
+                return new Blocked(AwaitingBootstrapRestore, "Target cannot hold the backup shards");
+        }
+        if (BuildMembership() is { } blocked) return blocked;
+        if (Barrier)
+        {
+            Labels();
+            if (steps.Count > 0) return Emit("ConfigSync");
+            return Held();
+        }
+        if (ct != null && placement.StrictZoneQuorum && zones.Length > 0)
+        {
+            var current = Bootstrap ? shards.Length : cs?.CurrentShards ?? inventory.Values
+                .Where(m => m.Tier == MemberTier.Core).Select(m => m.ShardId).Distinct().Count();
+            // Slot ownership changes one primary at a time, even when the desired count jumps.
+            for (int p = Math.Min(current, shards.Length); p <= Math.Max(current, shards.Length); p++)
+                if (!ShardAutoscalingPlanner.ZoneSafe(p, zones.Length))
+                    return new Blocked(ZoneQuorumUnsafe, $"Losing a zone leaves no majority at {p} primaries");
+        }
+
+        var surplus = inventory.Values.ExceptBy(desired.Select(d => d.Name), m => m.Name)
+            .OrderBy(m => m.Live?.Role == ObservedNodeRole.Primary).ThenByDescending(m => m.MemberId)
+            .ThenBy(m => m.Name, StringComparer.Ordinal).ToArray();
+        var shrinking = ct != null && surplus.Any(m => m.Tier == MemberTier.Core && !shards.Contains(m.ShardId!.Value));
+        var growing = ct != null && !Bootstrap && (cs?.CurrentShards < shards.Length ||
+            checkpoint is { Kind: "ShardScaleOut", Phase: "Preparing" or "Dispatched" or "Verifying" } ||
+            desired.Any(d => d.Member.Role == MemberRole.Primary && (d.Seen == null || Slots(d.Seen).Count == 0)));
+        var kind = restoreName != null ? "Restore" : Bootstrap ? "Bootstrap" :
+            shrinking ? "ShardScaleIn" : growing ? "ShardScaleOut" :
+            (cs?.ReadReplicas ?? ss?.ReadReplicas) < readers || desired.Count(d => d.Member.Tier == MemberTier.Reader && d.Seen != null) < readers ||
+            surplus.Any(m => m.Tier == MemberTier.Reader) ? "ReaderScale" : "ConfigSync";
+
+        if (checkpoint is { Kind: "RollingUpgrade", Phase: "Preparing" or "Dispatched" or "Verifying" } &&
+            kind == "ConfigSync") kind = "RollingUpgrade";
+        if (Provision(kind) is { } provisioning) return provisioning;
+        if (Active.Any(m => !Ready(m) || (ct != null || m.Tier == MemberTier.Sentinel) && m.Live?.NativeId == null))
+            return Wait("Waiting for Ready members with numeric addresses and runtime identities");
+        if (desired.Any(d => d.Member.Role == MemberRole.Primary && d.Seen!.Live!.Role != ObservedNodeRole.Primary))
+            return Ambiguous("Observed primary does not match the selected member");
+
+        if (ct != null)
+        {
+            if (!Bootstrap && ct.AssignedSlotCount != SlotCount)
+                return Ambiguous("Incomplete slot coverage outside bootstrap");
+            Meet();
+            if (Bootstrap && AssignMissingSlots() is { } error) return error;
+        }
+        if (AttachReplicas() is { } conflict) return conflict;
+        if (steps.Count > 0)
+        {
+            if (Bootstrap) Labels(afterAttachment: true);
+            return Emit(kind);
+        }
+        if (Bootstrap)
+        {
+            Labels();
+            return steps.Count > 0 ? Emit(kind) : new NoOp("Bootstrap converged", CanRetire);
+        }
+        if (ct != null && (growing || shrinking) && Rebalance(shrinking, surplus) is { } scale) return scale;
+        if (surplus.Length > 0) return Decommission(surplus, kind);
+        if (ct != null && ct.StaleClusterNodeIds.Count > 0)
+        {
+            foreach (var id in ct.StaleClusterNodeIds.Order(StringComparer.Ordinal))
+            {
+                // DP4 classifies shard IDs beyond spec.shards as orphans, including active monotonic IDs.
+                if (Active.Any(m => Native(m) == id)) continue;
+                if (ct.SlotsByNativeId.ContainsKey(id)) return Ambiguous("Stale ID may still own slots");
+                Forget(id);
+            }
+            if (steps.Count > 0) return Emit("ConfigSync");
+        }
+        if (Drift() is { } drift) return drift;
+        Labels();
+        if (steps.Count > 0) return Emit("ConfigSync");
+        return Failback() ?? new NoOp("Desired topology converged", CanRetire);
+    }
+
+    private PlanDecision Recover()
+    {
+        if (policy.Recovery is not { } r || !inventory.TryGetValue(r.Member, out var old) ||
+            old.Incarnation != r.ExpectedIncarnation || (old.PvcUid ?? old.RecordedPvcUid) != r.ExpectedPvcUid ||
+            old.PodUid == null || old.PodTerminating)
+            return new Blocked(RecoveryRequired, "Explicit volume replacement with matching identities required");
+        if (Barrier) return Held();
+        if (BuildMembership() is { } blocked) return blocked;
+        int index = desired.FindIndex(d => d.Name == old.Name);
+        if (index < 0) return new Blocked(RecoveryRequired, "Replacement is outside desired membership");
+        var replacement = desired[index].Member with { Incarnation = checked(old.Incarnation + 1), ExpectedNativeId = null };
+        desired[index] = new(old.Name, replacement, null);
+        Evict(old, PvcLifecycleTransition.WhenReplaced);
+        Add(new EnsureMemberStep(replacement));
+        return Emit("Recovery");
+    }
+
+    private void Evict(ObservedMember m, PvcLifecycleTransition? transition) =>
+        Add(new EvictMemberPodStep(m.Name, m.PodUid!, m.PvcName, m.PvcUid ?? m.RecordedPvcUid, transition), m);
+
+    private void Forget(string id) =>
+        Add(new ClusterForgetStep(id, Active.Select(m => m.Name).ToImmutableArray()), Active);
+
+    private PlanDecision Decommission(ObservedMember[] surplus, string kind)
+    {
+        foreach (var m in surplus)
+        {
+            if (!Ready(m) || ct != null && m.Live!.NativeId == null) return Wait("Verify retiring member identities");
+            if (m.Live!.Role == ObservedNodeRole.Primary && (ct == null || m.ShardId is not int shard || shards.Contains(shard) || Slots(m).Count > 0))
+                return Ambiguous("Cannot decommission an active primary");
+            if (m.Tier == MemberTier.Sentinel && Active.Count(x => x.Tier == MemberTier.Sentinel && HealthyVoter(x)) < sentinel!.Quorum)
+                return Wait("Decommission would lose voter quorum");
+            if (ct != null && Active.Any(a => a.Live!.KnownClusterNodeIds.Contains(m.Live.NativeId!))) Forget(m.Live.NativeId!);
+            Evict(m, PvcLifecycleTransition.WhenScaled);
+        }
+        return Emit(kind);
+    }
+}

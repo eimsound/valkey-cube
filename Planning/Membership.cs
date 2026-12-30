@@ -1,0 +1,193 @@
+using System.Collections.Immutable;
+using ValkeyCube.Observation;
+using ValkeyCube.Protocol;
+using ValkeyCube.Workloads;
+using ValkeyCube.Workloads.Jobs;
+using static ValkeyCube.Planning.PlanDecision;
+
+namespace ValkeyCube.Planning;
+
+internal sealed partial class Planner
+{
+    private Blocked? BuildMembership()
+    {
+        var all = inventory.Values.OrderBy(m => m.MemberId).ThenBy(m => m.Name, StringComparer.Ordinal).ToArray();
+        var core = all.Where(m => m.Tier == MemberTier.Core).ToArray();
+        var retained = ct?.RetainedPvcs ?? st!.RetainedPvcs;
+        nextMember = Math.Max(nextMember, all.Concat(retained).Select(m => m.MemberId + 1)
+            .Concat(records.Select(m => m.MemberId + 1 ?? 0)).DefaultIfEmpty().Max());
+        zones = (placement.PreferredZones is { Count: > 0 } preferred ? preferred :
+            core.Select(m => Known(m.Zone)).OfType<string>()).Distinct().Order(StringComparer.Ordinal).ToArray();
+        if (cluster != null)
+        {
+            var ids = core.Select(m => m.ShardId).Concat(records.Where(m => m.Tier == "Core").Select(m => m.ShardId))
+                .OfType<int>().Distinct().Order().Take(cluster.Shards).ToList();
+            nextShard = Math.Max(nextShard, all.Concat(retained).Select(m => m.ShardId + 1 ?? 0)
+                .Concat(ids.Select(i => i + 1)).DefaultIfEmpty().Max());
+            while (ids.Count < cluster.Shards) ids.Add(nextShard++);
+            shards = ids.ToArray();
+        }
+
+        var counts = zones.ToDictionary(z => z, _ => 0);
+        foreach (int? shard in ct == null ? [null] : shards.Cast<int?>())
+        {
+            var group = core.Where(m => m.ShardId == shard).ToArray();
+            var view = ct?.Shards.SingleOrDefault(s => s.ShardId == shard);
+            var elected = Known(view?.PrimaryMember ?? st?.ConsensusPrimaryMember);
+            var owners = ct == null ? [] : group.Where(m => Slots(m).Count > 0).ToArray();
+            if (owners.Length > 1 || owners.Length == 1 && elected != null && elected != owners[0].Name)
+                return Ambiguous("Multiple primary claims for one shard");
+            elected ??= owners.SingleOrDefault()?.Name;
+            bool fresh = Bootstrap || ct != null && owners.Length == 0 && view?.Slots.Count is null or 0 &&
+                (cs?.CurrentShards == null || shard >= cs.CurrentShards);
+            if (!fresh && elected == null) return Ambiguous("No confirmed primary");
+            // Only the canonical core Pod received a restored artifact. Never choose an empty peer
+            // by zone preference or arrival order while waiting for that Pod.
+            if (fresh && (restoreName != null || st != null) && group.Length > 0)
+            {
+                var canonical = group.FirstOrDefault(m => m.MemberId == 0);
+                if (canonical == null || elected != null && elected != canonical.Name)
+                    return Wait("Awaiting canonical bootstrap primary");
+                elected = canonical.Name;
+            }
+            if (fresh && elected == null)
+                elected = group.Where(m => m.Live?.Role == ObservedNodeRole.Primary)
+                    .OrderBy(m => Known(m.Zone) is { } zone && counts.TryGetValue(zone, out var n) ? n : int.MaxValue)
+                    .ThenBy(m => m.MemberId).FirstOrDefault()?.Name;
+            var selected = group.OrderByDescending(m => m.Name == elected)
+                .ThenByDescending(m => m.PodPresence == ObjectPresence.Present).Take(replicas + 1).ToList();
+            if (elected != null && selected.All(m => m.Name != elected)) return Ambiguous("Primary outside core inventory");
+            if (Known(selected.FirstOrDefault()?.Zone) is { } z && counts.ContainsKey(z)) counts[z]++;
+            for (int i = 0; i <= replicas; i++)
+            {
+                var m = selected.ElementAtOrDefault(i);
+                var id = m?.MemberId ?? (fresh && selected.All(x => x.MemberId != i) ? i : nextMember++);
+                Include(i == 0 ? MemberRole.Primary : MemberRole.Replica, shard, id, m);
+            }
+        }
+
+        var pool = all.Where(m => m.Tier == MemberTier.Reader).Take(readers).ToArray();
+        var loads = shards.ToDictionary(s => s, _ => 0);
+        for (int i = 0; i < readers; i++)
+        {
+            var m = pool.ElementAtOrDefault(i);
+            int? shard = null;
+            if (ct != null)
+            {
+                var least = shards.MinBy(s => loads[s]);
+                shard = m?.ShardId is int existing && loads.TryGetValue(existing, out var n) && n == loads[least]
+                    ? existing : least;
+                loads[shard.Value]++;
+            }
+            Include(MemberRole.Reader, shard, m?.MemberId ?? nextMember++, m);
+        }
+        var voters = all.Where(m => m.Tier == MemberTier.Sentinel).ToArray();
+        for (int i = 0; i < sentinel?.SentinelReplicas; i++)
+        {
+            var m = voters.ElementAtOrDefault(i);
+            Include(MemberRole.Sentinel, null, m?.MemberId ?? (Bootstrap ? i : nextMember++), m);
+        }
+        return null;
+    }
+
+    private void Include(MemberRole role, int? shard, int id, ObservedMember? m)
+    {
+        var member = new WorkloadMember(role, id, m?.Incarnation ?? 1, shard, m == null ? null : Native(m));
+        var name = m?.Name ?? names.Pod(member);
+        var prior = records.SingleOrDefault(r => r.Name == name);
+        if (m == null && prior != null)
+            member = member with { Incarnation = prior.Incarnation ?? member.Incarnation, ExpectedNativeId = prior.NativeId };
+        desired.Add(new(name, member, m));
+        nextMember = Math.Max(nextMember, id + 1);
+    }
+
+    private ObservedMember Primary(int? shard) =>
+        desired.Single(d => d.Member.ShardId == shard && d.Member.Role == MemberRole.Primary).Seen!;
+
+    private void ProjectFiles()
+    {
+        var primary = st == null ? null : desired.Single(d => d.Member.Role == MemberRole.Primary).Seen;
+        if (primary?.Live?.Role == ObservedNodeRole.Primary && Ready(primary))
+            Add(new ProjectFilesStep(primary.PodIp), primary);
+        else Add(new ProjectFilesStep(null));
+    }
+
+    private PlanDecision? Provision(string kind)
+    {
+        var missing = desired.Where(d => d.Seen == null || d.Seen.PodPresence == ObjectPresence.Missing).ToArray();
+        if (missing.Length == 0) return null;
+        if (missing.Any(d => d.Seen is { RecordedPvcUid: not null, PvcPresence: ObjectPresence.Missing }))
+            return new Blocked(PlanBlockKind.RecoveryRequired, "Recorded volume is missing");
+        var data = missing.Where(d => d.Member.Tier != MemberTier.Sentinel).ToArray();
+        var primary = st == null ? null : desired.Single(d => d.Member.Role == MemberRole.Primary).Seen;
+        bool startVoters = st != null && primary?.Live?.Role == ObservedNodeRole.Primary && Ready(primary);
+        if (data.Length == 0 && !startVoters) return Wait("Awaiting Sentinel primary IP and live role");
+        Add(new ProjectInfrastructureStep(shards.ToImmutableArray()));
+        ProjectFiles();
+        foreach (var d in data)
+        {
+            ColdRestorePodOptions? options = null;
+            if (restoreName != null && d.Member.Role == MemberRole.Primary)
+            {
+                var input = policy.ColdRestore!;
+                var artifact = input.Manifest.Shards.ElementAtOrDefault(d.Member.ShardId ?? 0);
+                if (artifact != null)
+                    options = new(artifact.ShardId, input.S3, input.IsolatedS3Prefix,
+                        (cluster?.Persistence ?? sentinel!.Persistence).AppendOnly, input.ManifestSha256);
+            }
+            Add(new EnsureMemberStep(d.Member, options), d.Seen == null ? [] : [d.Seen]);
+        }
+        if (startVoters && data.Length == 0)
+        {
+            if (Active.Where(m => m.Tier != MemberTier.Sentinel).Any(m => !Ready(m)))
+                return Wait("Awaiting Sentinel data Pods");
+            if (AttachReplicas() is { } conflict) return conflict;
+            foreach (var d in missing) Add(new EnsureMemberStep(d.Member));
+        }
+        return Emit(kind);
+    }
+
+    private void Meet()
+    {
+        var coordinator = Primary(shards[0]);
+        foreach (var peer in Active.Where(m => m != coordinator))
+            if (!coordinator.Live!.KnownClusterNodeIds.Contains(peer.Live!.NativeId!))
+                Add(new ClusterMeetStep(coordinator.Name, coordinator.Live.NativeId, peer.PodIp!,
+                    ValkeyConfigRenderer.DataPort, peer.Name), coordinator, peer);
+    }
+
+    private Blocked? AttachReplicas()
+    {
+        foreach (var d in desired.Where(d => d.Member.Role is MemberRole.Replica or MemberRole.Reader))
+        {
+            var replica = d.Seen!;
+            var primary = Primary(d.Member.ShardId);
+            var upstream = new ValkeyEndpoint(primary.PodIp!.ToString(), ValkeyConfigRenderer.DataPort);
+            if (replica.Live!.Role == ObservedNodeRole.Replica && replica.Live.PrimaryEndpoint == upstream) continue;
+            if (ct != null && Slots(replica).Count != 0) return Ambiguous("Replica still owns slots");
+            if (ct == null)
+                Add(new ReplicaOfStep(replica.Name, replica.Live.RunId, upstream), replica, primary);
+            else
+                Add(new ClusterReplicateStep(replica.Name, replica.Live.NativeId, primary.Name,
+                    primary.Live!.NativeId!), replica, primary);
+        }
+        return null;
+    }
+
+    private void Labels(bool afterAttachment = false)
+    {
+        foreach (var d in desired)
+        {
+            if (d.Seen is not { Live: { } runtime, PodUid: not null, PodTerminating: false } m) continue;
+            var role = m.Tier == MemberTier.Reader ? MemberRole.Reader : runtime.Role switch
+            {
+                ObservedNodeRole.Primary => MemberRole.Primary,
+                ObservedNodeRole.Replica => MemberRole.Replica,
+                _ => MemberRole.Sentinel
+            };
+            if (afterAttachment) role = d.Member.Role;
+            if (afterAttachment || m.CurrentRoleLabel != role.ToString().ToLowerInvariant() || m.ShardId != d.Member.ShardId)
+                Add(new SyncRoleLabelStep(d.Member with { Role = role }), m);
+        }
+    }
+}
