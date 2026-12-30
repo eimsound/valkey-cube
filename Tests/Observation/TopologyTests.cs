@@ -1,0 +1,309 @@
+using System.Text;
+using k8s.Models;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Observation;
+using ValkeyCube.Protocol;
+using ValkeyCube.Workloads;
+using Xunit;
+using static ValkeyCube.Tests.Observation.ObservationFixture;
+
+namespace ValkeyCube.Tests.Observation;
+
+public sealed class TopologyTests
+{
+    private static ObservedNodeRuntime Runtime(ObservedMember m) => Assert.IsType<Observation<ObservedNodeRuntime>.Known>(m.Runtime).Value;
+
+    [Fact]
+    public async Task NoEvidenceDiffersFromOutage()
+    {
+        var f = new ObservationFixture(populate: false);
+        var fresh = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Unbootstrapped, fresh.Health);
+        Assert.Equal(new SlotRange(0, 16383), Assert.Single(fresh.UnassignedSlotRanges));
+        Assert.IsType<Observation<long>.Unknown>(fresh.MaxClusterEpoch);
+        f.Cluster.Status = new() { Phase = "Ready" };
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveCluster()).Health);
+
+        var existing = new ObservationFixture();
+        existing.Cluster.Status = new() { Members = [new() { Name = "cache-vkc-s0-0", NativeId = "id0" }] };
+        existing.Nodes.Clear();
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await existing.ObserveCluster()).Health);
+        var sentinel = new ObservationFixture(false);
+        sentinel.Sentinel.Status = new() { CurrentPrimary = "cache-vks-data-0" };
+        sentinel.Nodes.Clear();
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await sentinel.ObserveSentinel()).Health);
+    }
+
+    [Fact]
+    public async Task ThreeZonesCoverAllSlotsWithNoDrift()
+    {
+        var f = new ObservationFixture();
+        var topology = await f.ObserveCluster();
+        Assert.True(topology.Health == TopologyHealthVerdict.Healthy, string.Join(", ", topology.Reasons));
+        Assert.Equal(16384, topology.AssignedSlotCount);
+        Assert.Empty(topology.UnassignedSlotRanges);
+        Assert.Empty(topology.ConflictingSlots);
+        Assert.Equal(5, Assert.IsType<Observation<long>.Known>(topology.MaxClusterEpoch).Value);
+        Assert.Equal(3, topology.Shards.SelectMany(s => s.Members).Select(m => m.Zone).Distinct().Count());
+        foreach (var m in topology.Shards.SelectMany(s => s.Members))
+        {
+            Assert.False(m.StaticConfigDrifted);
+            Assert.False(Runtime(m).AclDrifted);
+            Assert.Empty(Runtime(m).DynamicConfigDrift);
+            Assert.Equal(TlsRotationStatus.Converged, Runtime(m).TlsRotationStatus);
+        }
+    }
+
+    [Fact]
+    public async Task ColdRestoreGapAndConflictingClaimsAreDistinct()
+    {
+        var f = new ObservationFixture();
+        var last = f.Nodes[Ip(4)];
+        f.Nodes[Ip(4)] = last with { Cluster = last.Cluster! with { Nodes = [] } };
+        var gap = await f.ObserveCluster();
+        Assert.Equal(10923, gap.AssignedSlotCount);
+        Assert.Equal(new SlotRange(10923, 16383), Assert.Single(gap.UnassignedSlotRanges));
+        Assert.Equal(TopologyHealthVerdict.Degraded, gap.Health);
+        f.Nodes[Ip(4)] = last with { Cluster = last.Cluster! with { Nodes = [Claim(4, new(10922, 16383))] } };
+        var conflict = await f.ObserveCluster();
+        Assert.Equal(10922, Assert.Single(conflict.ConflictingSlots));
+        Assert.Empty(conflict.UnassignedSlotRanges);
+        Assert.Equal(TopologyHealthVerdict.Unknown, conflict.Health);
+    }
+
+    [Fact]
+    public async Task ReplicaUnavailableOrLaggingDegradesOnlyItsShard()
+    {
+        var f = new ObservationFixture();
+        f.Nodes.Remove(Ip(1));
+        f.Nodes[Ip(2)] = f.Nodes[Ip(2)] with { Role = new RoleInfo.Primary(2000100, []) };
+        var topology = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Degraded, topology.Health);
+        Assert.IsType<Observation<ObservedNodeRuntime>.Unreachable>(topology.Shards[0].Members[1].Runtime);
+        var replica = Runtime(topology.Shards[1].Members[1]);
+        Assert.Equal(2000000, Assert.IsType<Observation<long>.Known>(replica.ReplicationLagBytes).Value);
+        Assert.IsType<Observation<long>.Unknown>(replica.LastPrimaryAckSeconds);
+    }
+
+    [Theory]
+    [InlineData(78, GuardBlockReason.VolumeIncarnationMismatch)]
+    [InlineData(79, GuardBlockReason.NativeIdentityMismatch)]
+    public async Task GuardBlocksRecoveryEvenDuringBackoff(int code, GuardBlockReason expected)
+    {
+        var f = new ObservationFixture();
+        var terminated = new V1ContainerState { Terminated = new() { ExitCode = code } };
+        f.Objects.OfType<V1Pod>().First().Status.ContainerStatuses = [new()
+        {
+            Name = "valkey", State = code == 78 ? terminated : new() { Waiting = new() { Reason = "CrashLoopBackOff" } },
+            LastState = terminated
+        }];
+        var topology = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.RecoveryRequired, topology.Health);
+        Assert.Equal(expected, topology.Shards[0].Members[0].GuardFailure);
+    }
+
+    [Fact]
+    public async Task LostVolumesAreDifferentFromLostConnectivity()
+    {
+        var f = new ObservationFixture();
+        f.Cluster.Status = new() { CurrentShards = 3 };
+        foreach (var claim in f.Objects.OfType<V1PersistentVolumeClaim>().Take(2)) claim.Status.Phase = "Lost";
+        f.Nodes.Remove(Ip(0));
+        f.Nodes.Remove(Ip(1));
+        Assert.Equal(TopologyHealthVerdict.RecoveryRequired, (await f.ObserveCluster()).Health);
+    }
+
+    [Fact]
+    public async Task RemovedKeysStaticDriftApplicationUsersAndTlsAreVisible()
+    {
+        var f = new ObservationFixture();
+        f.Cluster.Spec!.Config = new() { ["timeout"] = "42", ["maxmemory"] = "1mb" };
+        var first = f.Nodes[Ip(0)];
+        f.Nodes[Ip(0)] = first with
+        {
+            Config = new Dictionary<string, string> { ["timeout"] = "1", ["maxmemory"] = "1048576", ["hz"] = "20" },
+            Tls = first.Tls! with { ServerSerial = "ABCD" }
+        };
+        f.Objects.OfType<V1Pod>().First().Metadata.Annotations.Clear();
+        f.Objects.Add(new ValkeyUser
+        {
+            Metadata = new() { Name = "alice", NamespaceProperty = "ns" },
+            Spec = new() { TargetRef = new() { Name = "cache" }, Username = "alice", PasswordSecretRef = new() { Name = "pwd" }, AclRules = ["+get"] }
+        });
+        f.Objects.Add(new V1Secret
+        {
+            Metadata = new() { Name = "pwd", NamespaceProperty = "ns" },
+            Data = new Dictionary<string, byte[]> { ["password"] = Encoding.UTF8.GetBytes("test-only") }
+        });
+        var topology = await f.ObserveCluster();
+        var m = topology.Shards[0].Members[0];
+        var live = Runtime(m);
+        Assert.True(m.StaticConfigDrifted);
+        Assert.Equal(new ConfigDriftEntry("20", "10"), live.DynamicConfigDrift["hz"]);
+        Assert.Equal(new ConfigDriftEntry("1", "42"), live.DynamicConfigDrift["timeout"]);
+        Assert.DoesNotContain("maxmemory", live.DynamicConfigDrift.Keys);
+        Assert.True(Assert.Single(topology.Artifacts.Users).PasswordAvailable);
+        Assert.True(live.AclDrifted);
+        Assert.Equal(TlsRotationStatus.PendingReload, live.TlsRotationStatus);
+    }
+
+    [Fact]
+    public async Task ForeignPodNeverReceivesCredentialsAndRetainedClaimIsPreserved()
+    {
+        var f = new ObservationFixture();
+        var pod = f.Objects.OfType<V1Pod>().First();
+        pod.Metadata.Labels[WorkloadLabels.TargetUid] = "other";
+        f.Cluster.Status = new() { Members = [new() { Name = pod.Metadata.Name, MemberId = 0, Tier = "Core", ShardId = 0, Incarnation = 1 }] };
+        f.Add(new(MemberRole.Reader, 9, 2), Ip(9));
+        f.Objects.Remove(f.Objects.OfType<V1Pod>().Last());
+        var probed = new System.Collections.Concurrent.ConcurrentBag<string>();
+        f.BeforeProbe = (request, _) => { probed.Add(request.Endpoint.Host); return Task.CompletedTask; };
+        var topology = await f.ObserveCluster();
+        Assert.Equal(ObjectPresence.Conflicting, topology.Shards[0].Members[0].PodPresence);
+        Assert.DoesNotContain(Ip(0), probed);
+        Assert.Equal("cache-vkc-r9-pvc-2", Assert.Single(topology.Orphans).PvcName);
+        Assert.Equal(TopologyHealthVerdict.Unknown, topology.Health);
+    }
+
+    [Fact]
+    public async Task QuorumExcludesTiltAndRequiresUniqueMatchingPrimary()
+    {
+        var f = new ObservationFixture(false);
+        var first = f.Nodes[Ip(3)];
+        f.Nodes[Ip(3)] = first with { Sentinel = first.Sentinel! with { Tilt = true }, Voter = Vote(Ip(1)) };
+        var topology = await f.ObserveSentinel();
+        Assert.Equal("cache-vks-data-0", Assert.IsType<Observation<string>.Known>(topology.ConsensusPrimaryMember).Value);
+        Assert.Equal(TopologyHealthVerdict.Degraded, topology.Health);
+        f.Nodes[Ip(4)] = f.Nodes[Ip(4)] with { Voter = Vote(Ip(1)) };
+        Assert.IsType<Observation<string>.Unknown>((await f.ObserveSentinel()).ConsensusPrimaryMember);
+        f.Nodes.Remove(Ip(4));
+        Assert.IsType<Observation<string>.Unknown>((await f.ObserveSentinel()).ConsensusPrimaryMember);
+        f.Nodes[Ip(3)] = first;
+        f.Nodes[Ip(1)] = f.Nodes[Ip(1)] with { Role = new RoleInfo.Primary(100, []) };
+        Assert.IsType<Observation<string>.Unknown>((await f.ObserveSentinel()).ConsensusPrimaryMember);
+    }
+
+    [Fact]
+    public async Task SentinelDriftAndHandshakeMismatch()
+    {
+        var f = new ObservationFixture(false);
+        f.Sentinel.Spec!.DownAfterMilliseconds++;
+        f.Nodes[Ip(3)] = f.Nodes[Ip(3)] with { PeerIdentity = f.Identity with { Sha256Fingerprint = "different" } };
+        var topology = await f.ObserveSentinel();
+        var voter = Runtime(topology.Voters[0]);
+        Assert.Equal(new ConfigDriftEntry("5000", "5001"), voter.DynamicConfigDrift["down-after-milliseconds"]);
+        Assert.Equal(TlsRotationStatus.PendingReload, voter.TlsRotationStatus);
+        Assert.Equal(TlsRotationStatus.Converged, Runtime(topology.Voters[1]).TlsRotationStatus);
+    }
+
+    [Fact]
+    public async Task BoundedConcurrentProbesTimeoutAndCallerCancellation()
+    {
+        var f = new ObservationFixture();
+        int active = 0;
+        List<int> counts = [];
+        f.BeforeProbe = async (request, token) =>
+        {
+            lock (counts) counts.Add(++active);
+            try { await Task.Delay(request.Endpoint.Host == Ip(1) ? Timeout.Infinite : 5, token); }
+            finally { lock (counts) active--; }
+        };
+        var result = await f.ObserveCluster(new() { MaxConcurrentProbes = 2, ProbeTimeout = TimeSpan.FromMilliseconds(200) });
+        Assert.Equal(2, counts.Max());
+        Assert.Equal(6, counts.Count);
+        Assert.IsType<Observation<ObservedNodeRuntime>.Unreachable>(result.Shards[0].Members[1].Runtime);
+        Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
+        using var cts = new CancellationTokenSource();
+        f.BeforeProbe = (_, token) => { cts.Cancel(); token.ThrowIfCancellationRequested(); return Task.CompletedTask; };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => f.ObserveCluster(ct: cts.Token));
+    }
+
+    [Fact]
+    public async Task OnlyDurablePrimaryLossBlocksNativeElection()
+    {
+        var f = new ObservationFixture();
+        f.Cluster.Status = new()
+        {
+            CurrentShards = 3,
+            Members = [.. new[] { 0, 2, 4 }.Select(i => new ValkeyMemberRecord
+            {
+                Name = $"cache-vkc-s{i / 2}-{i}", Tier = "Core", ShardId = i / 2, ObservedRole = "Primary", NativeId = $"id{i}"
+            })]
+        };
+        f.Nodes.Remove(Ip(0));
+        f.Nodes.Remove(Ip(2));
+        Assert.Equal(TopologyHealthVerdict.Degraded, (await f.ObserveCluster()).Health);
+        foreach (var pvc in f.Objects.OfType<V1PersistentVolumeClaim>().Where(p =>
+            p.Metadata.Name is "cache-vkc-s0-0-pvc-1" or "cache-vkc-s1-2-pvc-1")) pvc.Status.Phase = "Lost";
+        var lost = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.RecoveryRequired, lost.Health);
+        Assert.Contains("Permanent loss of primary voting quorum", lost.Reasons);
+    }
+
+    [Fact]
+    public async Task SnapshotDetachesMigrationEvidenceAndSeparatesExtraMembers()
+    {
+        var f = new ObservationFixture();
+        f.Add(new(MemberRole.Reader, 8, 1), Ip(8));
+        f.Add(new(MemberRole.Reader, 9, 1), Ip(9));
+        f.Cluster.Spec!.ReadReplicas = 1;
+        var fields = new Dictionary<string, string> { ["state"] = "running" };
+        SlotRange[] slots = [new(4, 7)];
+        var task = new SlotMigration("task", "import", slots, "id0", "id2", "running", null, fields);
+        var primary = f.Nodes[Ip(0)];
+        f.Nodes[Ip(0)] = primary with { Cluster = primary.Cluster! with { Migrations = [task, task with { State = "completed" }] } };
+        var topology = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Degraded, topology.Health);
+        Assert.Equal(8, Assert.Single(topology.Readers).MemberId);
+        Assert.Equal(9, Assert.Single(topology.Orphans).MemberId);
+        fields.Clear();
+        slots[0] = new(11, 12);
+        var saved = Assert.Single(topology.Migrations);
+        Assert.Equal("running", saved.Fields["state"]);
+        Assert.Equal(new SlotRange(4, 7), Assert.Single(saved.SlotRanges));
+    }
+
+    [Fact]
+    public async Task InconsistentShardAndNodeClaimsAreUnknown()
+    {
+        var f = new ObservationFixture();
+        var primary = f.Nodes[Ip(0)];
+        var leader = new ShardNode("id0", "master", Ip(0), 6379, null, "online", 100, null, null);
+        f.Nodes[Ip(0)] = primary with { Cluster = primary.Cluster! with { Shards = [new("s0", [new(0, 5461)], [leader])] } };
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveCluster()).Health);
+    }
+
+    [Fact]
+    public async Task MissingTlsMaterialAndUnscheduledPodsStayExplicitlyUnknown()
+    {
+        var f = new ObservationFixture();
+        f.Objects.Remove(f.Tls);
+        f.Objects.OfType<V1Pod>().First().Spec.NodeName = null;
+        var result = await f.ObserveCluster();
+        Assert.IsType<Observation<CertificateIdentity>.Unknown>(result.Artifacts.DesiredCertificate);
+        var first = result.Shards[0].Members[0];
+        Assert.Equal("Pod not yet scheduled", Assert.IsType<Observation<string>.Unknown>(first.Zone).Reason);
+        Assert.IsType<Observation<ObservedNodeRuntime>.Unknown>(first.Runtime);
+        Assert.Equal(TopologyHealthVerdict.Unknown, result.Health);
+    }
+
+    [Fact]
+    public async Task RotationAndPrimaryAckArePerMemberEvidence()
+    {
+        var f = new ObservationFixture();
+        f.Acl.Data[InternalUsers.Operator + "-secondary"] = "old"u8.ToArray();
+        var node = f.Nodes[Ip(0)];
+        f.Nodes[Ip(0)] = node with
+        {
+            Credential = OperatorCredentialUsed.Secondary,
+            Replication = new("master", "repl", 100, null, null, 1, null, null, null, null,
+                [new(new(Ip(1), 6379), "online", 100, 7)])
+        };
+        var result = await f.ObserveCluster();
+        Assert.Equal(OperatorCredentialUsed.Secondary, Runtime(result.Shards[0].Members[0]).OperatorCredentialUsed);
+        var replica = Runtime(result.Shards[0].Members[1]);
+        Assert.Equal(OperatorCredentialUsed.Primary, replica.OperatorCredentialUsed);
+        Assert.Equal(7, Assert.IsType<Observation<long>.Known>(replica.LastPrimaryAckSeconds).Value);
+        Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
+    }
+}
