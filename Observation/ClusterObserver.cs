@@ -17,7 +17,7 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var health = new TopologyHealth();
         var ledger = new SlotLedger(pass.Evidence.Values);
         var members = pass.Inventory.Members;
-        var orphans = new List<ObservedMember>(pass.Inventory.Retained);
+        var orphans = new List<ObservedMember>();
         var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
         if (readers.Length != spec.ReadReplicas) health.Degrade("Reader count differs from spec");
         var core = members.Where(m => m.Tier == MemberTier.Core).ToLookup(m => m.ShardId);
@@ -28,15 +28,25 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var ownerIds = new HashSet<string>();
         var recordedPrimaries = status?.Members?.Where(m => m.ObservedRole == "Primary" && m.Tier == "Core")
             .Select(m => m.Name).ToHashSet() ?? [];
+        bool OwnsSlots(ObservedMember m) => m.Live?.NativeId is { } id && ledger.Owners.ContainsKey(id);
+        bool ClaimsSlots(ObservedMember m) => OwnsSlots(m) || pass.Evidence.GetValueOrDefault(m.Name)?.Cluster?.Nodes
+            .Any(n => n.Id == m.Live?.NativeId && n.Slots.Count > 0) == true;
         int lostPrimaries = 0;
         for (int shard = 0; shard < spec.Shards; shard++)
         {
             var all = core[shard].ToArray();
-            var group = TopologyHealth.Select(all, spec.ReplicasPerShard + 1, orphans);
-            var primaries = group.Where(m => m.Live?.Role == ObservedNodeRole.Primary).ToArray();
+            var previous = all.Where(m => recordedPrimaries.Contains(m.Name) ||
+                m.RecordedNativeId != null && ledger.Owners.ContainsKey(m.RecordedNativeId)).ToArray();
+            var group = TopologyHealth.Select(all, spec.ReplicasPerShard + 1, orphans, OwnsSlots);
+            var primaries = all.Where(m => m.Live?.Role == ObservedNodeRole.Primary).ToArray();
+            var claimants = primaries.Where(ClaimsSlots).ToArray();
+            var assigned = claimants.Length > 0 || previous.Length > 0 || status?.CurrentShards > shard;
+            var candidates = assigned ? claimants.Where(OwnsSlots).ToArray() : primaries;
             Observation<string> primary = new Observation<string>.Unknown("No unique primary");
             IReadOnlyList<SlotRange> slots = ImmutableArray<SlotRange>.Empty;
-            if (primaries is [var member] && member.Live?.NativeId is { } id)
+            if (claimants.Length > 1 || assigned && candidates.Length != 1)
+                health.Unknown($"Shard {shard} lacks a unique slot-owning primary");
+            else if (candidates is [var member] && member.Live?.NativeId is { } id && group.Contains(member))
             {
                 primary = new Observation<string>.Known(member.Name);
                 ownerIds.Add(id);
@@ -46,15 +56,14 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
             }
             if (group.Length != spec.ReplicasPerShard + 1 || slots.Count == 0)
                 health.Degrade($"Shard {shard} incomplete");
-            if (all.Count(m => m.Live?.Role == ObservedNodeRole.Primary) > 1 && ledger.Assigned > 0) health.Unknown($"Shard {shard} has multiple primaries");
-            var previous = all.Where(m => recordedPrimaries.Contains(m.Name) ||
-                m.RecordedNativeId != null && ledger.Owners.ContainsKey(m.RecordedNativeId)).ToArray();
-            var assigned = previous.Length > 0 || status?.CurrentShards > shard;
-            if (primaries.Length == 0 && TopologyHealth.PermanentLoss(previous)) lostPrimaries++;
+            if (assigned && primaries.Length > claimants.Length)
+                health.Degrade($"Shard {shard} awaiting replica attachment");
+            if (candidates.Length == 0 && TopologyHealth.PermanentLoss(previous)) lostPrimaries++;
             if (assigned && TopologyHealth.PermanentLoss(all)) health.Recover($"Shard {shard} lost all durable copies");
             shards.Add(new(shard, group, primary, slots));
         }
 
+        pass.Inventory.SeparateRetained(orphans);
         health.Inspect(pass, target, orphans);
         int votingShards = status?.CurrentShards is > 0 ? status.CurrentShards.Value : spec.Shards;
         if (lostPrimaries > 0 && votingShards - lostPrimaries < votingShards / 2 + 1)
@@ -67,7 +76,7 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         if (pass.Evidence.Values.Any(v => v.Cluster?.Info is not { State: "ok", SlotsAssigned: 16384, SlotsOk: 16384, SlotsFail: 0 }))
             health.Degrade("Inconsistent or unhealthy CLUSTER INFO");
         var reachable = members.Count(m => m.Tier == MemberTier.Core && pass.Evidence.GetValueOrDefault(m.Name)?.Cluster != null);
-        var expected = Math.Max(members.Count(m => m.Tier == MemberTier.Core), status?.Members?.Count(m => m.Tier == "Core") ?? 0);
+        var expected = members.Count(m => m.Tier == MemberTier.Core);
         if (prior) expected = Math.Max(expected, (status?.CurrentShards ?? spec.Shards) * (spec.ReplicasPerShard + 1));
         var outage = reachable == 0 || reachable * 2 < expected;
         var allocated = ledger.Assigned > 0 || pass.Evidence.Values.Any(v => v.Cluster?.Info.SlotsAssigned > 0);
@@ -76,7 +85,15 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         if (outage && (!fresh || members.Any(m => m.PodAddress != null) || status?.Members?.Count > 0))
             health.Unknown("Insufficient cluster probes");
         if (prior && !allocated) health.Unknown("Previously initialized cluster has no observed slots");
-        return new(shards.ToImmutableArray(), readers, orphans.ToImmutableArray(), ledger.Assigned, ledger.Missing,
+        // Only IDs outside the desired membership are FORGET candidates. A failed
+        // peer may still be a desired member whose probe temporarily timed out.
+        var desired = shards.SelectMany(s => s.Members).Concat(readers);
+        var activeIds = desired.Select(m => m.Live?.NativeId ?? m.RecordedNativeId).ToHashSet(StringComparer.Ordinal);
+        var stale = members.SelectMany(m => m.Live?.KnownClusterNodeIds ?? ImmutableHashSet<string>.Empty)
+            .Where(id => !activeIds.Contains(id)).ToImmutableSortedSet(StringComparer.Ordinal);
+        if (stale.Count > 0) health.Degrade("Stale cluster peers");
+        return new(shards.ToImmutableArray(), readers, orphans.ToImmutableArray(), pass.Inventory.Retained.ToImmutableArray(),
+            stale, ledger.Assigned, ledger.Missing,
             ledger.Conflicts, ledger.Migrations, ledger.MaxEpoch, ledger.Owners, pass.Artifacts, health.Verdict(fresh), health.Reasons);
     }
 }

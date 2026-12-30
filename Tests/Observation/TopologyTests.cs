@@ -161,7 +161,7 @@ public sealed class TopologyTests
         var topology = await f.ObserveCluster();
         Assert.Equal(ObjectPresence.Conflicting, topology.Shards[0].Members[0].PodPresence);
         Assert.DoesNotContain(Ip(0), probed);
-        Assert.Equal("cache-vkc-r9-pvc-2", Assert.Single(topology.Orphans).PvcName);
+        Assert.Equal("cache-vkc-r9-pvc-2", Assert.Single(topology.RetainedPvcs).PvcName);
         Assert.Equal(TopologyHealthVerdict.Unknown, topology.Health);
     }
 
@@ -232,7 +232,9 @@ public sealed class TopologyTests
         };
         f.Nodes.Remove(Ip(0));
         f.Nodes.Remove(Ip(2));
-        Assert.Equal(TopologyHealthVerdict.Degraded, (await f.ObserveCluster()).Health);
+        var outage = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Unknown, outage.Health);
+        Assert.IsType<Observation<string>.Unknown>(outage.Shards[0].PrimaryMember);
         foreach (var pvc in f.Objects.OfType<V1PersistentVolumeClaim>().Where(p =>
             p.Metadata.Name is "cache-vkc-s0-0-pvc-1" or "cache-vkc-s1-2-pvc-1")) pvc.Status.Phase = "Lost";
         var lost = await f.ObserveCluster();
@@ -305,5 +307,223 @@ public sealed class TopologyTests
         Assert.Equal(OperatorCredentialUsed.Primary, replica.OperatorCredentialUsed);
         Assert.Equal(7, Assert.IsType<Observation<long>.Known>(replica.LastPrimaryAckSeconds).Value);
         Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
+    }
+
+    [Fact]
+    public async Task NewCoreAwaitingReplicationPreservesOwnerButASecondClaimIsUnknown()
+    {
+        var f = new ObservationFixture();
+        var joining = f.Nodes[Ip(1)] with { Role = new RoleInfo.Primary(0, []) };
+        f.Nodes[Ip(1)] = joining;
+        var result = await f.ObserveCluster();
+        var shard = result.Shards[0];
+        Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
+        Assert.Equal("cache-vkc-s0-0", Assert.IsType<Observation<string>.Known>(shard.PrimaryMember).Value);
+        Assert.Equal(new SlotRange(0, 5460), Assert.Single(shard.Slots));
+        Assert.Empty(result.Orphans);
+
+        f.Nodes[Ip(1)] = joining with { Cluster = joining.Cluster! with { Nodes = [Claim(1, new(1, 4))] } };
+        var split = await f.ObserveCluster();
+        Assert.IsType<Observation<string>.Unknown>(split.Shards[0].PrimaryMember);
+        Assert.Equal(TopologyHealthVerdict.Unknown, split.Health);
+
+        f.Nodes[Ip(1)] = joining;
+        f.Add(new(MemberRole.Replica, 8, 1, 0), Ip(8));
+        var surplus = await f.ObserveCluster();
+        Assert.Equal(1, Assert.Single(surplus.Orphans).MemberId);
+        Assert.Equal([0, 8], surplus.Shards[0].Members.Select(m => m.MemberId));
+    }
+
+    [Fact]
+    public async Task NewReaderDoesNotInvalidateSentinelConsensusButSurplusCorePrimaryDoes()
+    {
+        var f = new ObservationFixture(false);
+        f.Sentinel.Spec!.ReadReplicas = 1;
+        f.Add(new(MemberRole.Reader, 6, 1), Ip(6));
+        f.Nodes[Ip(6)] = f.Nodes[Ip(6)] with { Role = new RoleInfo.Primary(0, []) };
+        var result = await f.ObserveSentinel();
+        Assert.Equal("cache-vks-data-0", Assert.IsType<Observation<string>.Known>(result.ConsensusPrimaryMember).Value);
+        Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
+        Assert.Equal(ObservedNodeRole.Primary, Runtime(Assert.Single(result.Readers)).Role);
+        f.Add(new(MemberRole.Primary, 7, 1), Ip(7));
+        f.Sentinel.Spec.DataReplicas = 0;
+        Assert.IsType<Observation<string>.Unknown>((await f.ObserveSentinel()).ConsensusPrimaryMember);
+    }
+
+    [Fact]
+    public async Task TemplateDiffIncludesImagesResourcesPortsAndTlsMounts()
+    {
+        var f = new ObservationFixture();
+        async Task<ObservedMember> First() => (await f.ObserveCluster()).Shards[0].Members[0];
+        var original = await First();
+        Assert.False(original.PodTemplateDrifted);
+        Assert.Null(original.ExporterImage);
+        var spec = f.Cluster.Spec!;
+        Assert.Equal(spec.Pod.Image, original.PodImage);
+        spec.Pod.Image = "valkey/valkey:next";
+        var changed = await First();
+        Assert.True(changed.ImageDrifted);
+        Assert.True(changed.PodTemplateDrifted);
+        spec.Pod.Image = original.PodImage!;
+        spec.Metrics.Enabled = true;
+        Assert.True((await First()).ImageDrifted);
+        spec.Metrics.Enabled = false;
+        spec.Pod.Resources = new() { Requests = new() { ["cpu"] = "100m" } };
+        changed = await First();
+        Assert.False(changed.ImageDrifted);
+        Assert.True(changed.PodTemplateDrifted);
+        spec.Pod.Resources = new() { Limits = new() { ["memory"] = "128Mi" } };
+        Assert.True((await First()).PodTemplateDrifted);
+        spec.Pod.Resources = null;
+        var container = f.Objects.OfType<V1Pod>().First().Spec.Containers.Single();
+        container.Ports[0].ContainerPort++;
+        Assert.True((await First()).PodTemplateDrifted);
+        container.Ports[0].ContainerPort--;
+        container.VolumeMounts.Remove(container.VolumeMounts.Single(m => m.Name == "tls"));
+        Assert.True((await First()).PodTemplateDrifted);
+    }
+
+    [Fact]
+    public async Task ExistingExporterImageIsObservable()
+    {
+        var f = new ObservationFixture(false, populate: false);
+        f.Target.Metrics.Enabled = true;
+        f.Add(new(MemberRole.Sentinel, 1, 1), Ip(1));
+        var original = Assert.Single((await f.ObserveSentinel()).Voters);
+        Assert.Equal(f.Target.Metrics.Image, original.ExporterImage);
+        Assert.False(original.PodTemplateDrifted);
+        f.Target.Metrics.Image = "exporter:next";
+        Assert.True(Assert.Single((await f.ObserveSentinel()).Voters).ImageDrifted);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RetainedPvcDoesNotAffectHealthyTopology(bool cluster)
+    {
+        var f = new ObservationFixture(cluster);
+        f.Add(new(MemberRole.Reader, 8, 1), Ip(8));
+        f.Objects.Remove(f.Objects.OfType<V1Pod>().Last());
+        f.Objects.OfType<V1PersistentVolumeClaim>().Last().Status.Phase = "Pending";
+        if (cluster)
+        {
+            f.Cluster.Status = new()
+            {
+                Members = [new() { Name = "cache-vkc-r8", Tier = "Reader", MemberId = 8, Incarnation = 1 }]
+            };
+            var result = await f.ObserveCluster();
+            Assert.Empty(result.Orphans);
+            Assert.False(Assert.Single(result.RetainedPvcs).PvcBound);
+            Assert.Equal(TopologyHealthVerdict.Healthy, result.Health);
+        }
+        else
+        {
+            var result = await f.ObserveSentinel();
+            Assert.Empty(result.Orphans);
+            Assert.False(Assert.Single(result.RetainedPvcs).PvcBound);
+            Assert.True(result.Health == TopologyHealthVerdict.Healthy, string.Join(", ", result.Reasons));
+        }
+    }
+
+    [Fact]
+    public async Task WrongMountConflictsWithoutRecordOrExpectedClaim()
+    {
+        var f = new ObservationFixture();
+        f.Objects.Remove(f.Objects.OfType<V1PersistentVolumeClaim>().First());
+        var pod = f.Objects.OfType<V1Pod>().First();
+        pod.Spec.Volumes.Single(v => v.Name == "data").PersistentVolumeClaim.ClaimName = "other";
+        var result = await f.ObserveCluster();
+        var member = result.Shards[0].Members.Single(m => m.MemberId == 0);
+        Assert.Equal(ObjectPresence.Conflicting, member.PodPresence);
+        Assert.Equal(ObjectPresence.Missing, member.PvcPresence);
+        Assert.IsType<Observation<ObservedNodeRuntime>.Unknown>(member.Runtime);
+        Assert.Equal(TopologyHealthVerdict.Unknown, result.Health);
+    }
+
+    [Fact]
+    public async Task GossipIsPerNodeAndStalePeersExcludeDesiredIdentities()
+    {
+        var f = new ObservationFixture();
+        var owner = new string('a', 40);
+        var replica = new string('b', 40);
+        var ghost = new string('c', 40);
+        var removed = new string('d', 40);
+        var node = f.Nodes[Ip(0)];
+        var entries = new List<ClusterNode>
+        {
+            Claim(0, new(0, 5460)) with { Id = owner },
+            new(replica, Ip(1), ["slave"], owner, 4, "connected", [], []),
+            new(ghost, ":0", ["fail", "noaddr"], null, 1, "disconnected", [], []),
+            new(removed, Ip(8), ["master"], null, 1, "connected", [], []),
+            new("invalid", ":0", ["handshake"], null, 1, "disconnected", [], [])
+        };
+        f.Nodes[Ip(0)] = node with { NativeId = owner, Cluster = node.Cluster! with { Nodes = entries } };
+        f.Nodes[Ip(1)] = f.Nodes[Ip(1)] with { NativeId = replica };
+        var result = await f.ObserveCluster();
+        entries.Clear();
+        var primary = Runtime(result.Shards[0].Members[0]);
+        Assert.Equal("ok", primary.ClusterState);
+        Assert.True(primary.KnownClusterNodeIds.SetEquals([owner, replica, ghost, removed]));
+        Assert.Empty(Runtime(result.Shards[0].Members[1]).KnownClusterNodeIds);
+        Assert.True(result.StaleClusterNodeIds.SetEquals([ghost, removed]));
+    }
+
+    [Fact]
+    public async Task PersistenceTlsAndConfigUseCanonicalRuntimeValues()
+    {
+        var f = new ObservationFixture();
+        var spec = f.Cluster.Spec!;
+        spec.Config = new() { ["notify-keyspace-events"] = "Ex", ["maxmemory"] = "123bad" };
+        spec.Persistence.AppendFsync = "always";
+        spec.Persistence.SaveSchedules = ["60  1", "30 20"];
+        spec.Tls.AutoReloadIntervalSeconds = 90;
+        var node = f.Nodes[Ip(0)];
+        var config = new Dictionary<string, string>(node.Config)
+        {
+            ["notify-keyspace-events"] = "xE",
+            ["maxmemory"] = "123",
+            ["save"] = "\"\""
+        };
+        f.Nodes[Ip(0)] = node with { Config = config };
+        var member = (await f.ObserveCluster()).Shards[0].Members[0];
+        Assert.False(member.PodTemplateDrifted);
+        var drift = Runtime(member).DynamicConfigDrift;
+        Assert.Equal(4, drift.Count);
+        Assert.Equal("123bad", drift["maxmemory"].Desired);
+        Assert.Equal("60 1 30 20", drift["save"].Desired);
+        Assert.Equal("always", drift["appendfsync"].Desired);
+        Assert.Equal("90", drift["tls-auto-reload-interval"].Desired);
+        spec.Persistence.SaveSchedules = [];
+        spec.Persistence.AppendFsync = "everysec";
+        spec.Tls.AutoReloadIntervalSeconds = 60;
+        spec.Config["maxmemory"] = "123b";
+        spec.Config["notify-keyspace-events"] = "AKE";
+        config["notify-keyspace-events"] = "g$lshzxeEK";
+        spec.Config["slowlog-max-len"] = "45";
+        config["slowlog-max-len"] = config["commandlog-slow-execution-max-len"] = "45";
+        Assert.Empty(Runtime((await f.ObserveCluster()).Shards[0].Members[0]).DynamicConfigDrift);
+    }
+
+    [Fact]
+    public async Task InternalUserFlagsAndSelectorsAreEnforced()
+    {
+        var f = new ObservationFixture();
+        var node = f.Nodes[Ip(0)];
+        var users = new Dictionary<string, AclUserInfo?>(node.Users);
+        f.Nodes[Ip(0)] = node with { Users = users };
+        var user = users[InternalUsers.Operator]!;
+        foreach (var mutation in new[]
+        {
+            user with { Flags = ["on", "nosanitize-payload"] },
+            user with { Flags = ["on", "nopass"] },
+            user with { Selectors = [new Dictionary<string, string>()] },
+            user with { Commands = "-@all" },
+            user with { Keys = "" },
+            user with { Channels = "" }
+        })
+        {
+            users[InternalUsers.Operator] = mutation;
+            Assert.True(Runtime((await f.ObserveCluster()).Shards[0].Members[0]).AclDrifted);
+        }
     }
 }

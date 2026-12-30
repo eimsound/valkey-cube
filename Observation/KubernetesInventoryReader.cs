@@ -9,7 +9,20 @@ using ValkeyCube.Workloads;
 namespace ValkeyCube.Observation;
 
 internal sealed record Inventory(List<ObservedMember> Members, List<ObservedMember> Retained,
-    List<string> Conflicts, bool HasVolumes);
+    List<string> Conflicts, bool HasVolumes)
+{
+    // A status record may outlive its scaled-in Pod. Keep missing desired members
+    // in the health assessment, but separate surplus claims with no live Pod.
+    internal void SeparateRetained(List<ObservedMember> orphans)
+    {
+        var claims = orphans.Where(m => m.PodPresence == ObjectPresence.Missing &&
+            m.PvcPresence == ObjectPresence.Present).ToHashSet();
+        if (claims.Count == 0) return;
+        Retained.AddRange(claims.OrderBy(m => m.PvcName, StringComparer.Ordinal));
+        orphans.RemoveAll(claims.Contains);
+        Members.RemoveAll(claims.Contains);
+    }
+}
 
 internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget target)
 {
@@ -42,7 +55,7 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
                 inventory.Conflicts.Add($"Incomplete member identity for {name}");
                 continue;
             }
-            pvcName ??= target.Names.Pvc(member);
+            pvcName = record?.PvcName ?? target.Names.Pvc(member);
             await IncludeAsync(claims, pvcName, ct);
             claims.Remove(pvcName, out var claim);
             inventory.Members.Add(await InspectAsync(name, member, record, pod, pvcName, claim, desired, ct));
@@ -111,18 +124,53 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
         var expectedHash = desired.StaticHash(member.Tier);
         var hash = metadata?.Annotations?.TryGetValue(WorkloadLabels.StaticConfigHash, out var annotation) == true ? annotation : null;
         var mount = pod?.Spec?.Volumes?.FirstOrDefault(v => v.Name == "data")?.PersistentVolumeClaim?.ClaimName;
-        var podPresence = mount != null && mount != pvcName ? ObjectPresence.Conflicting :
+        var podPresence = pod != null && (mount != target.Names.Pvc(member) || mount != pvcName) ? ObjectPresence.Conflicting :
             Presence(metadata, record?.PodUid, target.Names.Pod(member));
+        var main = pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == (member.Tier == MemberTier.Sentinel ? "sentinel" : "valkey"));
+        var exporter = pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "exporter");
+        var staticDrift = pod != null && expectedHash != null && expectedHash != hash;
+        var imageDrift = pod != null && (main?.Image != target.Pod(member.Tier).Image ||
+            (exporter != null) != target.Metrics.Enabled || exporter != null && exporter.Image != target.Metrics.Image);
+        var templateDrift = staticDrift || imageDrift || pod != null && TemplateDrifted(pod.Spec, member);
         return new(name, member.Tier, member.ShardId, member.MemberId, member.Incarnation, record?.NativeId, record?.PodUid, record?.PvcUid,
             podPresence, metadata?.Uid, metadata?.ResourceVersion, status?.Phase,
             IPAddress.TryParse(status?.PodIP, out var ip) ? ip.ToString() : null,
             status?.Conditions?.Any(c => c.Type == "Ready" && c.Status == "True") == true,
             metadata?.DeletionTimestamp != null, Guard(status), zone, Label(metadata, WorkloadLabels.Role),
-            pod != null && expectedHash != null && expectedHash != hash, pvcName,
+            staticDrift, main?.Image, exporter?.Image, imageDrift, templateDrift, pvcName,
             Presence(claim?.Metadata, record?.PvcUid, target.Names.Pvc(member)), claim?.Metadata.Uid,
             claim?.Status?.Phase == "Bound", claim?.Status?.Phase,
             new Observation<ObservedNodeRuntime>.Unknown("No eligible Pod endpoint"));
     }
+
+    private bool TemplateDrifted(V1PodSpec spec, WorkloadMember member)
+    {
+        // Compare only managed fields, allowing API defaults and unrelated injected sidecars.
+        var desired = PodBuilder.Build(target, member, new("", "")).Spec!;
+        var tls = spec.Volumes?.FirstOrDefault(v => v.Name == "tls");
+        var expectedTls = desired.Volumes!.FirstOrDefault(v => v.Name == "tls");
+        if ((tls != null) != (expectedTls != null) || tls?.Secret?.SecretName != expectedTls?.Secret?.SecretName)
+            return true;
+        foreach (var expected in desired.Containers!)
+        {
+            var actual = spec.Containers.FirstOrDefault(c => c.Name == expected.Name);
+            if (actual == null || (actual.Ports?.Count ?? 0) != expected.Ports!.Count ||
+                expected.Ports.Any(port => !actual.Ports!.Any(p => p.Name == port.Name &&
+                    p.ContainerPort == port.ContainerPort && (p.Protocol ?? "TCP") == port.Protocol))) return true;
+            var mount = actual.VolumeMounts?.FirstOrDefault(m => m.Name == "tls");
+            var expectedMount = expected.VolumeMounts?.FirstOrDefault(m => m.Name == "tls");
+            if (mount?.MountPath != expectedMount?.MountPath || mount?.ReadOnlyProperty != expectedMount?.ReadOnly ||
+                mount?.SubPath != null || mount?.SubPathExpr != null) return true;
+            if (!SameResources(actual.Resources?.Requests, expected.Resources?.Requests) ||
+                !SameResources(actual.Resources?.Limits, expected.Resources?.Limits)) return true;
+        }
+        return false;
+    }
+
+    private static bool SameResources(IDictionary<string, ResourceQuantity>? actual, IDictionary<string, ResourceQuantity>? desired) =>
+        (actual?.Count ?? 0) == (desired?.Count ?? 0) &&
+        (desired == null || desired.All(pair => actual!.TryGetValue(pair.Key, out var value) &&
+            value.ToDecimal() == pair.Value.ToDecimal()));
 
     private static GuardBlockReason? Guard(V1PodStatus? status)
     {

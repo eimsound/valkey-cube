@@ -36,12 +36,13 @@ public sealed record ObservedNodeRuntime(string RunId, string? NativeId, Version
     MemoryInfo? Memory, PersistenceInfo? Persistence, OperatorCredentialUsed OperatorCredentialUsed,
     IReadOnlyDictionary<string, ConfigDriftEntry> DynamicConfigDrift, string AclDigest, bool AclDrifted,
     TlsRotationStatus TlsRotationStatus, RemoteCertificateInfo? RemoteCertificate, TlsInfo? Tls,
-    ObservedVote? Vote);
+    ObservedVote? Vote, string? ClusterState, IReadOnlySet<string> KnownClusterNodeIds);
 
 public sealed record ObservedMember(string Name, MemberTier Tier, int? ShardId, int MemberId, int Incarnation,
     string? RecordedNativeId, string? RecordedPodUid, string? RecordedPvcUid, ObjectPresence PodPresence, string? PodUid, string? PodResourceVersion,
     string? PodPhase, string? PodAddress, bool PodReady, bool PodTerminating, GuardBlockReason? GuardFailure,
     Observation<string> Zone, string? CurrentRoleLabel, bool StaticConfigDrifted,
+    string? PodImage, string? ExporterImage, bool ImageDrifted, bool PodTemplateDrifted,
     string PvcName, ObjectPresence PvcPresence, string? PvcUid, bool PvcBound, string? PvcPhase,
     Observation<ObservedNodeRuntime> Runtime)
 {
@@ -55,6 +56,7 @@ public sealed record ObservedClusterShard(int ShardId, IReadOnlyList<ObservedMem
 
 public sealed record ObservedClusterTopology(IReadOnlyList<ObservedClusterShard> Shards,
     IReadOnlyList<ObservedMember> Readers, IReadOnlyList<ObservedMember> Orphans,
+    IReadOnlyList<ObservedMember> RetainedPvcs, IReadOnlySet<string> StaleClusterNodeIds,
     int AssignedSlotCount, IReadOnlyList<SlotRange> UnassignedSlotRanges,
     IReadOnlyList<int> ConflictingSlots, IReadOnlyList<SlotMigration> Migrations,
     Observation<long> MaxClusterEpoch, IReadOnlyDictionary<string, IReadOnlyList<SlotRange>> SlotsByNativeId,
@@ -62,5 +64,5 @@ public sealed record ObservedClusterTopology(IReadOnlyList<ObservedClusterShard>
 
 public sealed record ObservedSentinelTopology(IReadOnlyList<ObservedMember> Core,
     IReadOnlyList<ObservedMember> Readers, IReadOnlyList<ObservedMember> Voters,
-    IReadOnlyList<ObservedMember> Orphans, Observation<string> ConsensusPrimaryMember,
+    IReadOnlyList<ObservedMember> Orphans, IReadOnlyList<ObservedMember> RetainedPvcs, Observation<string> ConsensusPrimaryMember,
     ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons);

@@ -16,10 +16,11 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         var pass = await ObservationPass.RunAsync(reader, target, status?.Members ?? [], probe, options ?? new(), ct);
         var health = new TopologyHealth();
         var members = pass.Inventory.Members;
-        var orphans = new List<ObservedMember>(pass.Inventory.Retained);
+        var orphans = new List<ObservedMember>();
         var core = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Core), spec.DataReplicas + 1, orphans);
         var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
         var voters = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Sentinel), spec.SentinelReplicas, orphans);
+        pass.Inventory.SeparateRetained(orphans);
         health.Inspect(pass, target, orphans);
         if (core.Length != spec.DataReplicas + 1 || readers.Length != spec.ReadReplicas || voters.Length != spec.SentinelReplicas)
             health.Degrade("Member counts differ from spec");
@@ -35,7 +36,7 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
             if (core.Concat(readers).Any(m => m.Live?.PrimaryEndpoint is { } upstream && upstream.Host != address))
                 health.Degrade("Replica follows a different primary");
         }
-        return new(core, readers, voters, orphans.ToImmutableArray(), consensus, pass.Artifacts, health.Verdict(fresh), health.Reasons);
+        return new(core, readers, voters, orphans.ToImmutableArray(), pass.Inventory.Retained.ToImmutableArray(), consensus, pass.Artifacts, health.Verdict(fresh), health.Reasons);
     }
 
     private static Observation<string> Consensus(ValkeySentinelSpec spec, IReadOnlyList<ObservedMember> voters,
@@ -61,7 +62,7 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         }
         if (votes.Count < spec.Quorum) return new Observation<string>.Unknown("Insufficient non-tilted voters");
         if (votes.Distinct().Count() != 1) return new Observation<string>.Unknown("Sentinels disagree");
-        if (members.Where(m => m.Live?.Role == ObservedNodeRole.Primary).ToArray() is not [var primary] ||
+        if (members.Where(m => m.Tier == MemberTier.Core && m.Live?.Role == ObservedNodeRole.Primary).ToArray() is not [var primary] ||
             !core.Contains(primary) || votes[0] != new ValkeyEndpoint(primary.PodAddress!, ValkeyConfigRenderer.DataPort))
             return new Observation<string>.Unknown("No unique data primary matching Sentinel quorum");
         return new Observation<string>.Known(primary.Name);

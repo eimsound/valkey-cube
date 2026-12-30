@@ -5,6 +5,7 @@ using ControllerRuntime.Client;
 using k8s;
 using k8s.Models;
 using KubeMachinery.Schema;
+using KubeMachinery.Serialization;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
 using ValkeyCube.Protocol;
@@ -71,14 +72,10 @@ internal sealed class ObservationFixture : IValkeyNodeProbe
         var hash = Target.Cluster != null ? ValkeyConfigRenderer.RenderCluster(Target.Cluster, member.Tier, Credentials) :
             voter ? ValkeyConfigRenderer.RenderSentinelManaged(Target.Sentinel!) :
             ValkeyConfigRenderer.RenderSentinelData(Target.Sentinel!, member.Tier, Credentials);
-        var pod = new V1Pod
-        {
-            Metadata = Metadata(name),
-            Spec = new() { NodeName = $"node{i % 3}", Containers = [] },
-            Status = new() { Phase = "Running", PodIP = address, Conditions = [new() { Type = "Ready", Status = "True" }] }
-        };
-        pod.Metadata.Labels = WorkloadLabels.Member(Target, member);
-        pod.Metadata.Annotations = new Dictionary<string, string> { [WorkloadLabels.StaticConfigHash] = hash.StaticHash };
+        var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(PodBuilder.Build(Target, member, hash)))!;
+        pod.Metadata.Uid = name + "-uid";
+        pod.Spec.NodeName = $"node{i % 3}";
+        pod.Status = new() { Phase = "Running", PodIP = address, Conditions = [new() { Type = "Ready", Status = "True" }] };
         var pvc = new V1PersistentVolumeClaim { Metadata = Metadata(Target.Names.Pvc(member)), Status = new() { Phase = "Bound" } };
         pvc.Metadata.Labels = WorkloadLabels.Member(Target, member, false);
         Objects.AddRange([pod, pvc]);
@@ -90,9 +87,16 @@ internal sealed class ObservationFixture : IValkeyNodeProbe
         string mode = voter ? "sentinel" : cluster ? "cluster" : "standalone";
         var acl = Encoding.UTF8.GetString(Acl.Data[voter ? "sentinel-users.acl" : "users.acl"]);
         var users = acl.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' '))
-            .ToDictionary(p => p[1], AclUserInfo? (p) => new(p[2] == "on", [], p.Where(t => t.StartsWith('#')).Select(t => t[1..]).ToArray(), "", "", "", []));
+            .ToDictionary(p => p[1], AclUserInfo? (p) => new(p[2] == "on", [p[2]],
+                p.Where(t => t.StartsWith('#')).Select(t => t[1..]).ToArray(),
+                string.Join(' ', p.Where(t => t[0] is '+' or '-')),
+                string.Join(' ', p.Where(t => t.StartsWith('~'))),
+                string.Join(' ', p.Where(t => t.StartsWith('&'))), []));
         Version version = new(9, 2, 2);
         var config = ValkeyConfigSchema.AllowedDataDirectives.ToDictionary(p => p.Key, p => p.Value.DefaultValue92);
+        config["appendfsync"] = "everysec";
+        config["save"] = "";
+        config["tls-auto-reload-interval"] = "60";
         Nodes[address] = new NodeReadings(new("valkey", version, i, mode, null), new(version, $"run{i}", mode, 60),
             role, OperatorCredentialUsed.Primary, "digest", users, config, voter || cluster ? $"id{i}" : null,
             Tls: voter ? null : new(Identity.SerialNumber, 3600, null, null),

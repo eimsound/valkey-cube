@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using k8s.Models;
+using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Protocol;
 using ValkeyCube.Observation;
 using ValkeyCube.Workloads;
@@ -99,10 +101,60 @@ public sealed class DockerObservationTests
         try
         {
             var cluster = new ObservationFixture(populate: false);
-            await Start(cluster, new(MemberRole.Primary, 0, 1, 0));
+            // Keep the server's native save and TLS reload defaults untouched.
+            cluster.Cluster.Spec!.Persistence.SaveSchedules = ["3600 1", "300 100", "60 10000"];
+            cluster.Target.Tls.AutoReloadIntervalSeconds = 0;
+            var app = new ValkeyUserSpec
+            {
+                TargetRef = new() { Name = "cache" },
+                Username = "alice",
+                PasswordSecretRef = new() { Name = "pwd" },
+                AclRules = ["+get", "%R~cache:*", "%W~cache:*", "&cache:*"]
+            };
+            cluster.Objects.Add(new ValkeyUser { Metadata = new() { Name = "alice", NamespaceProperty = "ns" }, Spec = app });
+            cluster.Objects.Add(new V1Secret
+            {
+                Metadata = new() { Name = "pwd", NamespaceProperty = "ns" },
+                Data = new Dictionary<string, byte[]> { ["password"] = "secret"u8.ToArray() }
+            });
+            cluster.Acl.Data["users.acl"] = Encoding.UTF8.GetBytes(
+                ValkeyAclRenderer.RenderData(cluster.Credentials, false, false, [new(app, "secret")]));
+            var address = await Start(cluster, new(MemberRole.Primary, 0, 1, 0));
+            var observer = new ClusterObserver(cluster.Reader());
+            async Task<ObservedNodeRuntime> ObserveData() =>
+                Check(Assert.Single((await observer.ObserveAsync(cluster.Cluster)).Shards[0].Members), cluster);
+            var initial = await ObserveData();
+            Assert.Empty(initial.DynamicConfigDrift);
+            Assert.False(initial.AclDrifted);
+            Assert.Equal("fail", initial.ClusterState);
+            Assert.Equal(initial.NativeId, Assert.Single(initial.KnownClusterNodeIds));
+
+            string Pem(string key) => Encoding.ASCII.GetString(cluster.Tls.Data[key]);
+            using var bundle = new ValkeyTlsPem(Pem("ca.crt"), Pem("tls.crt"), Pem("tls.key"));
+            using var client = await ValkeyClient.ConnectAsync(new(new(address, 6379))
+            {
+                Tls = bundle.Options("cache-vkc-s0-0.cache-vkc-peers.ns.svc.cluster.local")
+            });
+            await client.Hello3Async(new(InternalUsers.Operator, cluster.Credentials.OperatorPrimaryPassword));
+            foreach (var rule in new[] { "+set", "~*", "&*" })
+            {
+                await client.AclSetUserAsync("alice", [rule]);
+                Assert.True((await ObserveData()).AclDrifted, rule);
+                await client.AclLoadAsync();
+                Assert.False((await ObserveData()).AclDrifted);
+            }
+            await client.ConfigSetAsync("appendfsync", "always");
+            await client.ConfigSetAsync("save", "");
+            await client.ConfigSetAsync("tls-auto-reload-interval", "60");
+            var changed = await ObserveData();
+            Assert.Equal(3, changed.DynamicConfigDrift.Count);
+            Assert.Equal(new ConfigDriftEntry("always", "everysec"), changed.DynamicConfigDrift["appendfsync"]);
+            Assert.Equal(new ConfigDriftEntry("", "3600 1 300 100 60 10000"), changed.DynamicConfigDrift["save"]);
+            Assert.Equal(new ConfigDriftEntry("60", "0"), changed.DynamicConfigDrift["tls-auto-reload-interval"]);
+
             cluster.Acl.Data[InternalUsers.Operator] = "new-password"u8.ToArray();
             cluster.Acl.Data[InternalUsers.Operator + "-secondary"] = "test-only"u8.ToArray();
-            var live = new LiveValkeyNodeProbe();
+            using var live = new LiveValkeyNodeProbe();
             var observed = await new ClusterObserver(cluster.Reader(), live).ObserveAsync(cluster.Cluster);
             var data = Check(Assert.Single(observed.Shards[0].Members), cluster);
             Assert.Equal(OperatorCredentialUsed.Secondary, data.OperatorCredentialUsed);
@@ -111,15 +163,15 @@ public sealed class DockerObservationTests
             Assert.Equal(new SlotRange(0, 16383), Assert.Single(observed.UnassignedSlotRanges));
 
             var sentinel = new ObservationFixture(false, populate: false);
+            sentinel.Sentinel.Spec!.Persistence.SaveSchedules = ["3600 1", "300 100", "60 10000"];
+            sentinel.Target.Tls.AutoReloadIntervalSeconds = 0;
             var primary = await Start(sentinel, new(MemberRole.Primary, 0, 1));
             await Start(sentinel, new(MemberRole.Sentinel, 1, 1), primary);
             var topology = await new SentinelObserver(sentinel.Reader(), live).ObserveAsync(sentinel.Sentinel);
             var master = Check(Assert.Single(topology.Core), sentinel);
             Assert.Equal(OperatorCredentialUsed.Primary, master.OperatorCredentialUsed);
             Assert.False(master.AclDrifted);
-            // The 9.2.2 image enables lazy eviction by default. DP4 compares against the API reset value.
-            Assert.Equal(new ConfigDriftEntry("yes", "no"), master.DynamicConfigDrift["lazyfree-lazy-eviction"]);
-            Assert.DoesNotContain("repl-backlog-size", master.DynamicConfigDrift.Keys);
+            Assert.Empty(master.DynamicConfigDrift);
             var voter = Check(Assert.Single(topology.Voters), sentinel);
             Assert.Equal(ObservedNodeRole.Sentinel, voter.Role);
             Assert.Equal(primary, voter.Vote?.ReportedAddress?.Host);

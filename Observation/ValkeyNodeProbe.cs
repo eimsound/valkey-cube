@@ -39,10 +39,12 @@ public interface IValkeyNodeProbe
     Task<Observation<NodeReadings>> ProbeAsync(ProbeRequest request, CancellationToken ct = default);
 }
 
-public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IValkeyNodeProbe
+public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IValkeyNodeProbe, IDisposable
 {
     private readonly ObservationOptions settings = options ?? new();
     private readonly SemaphoreSlim capacity = new(options?.MaxConcurrentProbes ?? 8, options?.MaxConcurrentProbes ?? 8);
+
+    public void Dispose() => capacity.Dispose();
 
     public Task<Observation<NodeReadings>> ProbeAsync(ProbeRequest request, CancellationToken ct = default) =>
         ProbeBudget.RunAsync(capacity, settings.ProbeTimeout, token => ReadAsync(request, token), ct);
@@ -103,8 +105,10 @@ public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IV
             return result with { NativeId = id, Sentinel = info, Voter = new(master, replicas, peers, quorum, address) };
         }
 
-        foreach (var key in ValkeyConfigSchema.AllowedDataDirectives.Keys)
-            foreach (var pair in await client.ConfigGetAsync(key, ct))
+        // Never retain credentials or unrelated settings from CONFIG GET *.
+        foreach (var pair in await client.ConfigGetAsync("*", ct))
+            if (ValkeyConfigSchema.AllowedDataDirectives.ContainsKey(pair.Key) ||
+                pair.Key is "appendfsync" or "save" or "tls-auto-reload-interval")
                 config[pair.Key] = pair.Value;
 
         result = result with

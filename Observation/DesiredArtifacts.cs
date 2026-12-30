@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using ControllerRuntime.Client;
 using k8s.Models;
@@ -13,8 +12,8 @@ namespace ValkeyCube.Observation;
 // Own the certificates only until the last concurrent probe has completed.
 internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
 {
-    private readonly X509Certificate2Collection anchors = [];
-    private X509Certificate2? leaf;
+    private ValkeyTlsPem? bundle;
+    private RemoteCertificateInfo? Leaf => bundle?.Leaf;
     private readonly Dictionary<MemberTier, string> hashes = [];
     private readonly List<string> issues = [];
     private readonly List<ObservedUser> users = [];
@@ -24,15 +23,13 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
     private string? voterAcl;
     private bool incomplete;
     internal InternalCredentialBundle? Credentials { get; private set; }
-    internal bool CanProbe => Credentials != null && (!target.Tls.Enabled ||
-        (anchors.Count > 0 && leaf != null && (!target.Tls.RequireClientAuth || leaf.HasPrivateKey)));
+    internal bool CanProbe => Credentials != null && (!target.Tls.Enabled || bundle != null);
     internal string? StaticHash(MemberTier tier) => hashes.GetValueOrDefault(tier);
-    internal ValkeyTlsOptions? TlsOptions(string host) => target.Tls.Enabled
-        ? new(host, anchors.ToArray(), leaf?.HasPrivateKey == true ? leaf : null, AllowTlsResume: false) : null;
+    internal ValkeyTlsOptions? TlsOptions(string host) => bundle?.Options(host);
 
     internal ObservedArtifacts Snapshot => new(acl?.Metadata.ResourceVersion, tls?.Metadata.ResourceVersion,
-        leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
-            : new Observation<CertificateIdentity>.Known(new(leaf.SerialNumber, leaf.GetCertHashString(HashAlgorithmName.SHA256))),
+        Leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
+            : new Observation<CertificateIdentity>.Known(new(Leaf.SerialNumber, Leaf.Sha256Fingerprint)),
         users.ToArray().AsReadOnly(), issues.ToArray().AsReadOnly());
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
@@ -58,11 +55,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
                     ? Encoding.UTF8.GetString(bytes) : throw new InvalidOperationException();
                 try
                 {
-                    var cert = Pem("tls.crt");
-                    leaf = target.Tls.RequireClientAuth ? X509Certificate2.CreateFromPem(cert, Pem("tls.key"))
-                        : X509Certificate2.CreateFromPem(cert);
-                    anchors.ImportFromPem(Pem("ca.crt"));
-                    if (anchors.Count == 0) throw new InvalidOperationException();
+                    bundle = new(Pem("ca.crt"), Pem("tls.crt"), target.Tls.RequireClientAuth ? Pem("tls.key") : null);
                 }
                 catch (Exception e) when (e is CryptographicException or InvalidOperationException or ArgumentException)
                 {
@@ -129,34 +122,87 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         if (expected == null || (!voter && incomplete) || acl?.Data?.TryGetValue(key, out var bytes) != true ||
             Encoding.UTF8.GetString(bytes!) != expected) return true;
 
-        // ACL DIGEST is server-normalized. Compare the projected file plus live identities,
-        // enabled flags and password sets instead of hashing the file as if it were canonical.
+        // ACL GETUSER splits the rendered line into independent permission fields.
+        // Commands are ordered (later grants and denials override earlier ones).
         var lines = expected.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length != readings.Users.Count) return true;
         foreach (var line in lines)
         {
             var parts = line.Split(' ');
             if (!readings.Users.TryGetValue(parts[1], out var live) || live == null ||
-                live.Enabled != (parts[2] == "on") || live.Flags.Contains("nopass")) return true;
+                live.Enabled != (parts[2] == "on") || !live.Flags.Contains(parts[2]) ||
+                live.Flags.Any(flag => flag != parts[2] && flag != "sanitize-payload") ||
+                live.Selectors.Count != 0 || !PermissionsMatch(parts, live)) return true;
             var passwords = parts.Where(p => p.StartsWith('#')).Select(p => p[1..]);
             if (!passwords.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(live.PasswordHashes)) return true;
         }
         return false;
     }
 
+    private static bool PermissionsMatch(string[] parts, AclUserInfo live)
+    {
+        var commands = new List<string>();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var channels = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var token in parts.Skip(3))
+        {
+            switch (token.ToLowerInvariant())
+            {
+                case "~*":
+                case "allkeys": keys.Clear(); keys.Add("~*"); break;
+                case "&*":
+                case "allchannels": channels.Clear(); channels.Add("&*"); break;
+                case "resetkeys": keys.Clear(); break;
+                case "resetchannels": channels.Clear(); break;
+                case "nocommands":
+                case "-@all": commands.Clear(); commands.Add("-@all"); break;
+                default:
+                    if (token.StartsWith('~') || token.StartsWith('%')) AddKey(keys, token);
+                    else if (token.StartsWith('&')) channels.Add(token);
+                    else if (token.StartsWith('+') || token.StartsWith('-'))
+                    {
+                        // Valkey retains only the last rule for an individual command.
+                        var command = token[1..];
+                        commands.RemoveAll(c => c[1..].Equals(command, StringComparison.OrdinalIgnoreCase) ||
+                            c[1..].StartsWith(command + "|", StringComparison.OrdinalIgnoreCase));
+                        commands.Add(token);
+                    }
+                    break;
+            }
+        }
+        return string.Join(' ', commands).Equals(live.Commands, StringComparison.OrdinalIgnoreCase) &&
+            keys.SetEquals(live.Keys.Split(' ', StringSplitOptions.RemoveEmptyEntries)) &&
+            channels.SetEquals(live.Channels.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    // GETUSER combines read and write rules for the same case-sensitive pattern.
+    private static void AddKey(HashSet<string> keys, string token)
+    {
+        var separator = token.IndexOf('~');
+        if (separator < 0) return;
+        var pattern = token[separator..];
+        if (keys.Contains(pattern)) return;
+        var access = token[..separator].ToUpperInvariant();
+        if (access == "%R" && !keys.Contains("%W" + pattern) ||
+            access == "%W" && !keys.Contains("%R" + pattern))
+        {
+            keys.Add(access + pattern);
+            return;
+        }
+        keys.Remove("%R" + pattern);
+        keys.Remove("%W" + pattern);
+        keys.Add(pattern);
+    }
+
     internal TlsRotationStatus Rotation(NodeReadings readings)
     {
         if (!target.Tls.Enabled) return TlsRotationStatus.Disabled;
-        if (leaf == null || readings.PeerIdentity is not { } remote) return TlsRotationStatus.Unknown;
-        bool Matches(string serial) => serial.TrimStart('0').Equals(leaf.SerialNumber.TrimStart('0'), StringComparison.OrdinalIgnoreCase);
-        return Matches(remote.SerialNumber) && remote.Sha256Fingerprint == leaf.GetCertHashString(HashAlgorithmName.SHA256)
+        if (Leaf == null || readings.PeerIdentity is not { } remote) return TlsRotationStatus.Unknown;
+        bool Matches(string serial) => serial.TrimStart('0').Equals(Leaf.SerialNumber.TrimStart('0'), StringComparison.OrdinalIgnoreCase);
+        return Matches(remote.SerialNumber) && remote.Sha256Fingerprint == Leaf.Sha256Fingerprint
             && (readings.Tls?.ServerSerial is not { } serial || Matches(serial))
             ? TlsRotationStatus.Converged : TlsRotationStatus.PendingReload;
     }
 
-    public void Dispose()
-    {
-        leaf?.Dispose();
-        foreach (var anchor in anchors) anchor.Dispose();
-    }
+    public void Dispose() => bundle?.Dispose();
 }

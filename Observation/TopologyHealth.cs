@@ -35,11 +35,11 @@ internal sealed class TopologyHealth
     {
         foreach (var issue in pass.Inventory.Conflicts) Unknown(issue);
         foreach (var issue in pass.Artifacts.Issues) Degrade(issue);
-        if (orphans.Count > 0) Degrade("Extra members or retained volumes");
+        if (orphans.Count > 0) Degrade("Extra members");
         var ids = new HashSet<string>();
         var endpoints = new HashSet<(string, bool)>();
         var policy = target.Placement.Failback;
-        foreach (var member in pass.Inventory.Members.Concat(pass.Inventory.Retained))
+        foreach (var member in pass.Inventory.Members)
         {
             var name = member.Name;
             if (member.GuardFailure != null) Recover($"{name} blocked by startup guard ({member.GuardFailure})");
@@ -47,7 +47,7 @@ internal sealed class TopologyHealth
                 Unknown($"{name} object identity conflict");
             if (!member.PodReady || member.PodTerminating || !member.PvcBound) Degrade($"{name} Pod or storage unavailable");
             if (member.Zone is not Observation<string>.Known) Degrade($"{name} zone unknown");
-            if (member.StaticConfigDrifted) Degrade($"{name} static config drift");
+            if (member.PodTemplateDrifted) Degrade($"{name} Pod template drift");
             if (member.Live is not { } runtime)
             {
                 Degrade($"{name} runtime unavailable");
@@ -79,9 +79,11 @@ internal sealed class TopologyHealth
 
     // Preserve a promoted primary when selecting surplus replicas after a scale-in.
     internal static ImmutableArray<ObservedMember> Select(IEnumerable<ObservedMember> members, int count,
-        List<ObservedMember> orphans)
+        List<ObservedMember> orphans, Func<ObservedMember, bool>? ownsSlots = null)
     {
-        var ordered = members.OrderByDescending(m => m.Live?.Role == ObservedNodeRole.Primary)
+        var ordered = members.OrderByDescending(m => m.PodPresence != ObjectPresence.Missing)
+            .ThenByDescending(m => ownsSlots?.Invoke(m) ?? (m.Tier == MemberTier.Core && m.Live?.Role == ObservedNodeRole.Primary))
+            .ThenBy(m => m.Live?.Role == ObservedNodeRole.Primary)
             .ThenBy(m => m.MemberId).ThenBy(m => m.Name, StringComparer.Ordinal).ToArray();
         orphans.AddRange(ordered.Skip(count));
         return ordered.Take(count).ToImmutableArray();

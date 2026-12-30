@@ -16,8 +16,10 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
         using var desired = new DesiredArtifacts(target);
         await desired.ReadAsync(reader, ct);
         var inventory = await new KubernetesInventoryReader(reader, target).ReadAsync(records, desired, ct);
-        using var capacity = new SemaphoreSlim(options.MaxConcurrentProbes, options.MaxConcurrentProbes);
-        var live = probe ?? new LiveValkeyNodeProbe(options);
+        using var ownedProbe = probe == null ? new LiveValkeyNodeProbe(options) : null;
+        var live = probe ?? ownedProbe!;
+        using var capacity = live is LiveValkeyNodeProbe ? null :
+            new SemaphoreSlim(options.MaxConcurrentProbes, options.MaxConcurrentProbes);
 
         async Task<Observation<NodeReadings>> Read(ObservedMember member)
         {
@@ -31,7 +33,7 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
             var request = new ProbeRequest(new(member.PodIp.ToString(), voter ? ValkeyConfigRenderer.SentinelPort : ValkeyConfigRenderer.DataPort),
                 voter ? ProbeKind.SentinelVoter : target.Names.IsCluster ? ProbeKind.ClusterData : ProbeKind.SentinelData,
                 desired.Credentials!, desired.TlsOptions(host), target.Sentinel?.PrimaryName);
-            return probe == null ? await live.ProbeAsync(request, ct) :
+            return capacity == null ? await live.ProbeAsync(request, ct) :
                 await ProbeBudget.RunAsync(capacity, options.ProbeTimeout, token => live.ProbeAsync(request, token), ct);
         }
 
@@ -91,8 +93,11 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
             Metric(ack, "No primary acknowledgement"), replica?.PrimaryEndpoint, node.Replication?.PrimaryLinkStatus,
             node.Replication?.SyncInProgress, node.Memory, node.Persistence, node.Credential,
             Drift(node, target), node.AclDigest, desired.AclDrifted(member.Tier == MemberTier.Sentinel, node),
-            desired.Rotation(node), node.RemoteCertificate, node.Tls, vote);
+            desired.Rotation(node), node.RemoteCertificate, node.Tls, vote, node.Cluster?.Info.State,
+            (node.Cluster?.Nodes ?? []).Select(n => n.Id).Where(IsClusterId).ToImmutableSortedSet(StringComparer.Ordinal));
     }
+
+    internal static bool IsClusterId(string id) => id.Length == 40 && id.All(char.IsAsciiHexDigit);
 
     private static Observation<long> Metric(long? value, string reason) => value is >= 0
         ? new Observation<long>.Known(value.Value) : new Observation<long>.Unknown(reason);
@@ -117,29 +122,53 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
         {
             var config = new Dictionary<string, string>(target.Cluster?.Config ?? target.Sentinel?.Config ?? [],
                 StringComparer.OrdinalIgnoreCase);
+            void Check(string name, string expected)
+            {
+                var actual = node.Config.GetValueOrDefault(name);
+                if (actual == null || !Equivalent(name, actual, expected)) drift[name] = new(actual, expected);
+            }
+
             foreach (var rule in ValkeyConfigSchema.AllowedDataDirectives.Values)
             {
                 if (rule.MergeKind != ValkeyConfigMergeKind.DynamicScalar) continue;
-                var actual = node.Config.GetValueOrDefault(rule.Name);
-                if (actual == null && !config.ContainsKey(rule.Name)) continue;
-                var expected = config.GetValueOrDefault(rule.Name, rule.DefaultValue92);
-                if (actual != null && Equivalent(rule.Name, actual, expected)) continue;
-                drift[rule.Name] = new(actual, expected);
+                // CONFIG GET returns both names. A reset via the alias would undo a desired change.
+                if (rule.Name is "slowlog-max-len" or "slowlog-log-slower-than" && !config.ContainsKey(rule.Name)) continue;
+                if (rule.Name == "commandlog-slow-execution-max-len" && config.ContainsKey("slowlog-max-len")) continue;
+                if (rule.Name == "commandlog-execution-slower-than" && config.ContainsKey("slowlog-log-slower-than")) continue;
+                Check(rule.Name, config.GetValueOrDefault(rule.Name, rule.DefaultValue92));
             }
+
+            var persistence = target.Cluster?.Persistence ?? target.Sentinel!.Persistence;
+            Check("appendfsync", persistence.AppendFsync);
+            Check("save", NormalizeSave(string.Join(' ', persistence.SaveSchedules ?? [])));
+            if (target.Tls.Enabled)
+                Check("tls-auto-reload-interval", target.Tls.AutoReloadIntervalSeconds.ToString(CultureInfo.InvariantCulture));
         }
         return drift.ToImmutable();
     }
 
+    private static string NormalizeSave(string value) =>
+        string.Join(' ', value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(part => part != "\"\""));
+
+    private static HashSet<char> EventFlags(string value) => value.Replace("A", "g$lshzxe").ToHashSet();
+
     // CONFIG GET reports byte counts even when managed.conf specifies a unit.
     private static bool Equivalent(string key, string actual, string expected)
     {
-        if (key == "notify-keyspace-events") return actual == expected;
-        if (actual.Equals(expected, StringComparison.OrdinalIgnoreCase)) return true;
+        if (key == "notify-keyspace-events") return EventFlags(actual).SetEquals(EventFlags(expected));
+        if (key == "save") return NormalizeSave(actual) == expected;
         if (key is not ("maxmemory" or "active-defrag-ignore-bytes" or "repl-backlog-size" or "auto-aof-rewrite-min-size"))
-            return false;
-        var digits = expected.TakeWhile(char.IsAsciiDigit).Count();
-        if (!long.TryParse(expected.AsSpan(0, digits), out var value)) return false;
-        var multiplier = expected[digits..].ToLowerInvariant() switch
+            return actual.Equals(expected, StringComparison.OrdinalIgnoreCase);
+        if (!TryBytes(expected, out var desired) || !TryBytes(actual, out var current)) return false;
+        return current == desired;
+    }
+
+    private static bool TryBytes(string text, out decimal bytes)
+    {
+        bytes = default;
+        var digits = text.TakeWhile(char.IsAsciiDigit).Count();
+        if (!long.TryParse(text.AsSpan(0, digits), out var value)) return false;
+        var multiplier = text[digits..].ToLowerInvariant() switch
         {
             "k" => 1000,
             "kb" => 1024,
@@ -147,8 +176,10 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
             "mb" => 1048576,
             "g" => 1000000000,
             "gb" => 1073741824,
-            _ => 1
+            "" or "b" => 1,
+            _ => 0
         };
-        return long.TryParse(actual, out var bytes) && bytes == (decimal)value * multiplier;
+        bytes = (decimal)value * multiplier;
+        return multiplier != 0;
     }
 }

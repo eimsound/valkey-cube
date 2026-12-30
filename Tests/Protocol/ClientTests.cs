@@ -183,6 +183,32 @@ public sealed class ClientTests
     }
 
     [Fact]
+    public void PemBundleOwnsRotatingAnchorsAndOptionalClientIdentity()
+    {
+        using var first = Root();
+        using var second = Root();
+        using var leaf = Leaf(second);
+        using var key = leaf.GetECDsaPrivateKey()!;
+        var anchors = first.ExportCertificatePem() + "\n" + second.ExportCertificatePem();
+        var certificate = leaf.ExportCertificatePem();
+        using var serverOnly = new ValkeyTlsPem(anchors, certificate);
+        Assert.Null(serverOnly.Options("approved.test").ClientCertificate);
+        Assert.Equal(leaf.SerialNumber, serverOnly.Leaf.SerialNumber);
+        Assert.Equal(leaf.GetCertHashString(HashAlgorithmName.SHA256), serverOnly.Leaf.Sha256Fingerprint);
+        Assert.Throws<CryptographicException>(() => new ValkeyTlsPem("", certificate));
+        ValkeyTlsOptions options;
+        using (var mutual = new ValkeyTlsPem(anchors, certificate, key.ExportPkcs8PrivateKeyPem()))
+        {
+            options = mutual.Options("approved.test");
+            Assert.False(options.AllowTlsResume);
+            Assert.Equal([first, second], options.TrustAnchors);
+            Assert.True(options.ClientCertificate!.HasPrivateKey);
+        }
+        Assert.All(options.TrustAnchors, anchor => Assert.Equal(IntPtr.Zero, anchor.Handle));
+        Assert.Equal(IntPtr.Zero, options.ClientCertificate!.Handle);
+    }
+
+    [Fact]
     public async Task CancellationBeforeWriteClosesWithoutSending()
     {
         using var server = new Loopback();

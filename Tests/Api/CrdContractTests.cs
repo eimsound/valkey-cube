@@ -153,6 +153,10 @@ public sealed class CrdContractTests
     [Fact]
     public void ConfigDefaults_UseRawRespValuesAndPerPrimaryParallelSyncs()
     {
+        Assert.False(ValkeyConfigSchema.TryGetDataRule("dynamic-hz", out _));
+        Assert.False(ValkeyConfigSchema.TryGetDataRule("commandlog-execution-max-len", out _));
+        Assert.Equal("128", ValkeyConfigSchema.AllowedDataDirectives["commandlog-slow-execution-max-len"].DefaultValue92);
+        Assert.Equal("10000", ValkeyConfigSchema.AllowedDataDirectives["commandlog-execution-slower-than"].DefaultValue92);
         Assert.Empty(ValkeyConfigSchema.AllowedDataDirectives["notify-keyspace-events"].DefaultValue92);
         Assert.False(ValkeyConfigSchema.TryGetSentinelRule("sentinel parallel-syncs", out _));
         Assert.Equal(1, new ValkeySentinelSpec().ParallelSyncs);
