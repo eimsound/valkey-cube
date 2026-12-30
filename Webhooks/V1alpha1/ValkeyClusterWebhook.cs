@@ -12,7 +12,9 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-*/using ControllerRuntime;
+*/
+
+using ControllerRuntime;
 using ControllerRuntime.Manager;
 using ControllerRuntime.Webhook;
 using KubeMachinery.Annotations;
@@ -24,7 +26,7 @@ namespace ValkeyCube.Webhooks.V1alpha1;
 using ValkeyCluster = global::ValkeyCube.Api.V1alpha1.ValkeyCluster;
 
 /// <summary>
-/// Admission and/or conversion webhook handler for <see cref="ValkeyCluster"/>.
+/// Validating admission webhook for <see cref="ValkeyCluster"/> (CREATE and UPDATE).
 /// </summary>
 [KubebuilderWebhook(
     Path = "/validate-valkey-valkey-cube-io-v1alpha1-valkeycluster",
@@ -33,7 +35,7 @@ using ValkeyCluster = global::ValkeyCube.Api.V1alpha1.ValkeyCluster;
     SideEffects = "None",
     Groups = ["valkey.valkey-cube.io"],
     Resources = ["valkeyclusters"],
-    Verbs = ["create", "update", "delete"],
+    Verbs = ["create", "update"],
     Versions = ["v1alpha1"],
     Name = "vvalkeycluster-v1alpha1.valkey.valkey-cube.io",
     AdmissionReviewVersions = ["v1"])]
@@ -62,7 +64,7 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
         ArgumentNullException.ThrowIfNull(obj);
         _logger.LogInformation("Validating create for ValkeyCluster {Name}", obj.Metadata?.Name);
 
-        // TODO(user): fill in your validation logic upon object creation.
+        ValidateCommon(obj);
         return Task.FromResult<IReadOnlyList<string>?>(null);
     }
 
@@ -72,16 +74,71 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
         ArgumentNullException.ThrowIfNull(newObj);
         _logger.LogInformation("Validating update for ValkeyCluster {Name}", newObj.Metadata?.Name);
 
-        // TODO(user): fill in your validation logic upon object update.
+        ValidateCommon(newObj);
+
+        if (!string.Equals(oldObj.Spec.Bootstrap?.RestoreName, newObj.Spec.Bootstrap?.RestoreName, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("spec.bootstrap.restoreName is immutable after creation.");
+        }
+
+        ValkeyAdmissionRules.ValidateRetentionNoEscalationDuringOperation(
+            oldObj.Spec.Storage.RetentionPolicy,
+            newObj.Spec.Storage.RetentionPolicy,
+            oldObj.Status?.Operation,
+            "spec.storage.retentionPolicy");
+
         return Task.FromResult<IReadOnlyList<string>?>(null);
     }
 
     public Task<IReadOnlyList<string>?> ValidateDeleteAsync(ValkeyCluster obj, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(obj);
-        _logger.LogInformation("Validating delete for ValkeyCluster {Name}", obj.Metadata?.Name);
-
-        // TODO(user): fill in your validation logic upon object deletion.
         return Task.FromResult<IReadOnlyList<string>?>(null);
+    }
+
+    private static void ValidateCommon(ValkeyCluster obj)
+    {
+        ValkeyAdmissionRules.ValidateClusterNameBudget(obj.Metadata?.Name, isCluster: true);
+
+        if (obj.Spec.Shards < 3)
+        {
+            throw new InvalidOperationException("spec.shards must be at least 3 for Valkey Cluster quorum.");
+        }
+
+        if (obj.Spec.ReplicasPerShard < 1)
+        {
+            throw new InvalidOperationException("spec.replicasPerShard must be at least 1 for HA failover.");
+        }
+
+        if (obj.Spec.ReadReplicas < 0)
+        {
+            throw new InvalidOperationException("spec.readReplicas must be non-negative.");
+        }
+
+        ValkeyAdmissionRules.ValidateValkey92Image(obj.Spec.Pod.Image, "spec.pod.image");
+        ValkeyAdmissionRules.ValidateTlsSpec(obj.Spec.Tls, "spec.tls");
+        ValkeyAdmissionRules.ValidatePersistenceSpec(obj.Spec.Persistence);
+        ValkeyAdmissionRules.ValidateDataConfig(obj.Spec.Config, "spec.config");
+        ValkeyAdmissionRules.ValidateClusterZoneQuorum(obj.Spec.Shards, obj.Spec.ReplicasPerShard, obj.Spec.Placement);
+
+        var auto = obj.Spec.ShardAutoscaling;
+        if (auto is not null && auto.Enabled)
+        {
+            if (auto.MinShards < 3 || auto.MinShards > auto.MaxShards)
+            {
+                throw new InvalidOperationException("spec.shardAutoscaling must satisfy 3 <= minShards <= maxShards.");
+            }
+
+            if (auto.MemoryScaleInPercent >= auto.MemoryScaleOutPercent)
+            {
+                throw new InvalidOperationException("spec.shardAutoscaling.memoryScaleInPercent must be less than memoryScaleOutPercent.");
+            }
+
+            if (obj.Spec.Shards < auto.MinShards || obj.Spec.Shards > auto.MaxShards)
+            {
+                throw new InvalidOperationException(
+                    $"spec.shards ({obj.Spec.Shards}) must fall within spec.shardAutoscaling bounds [{auto.MinShards}, {auto.MaxShards}].");
+            }
+        }
     }
 }

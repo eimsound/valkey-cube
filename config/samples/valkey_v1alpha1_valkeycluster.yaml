@@ -1,9 +1,35 @@
 apiVersion: valkey.valkey-cube.io/v1alpha1
 kind: ValkeyCluster
 metadata:
-  labels:
-    app.kubernetes.io/name: "valkey-cube"
-    app.kubernetes.io/managed-by: kustomize
-  name: valkeycluster-sample
+  name: prod-cluster
 spec:
-  # TODO(user): Add fields here
+  shards: 3
+  replicasPerShard: 1
+  readReplicas: 0
+  pod:
+    image: valkey/valkey:9.2.2
+  storage:
+    size: 10Gi
+    accessMode: ReadWriteOncePod
+    retentionPolicy:
+      whenScaled: Retain
+      whenDeleted: Retain
+      whenReplaced: Retain
+  persistence:
+    appendOnly: true
+    appendFsync: everysec
+  tls:
+    enabled: true
+    requireClientAuth: true
+    secretName: prod-cluster-tls
+    autoReloadIntervalSeconds: 60
+  placement:
+    topologyKey: topology.kubernetes.io/zone
+    preferredZones:
+      - az-a
+      - az-b
+      - az-c
+    strictZoneQuorum: true
+  config:
+    maxmemory: 2gb
+    maxmemory-policy: allkeys-lru

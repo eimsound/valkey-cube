@@ -22,15 +22,33 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyUserSpecApplyConfiguration represents a declarative configuration of the ValkeyUserSpec type for use with apply.
-    /// Defines the desired state of ValkeyUser.
+    /// Defines an application ACL user bound to a ValkeyCluster or ValkeySentinel.
     /// </summary>
     public partial class ValkeyUserSpecApplyConfiguration
     {
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetRef")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? TargetRef { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("username")]
+        public string? Username { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("enabled")]
+        public bool? Enabled { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("passwordSecretRef")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.SecretKeyReferenceApplyConfiguration? PasswordSecretRef { get; set; }
+
         /// <summary>
-        /// Foo is an example field of ValkeyUser. Edit ValkeyUser.cs to remove/update.
+        /// Valkey ACL command, key, and channel permission tokens (e.g. "+@read", "+@write", "~app:*").
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("foo")]
-        public string? Foo { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("aclRules")]
+        public global::System.Collections.Generic.List<string>? AclRules { get; set; }
+
+        /// <summary>
+        /// Terminate active client sessions for this user when disabled or deleted.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("disconnectOnRevoke")]
+        public bool? DisconnectOnRevoke { get; set; }
 
         public ValkeyUserSpecApplyConfiguration()
         {
@@ -41,9 +59,47 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// </summary>
         public static ValkeyUserSpecApplyConfiguration Create() => new ValkeyUserSpecApplyConfiguration();
 
-        public ValkeyUserSpecApplyConfiguration WithFoo(string? value)
+        public ValkeyUserSpecApplyConfiguration WithTargetRef(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? value)
         {
-            Foo = value;
+            TargetRef = value;
+            return this;
+        }
+
+        public ValkeyUserSpecApplyConfiguration WithUsername(string? value)
+        {
+            Username = value;
+            return this;
+        }
+
+        public ValkeyUserSpecApplyConfiguration WithEnabled(bool? value)
+        {
+            Enabled = value;
+            return this;
+        }
+
+        public ValkeyUserSpecApplyConfiguration WithPasswordSecretRef(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.SecretKeyReferenceApplyConfiguration? value)
+        {
+            PasswordSecretRef = value;
+            return this;
+        }
+
+        public ValkeyUserSpecApplyConfiguration WithAclRules(params string[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            AclRules ??= new global::System.Collections.Generic.List<string>(values.Length);
+            foreach (var item in values)
+            {
+                AclRules.Add(item);
+            }
+            return this;
+        }
+
+        public ValkeyUserSpecApplyConfiguration WithDisconnectOnRevoke(bool? value)
+        {
+            DisconnectOnRevoke = value;
             return this;
         }
 

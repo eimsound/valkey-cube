@@ -22,15 +22,90 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeySentinelSpecApplyConfiguration represents a declarative configuration of the ValkeySentinelSpec type for use with apply.
-    /// Defines the desired state of ValkeySentinel.
+    /// Defines the desired state of a self-contained primary-replica + Sentinel deployment (Valkey 9.2+).
     /// </summary>
     public partial class ValkeySentinelSpecApplyConfiguration
     {
         /// <summary>
-        /// Foo is an example field of ValkeySentinel. Edit ValkeySentinel.cs to remove/update.
+        /// Monitored primary name registered with Sentinel. Immutable after creation.
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("foo")]
-        public string? Foo { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("primaryName")]
+        public string? PrimaryName { get; set; }
+
+        /// <summary>
+        /// Core promotable HA data replicas (excluding the primary; total core data nodes = 1 + dataReplicas).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("dataReplicas")]
+        public int? DataReplicas { get; set; }
+
+        /// <summary>
+        /// Total elastic read-only replica Pods (replica-priority 0; mapped to /scale).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("readReplicas")]
+        public int? ReadReplicas { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("readerScaleMode")]
+        public string? ReaderScaleMode { get; set; }
+
+        /// <summary>
+        /// Number of Sentinel voter Pods (must be odd, minimum 3).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("sentinelReplicas")]
+        public int? SentinelReplicas { get; set; }
+
+        /// <summary>
+        /// Sentinel ODOWN quorum threshold (must be a strict majority of sentinelReplicas).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("quorum")]
+        public int? Quorum { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("downAfterMilliseconds")]
+        public int? DownAfterMilliseconds { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("failoverTimeoutMilliseconds")]
+        public int? FailoverTimeoutMilliseconds { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("pod")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? Pod { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("sentinelPod")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? SentinelPod { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("storage")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyStorageSpecApplyConfiguration? Storage { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("sentinelStorage")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyStorageSpecApplyConfiguration? SentinelStorage { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("persistence")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPersistenceSpecApplyConfiguration? Persistence { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("tls")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTlsSpecApplyConfiguration? Tls { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("metrics")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMetricsSpecApplyConfiguration? Metrics { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("placement")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPlacementSpecApplyConfiguration? Placement { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("maintenance")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMaintenanceSpecApplyConfiguration? Maintenance { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("bootstrap")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBootstrapSpecApplyConfiguration? Bootstrap { get; set; }
+
+        /// <summary>
+        /// Allow-listed Valkey 9.2+ data-node configuration overrides.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("config")]
+        public global::System.Collections.Generic.Dictionary<string, string>? Config { get; set; }
+
+        /// <summary>
+        /// Allow-listed Sentinel-specific configuration overrides.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("sentinelConfig")]
+        public global::System.Collections.Generic.Dictionary<string, string>? SentinelConfig { get; set; }
 
         public ValkeySentinelSpecApplyConfiguration()
         {
@@ -41,9 +116,139 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// </summary>
         public static ValkeySentinelSpecApplyConfiguration Create() => new ValkeySentinelSpecApplyConfiguration();
 
-        public ValkeySentinelSpecApplyConfiguration WithFoo(string? value)
+        public ValkeySentinelSpecApplyConfiguration WithPrimaryName(string? value)
         {
-            Foo = value;
+            PrimaryName = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithDataReplicas(int? value)
+        {
+            DataReplicas = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithReadReplicas(int? value)
+        {
+            ReadReplicas = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithReaderScaleMode(string? value)
+        {
+            ReaderScaleMode = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithSentinelReplicas(int? value)
+        {
+            SentinelReplicas = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithQuorum(int? value)
+        {
+            Quorum = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithDownAfterMilliseconds(int? value)
+        {
+            DownAfterMilliseconds = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithFailoverTimeoutMilliseconds(int? value)
+        {
+            FailoverTimeoutMilliseconds = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithPod(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? value)
+        {
+            Pod = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithSentinelPod(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? value)
+        {
+            SentinelPod = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithStorage(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyStorageSpecApplyConfiguration? value)
+        {
+            Storage = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithSentinelStorage(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyStorageSpecApplyConfiguration? value)
+        {
+            SentinelStorage = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithPersistence(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPersistenceSpecApplyConfiguration? value)
+        {
+            Persistence = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithTls(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTlsSpecApplyConfiguration? value)
+        {
+            Tls = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithMetrics(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMetricsSpecApplyConfiguration? value)
+        {
+            Metrics = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithPlacement(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPlacementSpecApplyConfiguration? value)
+        {
+            Placement = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithMaintenance(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMaintenanceSpecApplyConfiguration? value)
+        {
+            Maintenance = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithBootstrap(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBootstrapSpecApplyConfiguration? value)
+        {
+            Bootstrap = value;
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithConfig(global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<string, string>>? entries)
+        {
+            if (entries is null)
+            {
+                return this;
+            }
+            foreach (var entry in entries)
+            {
+                Config ??= new global::System.Collections.Generic.Dictionary<string, string>(global::System.StringComparer.Ordinal);
+                Config[entry.Key] = entry.Value;
+            }
+            return this;
+        }
+
+        public ValkeySentinelSpecApplyConfiguration WithSentinelConfig(global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<string, string>>? entries)
+        {
+            if (entries is null)
+            {
+                return this;
+            }
+            foreach (var entry in entries)
+            {
+                SentinelConfig ??= new global::System.Collections.Generic.Dictionary<string, string>(global::System.StringComparer.Ordinal);
+                SentinelConfig[entry.Key] = entry.Value;
+            }
             return this;
         }
 

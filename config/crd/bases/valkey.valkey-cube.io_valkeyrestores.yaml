@@ -11,13 +11,28 @@ spec:
     kind: ValkeyRestore
     listKind: ValkeyRestoreList
     plural: valkeyrestores
+    shortNames:
+    - vkr
     singular: valkeyrestore
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRef.name
+      name: Target
+      type: string
+    - jsonPath: .spec.backupName
+      name: Backup
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ValkeyRestore is the Schema for the valkeyrestores API.
+        description: ValkeyRestore is the Schema for isolated cold restores into a new destination cluster/sentinel.
         properties:
           apiVersion:
             description: APIVersion defines the versioned schema of this representation of an object.
@@ -28,17 +43,118 @@ spec:
           metadata:
             type: object
           spec:
-            description: Defines the desired state of ValkeyRestore.
+            description: Immutable one-shot restore request into a brand-new destination ValkeyCluster or ValkeySentinel.
             properties:
-              foo:
-                description: Foo is an example field of ValkeyRestore. Edit ValkeyRestore.cs to remove/update.
+              backupName:
+                description: Same-namespace ValkeyBackup name to restore from (mutually exclusive with externalSource).
+                maxLength: 253
+                minLength: 1
+                pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                 type: string
+              expectedManifestSha256:
+                maxLength: 64
+                minLength: 64
+                pattern: '^[a-f0-9]{64}$'
+                type: string
+              externalSource:
+                description: External S3 backup manifest source (mutually exclusive with backupName).
+                properties:
+                  manifestKey:
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  s3:
+                    description: S3-compatible object storage destination for RDB backups and restores.
+                    properties:
+                      bucket:
+                        maxLength: 255
+                        minLength: 3
+                        type: string
+                      credentialsSecretName:
+                        maxLength: 253
+                        type: string
+                      endpoint:
+                        maxLength: 512
+                        type: string
+                      forcePathStyle:
+                        default: false
+                        type: boolean
+                      prefix:
+                        maxLength: 512
+                        type: string
+                      region:
+                        default: us-east-1
+                        maxLength: 64
+                        minLength: 1
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                required:
+                - manifestKey
+                - s3
+                type: object
+              mode:
+                default: BootstrapNewCluster
+                enum:
+                - BootstrapNewCluster
+                type: string
+              spool:
+                description: 'Spool storage settings for the 3-step Backup Job (capture -> valkey-check-rdb -> upload).'
+                properties:
+                  maxBytes:
+                    description: Hard byte ceiling enforced by valkey-tool before every write during capture.
+                    format: int64
+                    minimum: 1048576
+                    type: integer
+                  sizeLimit:
+                    default: 20Gi
+                    maxLength: 32
+                    minLength: 2
+                    pattern: '^[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|K|M|G|T|P|E)?$'
+                    type: string
+                  storageClassName:
+                    maxLength: 253
+                    type: string
+                  storageType:
+                    default: EmptyDir
+                    enum:
+                    - EmptyDir
+                    - EphemeralPvc
+                    type: string
+                type: object
+              targetRef:
+                description: Brand-new destination cluster/sentinel whose spec.bootstrap.restoreName references this restore.
+                properties:
+                  kind:
+                    enum:
+                    - ValkeyCluster
+                    - ValkeySentinel
+                    type: string
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+            required:
+            - targetRef
             type: object
+            x-kubernetes-validations:
+            - message: ValkeyRestore spec is immutable after creation
+              rule: self == oldSelf
+            - message: exactly one of backupName or externalSource must be set
+              rule: 'has(self.backupName) != has(self.externalSource)'
           status:
-            description: Defines the observed state of ValkeyRestore.
+            description: Observed restore execution progress and verification metadata.
             properties:
+              completedAt:
+                format: date-time
+                type: string
               conditions:
-                description: 'Represents the observations of a ValkeyRestore''s current state.'
                 items:
                   properties:
                     lastTransitionTime:
@@ -58,9 +174,36 @@ spec:
                   required:
                   - lastTransitionTime
                   type: object
+                maxItems: 16
                 type: array
-            required:
-            - conditions
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Pending
+                - Validating
+                - Staging
+                - Reassembling
+                - Verifying
+                - Succeeded
+                - Failed
+                type: string
+              sourceBackupUid:
+                maxLength: 64
+                type: string
+              startedAt:
+                format: date-time
+                type: string
+              targetUid:
+                maxLength: 64
+                type: string
+              verifiedManifestSha256:
+                maxLength: 64
+                type: string
             type: object
         type: object
     served: true

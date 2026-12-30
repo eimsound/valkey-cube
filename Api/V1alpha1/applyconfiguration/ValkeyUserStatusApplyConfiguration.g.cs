@@ -22,13 +22,25 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyUserStatusApplyConfiguration represents a declarative configuration of the ValkeyUserStatus type for use with apply.
-    /// Defines the observed state of ValkeyUser.
+    /// Observed convergence status of ValkeyUser (never stores secrets or hashes).
     /// </summary>
     public partial class ValkeyUserStatusApplyConfiguration
     {
-        /// <summary>
-        /// Represents the observations of a ValkeyUser's current state.
-        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("observedGeneration")]
+        public long? ObservedGeneration { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetUid")]
+        public string? TargetUid { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("appliedRevision")]
+        public string? AppliedRevision { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("appliedMembers")]
+        public int? AppliedMembers { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("failedMembers")]
+        public global::System.Collections.Generic.List<string>? FailedMembers { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("conditions")]
         public global::System.Collections.Generic.List<global::KubeMachinery.Apply.ConditionApplyConfiguration>? Conditions { get; set; }
 
@@ -40,6 +52,44 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// Constructs a declarative configuration of the ValkeyUserStatus type for use with apply.
         /// </summary>
         public static ValkeyUserStatusApplyConfiguration Create() => new ValkeyUserStatusApplyConfiguration();
+
+        public ValkeyUserStatusApplyConfiguration WithObservedGeneration(long? value)
+        {
+            ObservedGeneration = value;
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithTargetUid(string? value)
+        {
+            TargetUid = value;
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithAppliedRevision(string? value)
+        {
+            AppliedRevision = value;
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithAppliedMembers(int? value)
+        {
+            AppliedMembers = value;
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithFailedMembers(params string[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            FailedMembers ??= new global::System.Collections.Generic.List<string>(values.Length);
+            foreach (var item in values)
+            {
+                FailedMembers.Add(item);
+            }
+            return this;
+        }
 
         public ValkeyUserStatusApplyConfiguration WithConditions(params global::KubeMachinery.Apply.ConditionApplyConfiguration[] values)
         {

@@ -19,6 +19,26 @@ limitations under the License.
 
 namespace ValkeyCube.Api.V1alpha1
 {
+    partial class SecretKeyReference : global::KubeMachinery.Schema.IDeepCopyable<SecretKeyReference>
+    {
+        public void DeepCopyInto(SecretKeyReference target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Name = this.Name;
+            target.Key = this.Key;
+        }
+
+        public SecretKeyReference DeepCopy()
+        {
+            var copy = new SecretKeyReference();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
     partial class ValkeyBackup : global::KubeMachinery.Schema.IDeepCopyable<ValkeyBackup>
     {
         public void DeepCopyInto(ValkeyBackup target)
@@ -67,18 +87,67 @@ namespace ValkeyCube.Api.V1alpha1
         }
     }
 
+    partial class ValkeyBackupDestinationSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyBackupDestinationSpec>
+    {
+        public void DeepCopyInto(ValkeyBackupDestinationSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.S3 = (this.S3 is null ? null! : this.S3.DeepCopy());
+            target.VolumeSnapshot = (this.VolumeSnapshot is null ? null! : this.VolumeSnapshot.DeepCopy());
+            target.Spool = (this.Spool is null ? null! : this.Spool.DeepCopy());
+        }
+
+        public ValkeyBackupDestinationSpec DeepCopy()
+        {
+            var copy = new ValkeyBackupDestinationSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
     partial class ValkeyBackupSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyBackupSpec>
     {
         public void DeepCopyInto(ValkeyBackupSpec target)
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
-            target.Foo = this.Foo;
+            target.TargetRef = (this.TargetRef is null ? null! : this.TargetRef.DeepCopy());
+            target.Method = this.Method;
+            target.ConsistencyClass = this.ConsistencyClass;
+            target.AllowPrimaryFallback = this.AllowPrimaryFallback;
+            target.Destination = (this.Destination is null ? null! : this.Destination.DeepCopy());
+            target.TtlSeconds = this.TtlSeconds;
+            target.ArtifactRetentionPolicy = this.ArtifactRetentionPolicy;
         }
 
         public ValkeyBackupSpec DeepCopy()
         {
             var copy = new ValkeyBackupSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyBackupSpoolSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyBackupSpoolSpec>
+    {
+        public void DeepCopyInto(ValkeyBackupSpoolSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.StorageType = this.StorageType;
+            target.SizeLimit = this.SizeLimit;
+            target.StorageClassName = this.StorageClassName;
+            target.MaxBytes = this.MaxBytes;
+        }
+
+        public ValkeyBackupSpoolSpec DeepCopy()
+        {
+            var copy = new ValkeyBackupSpoolSpec();
             DeepCopyInto(copy);
             return copy;
         }
@@ -92,12 +161,89 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ObservedGeneration = this.ObservedGeneration;
+            target.TargetUid = this.TargetUid;
+            target.Phase = this.Phase;
+            target.BackupId = this.BackupId;
+            target.ValkeyVersion = this.ValkeyVersion;
+            target.RdbFormat = this.RdbFormat;
+            target.ManifestPath = this.ManifestPath;
+            target.ManifestSha256 = this.ManifestSha256;
+            target.TotalBytes = this.TotalBytes;
+            target.ShardCount = this.ShardCount;
+            target.JobName = this.JobName;
+            target.StartedAt = this.StartedAt;
+            target.CompletedAt = this.CompletedAt;
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
         public ValkeyBackupStatus DeepCopy()
         {
             var copy = new ValkeyBackupStatus();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyBackupTemplateSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyBackupTemplateSpec>
+    {
+        public void DeepCopyInto(ValkeyBackupTemplateSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Method = this.Method;
+            target.ConsistencyClass = this.ConsistencyClass;
+            target.AllowPrimaryFallback = this.AllowPrimaryFallback;
+            target.Destination = (this.Destination is null ? null! : this.Destination.DeepCopy());
+            target.TtlSeconds = this.TtlSeconds;
+            target.ArtifactRetentionPolicy = this.ArtifactRetentionPolicy;
+        }
+
+        public ValkeyBackupTemplateSpec DeepCopy()
+        {
+            var copy = new ValkeyBackupTemplateSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyBootstrapSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyBootstrapSpec>
+    {
+        public void DeepCopyInto(ValkeyBootstrapSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.RestoreName = this.RestoreName;
+        }
+
+        public ValkeyBootstrapSpec DeepCopy()
+        {
+            var copy = new ValkeyBootstrapSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyCertIssuerReference : global::KubeMachinery.Schema.IDeepCopyable<ValkeyCertIssuerReference>
+    {
+        public void DeepCopyInto(ValkeyCertIssuerReference target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Name = this.Name;
+            target.Kind = this.Kind;
+            target.Group = this.Group;
+        }
+
+        public ValkeyCertIssuerReference DeepCopy()
+        {
+            var copy = new ValkeyCertIssuerReference();
             DeepCopyInto(copy);
             return copy;
         }
@@ -159,7 +305,20 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
-            target.Foo = this.Foo;
+            target.Shards = this.Shards;
+            target.ReplicasPerShard = this.ReplicasPerShard;
+            target.ReadReplicas = this.ReadReplicas;
+            target.ReaderScaleMode = this.ReaderScaleMode;
+            target.ShardAutoscaling = (this.ShardAutoscaling is null ? null! : this.ShardAutoscaling.DeepCopy());
+            target.Pod = (this.Pod is null ? null! : this.Pod.DeepCopy());
+            target.Storage = (this.Storage is null ? null! : this.Storage.DeepCopy());
+            target.Persistence = (this.Persistence is null ? null! : this.Persistence.DeepCopy());
+            target.Tls = (this.Tls is null ? null! : this.Tls.DeepCopy());
+            target.Metrics = (this.Metrics is null ? null! : this.Metrics.DeepCopy());
+            target.Placement = (this.Placement is null ? null! : this.Placement.DeepCopy());
+            target.Maintenance = (this.Maintenance is null ? null! : this.Maintenance.DeepCopy());
+            target.Bootstrap = (this.Bootstrap is null ? null! : this.Bootstrap.DeepCopy());
+            target.Config = (this.Config is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.Config, this.Config.Comparer));
         }
 
         public ValkeyClusterSpec DeepCopy()
@@ -178,12 +337,292 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ObservedGeneration = this.ObservedGeneration;
+            target.Phase = this.Phase;
+            target.CurrentShards = this.CurrentShards;
+            target.ReadyShards = this.ReadyShards;
+            target.ReadReplicas = this.ReadReplicas;
+            target.ReadyReadReplicas = this.ReadyReadReplicas;
+            target.ReaderSelector = this.ReaderSelector;
+            target.NextShardId = this.NextShardId;
+            target.NextMemberId = this.NextMemberId;
+            target.CompletedRestoreUid = this.CompletedRestoreUid;
+            target.Operation = (this.Operation is null ? null! : this.Operation.DeepCopy());
+            target.Members = (this.Members is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord, global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(this.Members, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
         public ValkeyClusterStatus DeepCopy()
         {
             var copy = new ValkeyClusterStatus();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyExternalRestoreSourceSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyExternalRestoreSourceSpec>
+    {
+        public void DeepCopyInto(ValkeyExternalRestoreSourceSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.S3 = (this.S3 is null ? null! : this.S3.DeepCopy());
+            target.ManifestKey = this.ManifestKey;
+        }
+
+        public ValkeyExternalRestoreSourceSpec DeepCopy()
+        {
+            var copy = new ValkeyExternalRestoreSourceSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyFailbackSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyFailbackSpec>
+    {
+        public void DeepCopyInto(ValkeyFailbackSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Enabled = this.Enabled;
+            target.StabilizationSeconds = this.StabilizationSeconds;
+            target.CooldownSeconds = this.CooldownSeconds;
+            target.MaxLagBytes = this.MaxLagBytes;
+            target.MaxAckAgeSeconds = this.MaxAckAgeSeconds;
+            target.FlapWindowSeconds = this.FlapWindowSeconds;
+            target.MaxFlapsInWindow = this.MaxFlapsInWindow;
+        }
+
+        public ValkeyFailbackSpec DeepCopy()
+        {
+            var copy = new ValkeyFailbackSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyMaintenanceSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyMaintenanceSpec>
+    {
+        public void DeepCopyInto(ValkeyMaintenanceSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Paused = this.Paused;
+            target.Reason = this.Reason;
+        }
+
+        public ValkeyMaintenanceSpec DeepCopy()
+        {
+            var copy = new ValkeyMaintenanceSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyMemberRecord : global::KubeMachinery.Schema.IDeepCopyable<ValkeyMemberRecord>
+    {
+        public void DeepCopyInto(ValkeyMemberRecord target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Name = this.Name;
+            target.Tier = this.Tier;
+            target.ShardId = this.ShardId;
+            target.MemberId = this.MemberId;
+            target.Incarnation = this.Incarnation;
+            target.PodUid = this.PodUid;
+            target.PvcName = this.PvcName;
+            target.PvcUid = this.PvcUid;
+            target.NativeId = this.NativeId;
+            target.RunId = this.RunId;
+            target.ObservedRole = this.ObservedRole;
+            target.Zone = this.Zone;
+            target.Ready = this.Ready;
+        }
+
+        public ValkeyMemberRecord DeepCopy()
+        {
+            var copy = new ValkeyMemberRecord();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyMetricsSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyMetricsSpec>
+    {
+        public void DeepCopyInto(ValkeyMetricsSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Enabled = this.Enabled;
+            target.Image = this.Image;
+            target.IncludeClusterSlotStats = this.IncludeClusterSlotStats;
+            target.Resources = (this.Resources is null ? null! : this.Resources.DeepCopy());
+            target.ServiceMonitor = (this.ServiceMonitor is null ? null! : this.ServiceMonitor.DeepCopy());
+        }
+
+        public ValkeyMetricsSpec DeepCopy()
+        {
+            var copy = new ValkeyMetricsSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyOperationRecord : global::KubeMachinery.Schema.IDeepCopyable<ValkeyOperationRecord>
+    {
+        public void DeepCopyInto(ValkeyOperationRecord target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Id = this.Id;
+            target.Kind = this.Kind;
+            target.Phase = this.Phase;
+            target.RequestUid = this.RequestUid;
+            target.RequestGeneration = this.RequestGeneration;
+            target.TargetUid = this.TargetUid;
+            target.CurrentStepId = this.CurrentStepId;
+            target.SourceMember = this.SourceMember;
+            target.SourceNativeId = this.SourceNativeId;
+            target.TargetMember = this.TargetMember;
+            target.TargetNativeId = this.TargetNativeId;
+            target.ExpectedEpoch = this.ExpectedEpoch;
+            target.SlotRanges = (this.SlotRanges is null ? null! : new global::System.Collections.Generic.List<string>(this.SlotRanges));
+            target.PlanDigest = this.PlanDigest;
+            target.Attempt = this.Attempt;
+            target.StartedAt = this.StartedAt;
+            target.UpdatedAt = this.UpdatedAt;
+            target.DeadlineAt = this.DeadlineAt;
+            target.Message = this.Message;
+        }
+
+        public ValkeyOperationRecord DeepCopy()
+        {
+            var copy = new ValkeyOperationRecord();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyPersistenceSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyPersistenceSpec>
+    {
+        public void DeepCopyInto(ValkeyPersistenceSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.AppendOnly = this.AppendOnly;
+            target.AppendFsync = this.AppendFsync;
+            target.SaveSchedules = (this.SaveSchedules is null ? null! : new global::System.Collections.Generic.List<string>(this.SaveSchedules));
+        }
+
+        public ValkeyPersistenceSpec DeepCopy()
+        {
+            var copy = new ValkeyPersistenceSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyPlacementSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyPlacementSpec>
+    {
+        public void DeepCopyInto(ValkeyPlacementSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.TopologyKey = this.TopologyKey;
+            target.PreferredZones = (this.PreferredZones is null ? null! : new global::System.Collections.Generic.List<string>(this.PreferredZones));
+            target.StrictZoneQuorum = this.StrictZoneQuorum;
+            target.SpreadMaxSkew = this.SpreadMaxSkew;
+            target.NodeSelector = (this.NodeSelector is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.NodeSelector, this.NodeSelector.Comparer));
+            target.Tolerations = (this.Tolerations is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Toleration>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Toleration, global::k8s.Models.V1Toleration>(this.Tolerations, item0 => (item0 is null ? null! : (global::KubeMachinery.Serialization.KubeJsonSerializer.Deserialize<global::k8s.Models.V1Toleration>(global::KubeMachinery.Serialization.KubeJsonSerializer.Serialize(item0)) ?? null!)))));
+            target.PriorityClassName = this.PriorityClassName;
+            target.Failback = (this.Failback is null ? null! : this.Failback.DeepCopy());
+        }
+
+        public ValkeyPlacementSpec DeepCopy()
+        {
+            var copy = new ValkeyPlacementSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyPodSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyPodSpec>
+    {
+        public void DeepCopyInto(ValkeyPodSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Image = this.Image;
+            target.ImagePullPolicy = this.ImagePullPolicy;
+            target.ImagePullSecrets = (this.ImagePullSecrets is null ? null! : new global::System.Collections.Generic.List<string>(this.ImagePullSecrets));
+            target.Resources = (this.Resources is null ? null! : this.Resources.DeepCopy());
+            target.PodAnnotations = (this.PodAnnotations is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.PodAnnotations, this.PodAnnotations.Comparer));
+            target.PodLabels = (this.PodLabels is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.PodLabels, this.PodLabels.Comparer));
+        }
+
+        public ValkeyPodSpec DeepCopy()
+        {
+            var copy = new ValkeyPodSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyPvcRetentionPolicy : global::KubeMachinery.Schema.IDeepCopyable<ValkeyPvcRetentionPolicy>
+    {
+        public void DeepCopyInto(ValkeyPvcRetentionPolicy target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.WhenScaled = this.WhenScaled;
+            target.WhenDeleted = this.WhenDeleted;
+            target.WhenReplaced = this.WhenReplaced;
+        }
+
+        public ValkeyPvcRetentionPolicy DeepCopy()
+        {
+            var copy = new ValkeyPvcRetentionPolicy();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyResourceRequirements : global::KubeMachinery.Schema.IDeepCopyable<ValkeyResourceRequirements>
+    {
+        public void DeepCopyInto(ValkeyResourceRequirements target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Requests = (this.Requests is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.Requests, this.Requests.Comparer));
+            target.Limits = (this.Limits is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.Limits, this.Limits.Comparer));
+        }
+
+        public ValkeyResourceRequirements DeepCopy()
+        {
+            var copy = new ValkeyResourceRequirements();
             DeepCopyInto(copy);
             return copy;
         }
@@ -245,7 +684,12 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
-            target.Foo = this.Foo;
+            target.TargetRef = (this.TargetRef is null ? null! : this.TargetRef.DeepCopy());
+            target.BackupName = this.BackupName;
+            target.ExternalSource = (this.ExternalSource is null ? null! : this.ExternalSource.DeepCopy());
+            target.ExpectedManifestSha256 = this.ExpectedManifestSha256;
+            target.Mode = this.Mode;
+            target.Spool = (this.Spool is null ? null! : this.Spool.DeepCopy());
         }
 
         public ValkeyRestoreSpec DeepCopy()
@@ -264,12 +708,43 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ObservedGeneration = this.ObservedGeneration;
+            target.TargetUid = this.TargetUid;
+            target.SourceBackupUid = this.SourceBackupUid;
+            target.Phase = this.Phase;
+            target.VerifiedManifestSha256 = this.VerifiedManifestSha256;
+            target.StartedAt = this.StartedAt;
+            target.CompletedAt = this.CompletedAt;
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
         public ValkeyRestoreStatus DeepCopy()
         {
             var copy = new ValkeyRestoreStatus();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyS3DestinationSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyS3DestinationSpec>
+    {
+        public void DeepCopyInto(ValkeyS3DestinationSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Bucket = this.Bucket;
+            target.Prefix = this.Prefix;
+            target.Endpoint = this.Endpoint;
+            target.Region = this.Region;
+            target.ForcePathStyle = this.ForcePathStyle;
+            target.CredentialsSecretName = this.CredentialsSecretName;
+        }
+
+        public ValkeyS3DestinationSpec DeepCopy()
+        {
+            var copy = new ValkeyS3DestinationSpec();
             DeepCopyInto(copy);
             return copy;
         }
@@ -331,7 +806,14 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
-            target.Foo = this.Foo;
+            target.TargetRef = (this.TargetRef is null ? null! : this.TargetRef.DeepCopy());
+            target.Schedule = this.Schedule;
+            target.Timezone = this.Timezone;
+            target.Suspend = this.Suspend;
+            target.ConcurrencyPolicy = this.ConcurrencyPolicy;
+            target.MissedRunPolicy = this.MissedRunPolicy;
+            target.RetentionCount = this.RetentionCount;
+            target.Template = (this.Template is null ? null! : this.Template.DeepCopy());
         }
 
         public ValkeyScheduledBackupSpec DeepCopy()
@@ -350,6 +832,12 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ObservedGeneration = this.ObservedGeneration;
+            target.TargetUid = this.TargetUid;
+            target.LastScheduledTime = this.LastScheduledTime;
+            target.LastSuccessfulTime = this.LastSuccessfulTime;
+            target.LastSuccessfulBackupName = this.LastSuccessfulBackupName;
+            target.ActiveBackupName = this.ActiveBackupName;
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
@@ -417,7 +905,26 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
-            target.Foo = this.Foo;
+            target.PrimaryName = this.PrimaryName;
+            target.DataReplicas = this.DataReplicas;
+            target.ReadReplicas = this.ReadReplicas;
+            target.ReaderScaleMode = this.ReaderScaleMode;
+            target.SentinelReplicas = this.SentinelReplicas;
+            target.Quorum = this.Quorum;
+            target.DownAfterMilliseconds = this.DownAfterMilliseconds;
+            target.FailoverTimeoutMilliseconds = this.FailoverTimeoutMilliseconds;
+            target.Pod = (this.Pod is null ? null! : this.Pod.DeepCopy());
+            target.SentinelPod = (this.SentinelPod is null ? null! : this.SentinelPod.DeepCopy());
+            target.Storage = (this.Storage is null ? null! : this.Storage.DeepCopy());
+            target.SentinelStorage = (this.SentinelStorage is null ? null! : this.SentinelStorage.DeepCopy());
+            target.Persistence = (this.Persistence is null ? null! : this.Persistence.DeepCopy());
+            target.Tls = (this.Tls is null ? null! : this.Tls.DeepCopy());
+            target.Metrics = (this.Metrics is null ? null! : this.Metrics.DeepCopy());
+            target.Placement = (this.Placement is null ? null! : this.Placement.DeepCopy());
+            target.Maintenance = (this.Maintenance is null ? null! : this.Maintenance.DeepCopy());
+            target.Bootstrap = (this.Bootstrap is null ? null! : this.Bootstrap.DeepCopy());
+            target.Config = (this.Config is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.Config, this.Config.Comparer));
+            target.SentinelConfig = (this.SentinelConfig is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.SentinelConfig, this.SentinelConfig.Comparer));
         }
 
         public ValkeySentinelSpec DeepCopy()
@@ -436,12 +943,140 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ObservedGeneration = this.ObservedGeneration;
+            target.Phase = this.Phase;
+            target.CurrentPrimary = this.CurrentPrimary;
+            target.ReadyDataNodes = this.ReadyDataNodes;
+            target.ReadySentinels = this.ReadySentinels;
+            target.ReadReplicas = this.ReadReplicas;
+            target.ReadyReadReplicas = this.ReadyReadReplicas;
+            target.ReaderSelector = this.ReaderSelector;
+            target.NextMemberId = this.NextMemberId;
+            target.CompletedRestoreUid = this.CompletedRestoreUid;
+            target.Operation = (this.Operation is null ? null! : this.Operation.DeepCopy());
+            target.Members = (this.Members is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord, global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(this.Members, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
         public ValkeySentinelStatus DeepCopy()
         {
             var copy = new ValkeySentinelStatus();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyServiceMonitorSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyServiceMonitorSpec>
+    {
+        public void DeepCopyInto(ValkeyServiceMonitorSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Enabled = this.Enabled;
+            target.Interval = this.Interval;
+            target.ScrapeTimeout = this.ScrapeTimeout;
+            target.AdditionalLabels = (this.AdditionalLabels is null ? null! : new global::System.Collections.Generic.Dictionary<string, string>(this.AdditionalLabels, this.AdditionalLabels.Comparer));
+        }
+
+        public ValkeyServiceMonitorSpec DeepCopy()
+        {
+            var copy = new ValkeyServiceMonitorSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyShardAutoscalingSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyShardAutoscalingSpec>
+    {
+        public void DeepCopyInto(ValkeyShardAutoscalingSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Enabled = this.Enabled;
+            target.MinShards = this.MinShards;
+            target.MaxShards = this.MaxShards;
+            target.MemoryScaleOutPercent = this.MemoryScaleOutPercent;
+            target.MemoryScaleInPercent = this.MemoryScaleInPercent;
+            target.CpuScaleOutPercent = this.CpuScaleOutPercent;
+            target.TargetMemoryUtilizationPercent = this.TargetMemoryUtilizationPercent;
+            target.ScaleOutStabilizationSeconds = this.ScaleOutStabilizationSeconds;
+            target.ScaleInStabilizationSeconds = this.ScaleInStabilizationSeconds;
+            target.CooldownSeconds = this.CooldownSeconds;
+            target.AllowAutomaticScaleIn = this.AllowAutomaticScaleIn;
+        }
+
+        public ValkeyShardAutoscalingSpec DeepCopy()
+        {
+            var copy = new ValkeyShardAutoscalingSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyStorageSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyStorageSpec>
+    {
+        public void DeepCopyInto(ValkeyStorageSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.StorageClassName = this.StorageClassName;
+            target.Size = this.Size;
+            target.AccessMode = this.AccessMode;
+            target.RetentionPolicy = (this.RetentionPolicy is null ? null! : this.RetentionPolicy.DeepCopy());
+        }
+
+        public ValkeyStorageSpec DeepCopy()
+        {
+            var copy = new ValkeyStorageSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyTargetReference : global::KubeMachinery.Schema.IDeepCopyable<ValkeyTargetReference>
+    {
+        public void DeepCopyInto(ValkeyTargetReference target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Kind = this.Kind;
+            target.Name = this.Name;
+        }
+
+        public ValkeyTargetReference DeepCopy()
+        {
+            var copy = new ValkeyTargetReference();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyTlsSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyTlsSpec>
+    {
+        public void DeepCopyInto(ValkeyTlsSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.Enabled = this.Enabled;
+            target.RequireClientAuth = this.RequireClientAuth;
+            target.SecretName = this.SecretName;
+            target.IssuerRef = (this.IssuerRef is null ? null! : this.IssuerRef.DeepCopy());
+            target.AutoReloadIntervalSeconds = this.AutoReloadIntervalSeconds;
+        }
+
+        public ValkeyTlsSpec DeepCopy()
+        {
+            var copy = new ValkeyTlsSpec();
             DeepCopyInto(copy);
             return copy;
         }
@@ -503,7 +1138,12 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
-            target.Foo = this.Foo;
+            target.TargetRef = (this.TargetRef is null ? null! : this.TargetRef.DeepCopy());
+            target.Username = this.Username;
+            target.Enabled = this.Enabled;
+            target.PasswordSecretRef = (this.PasswordSecretRef is null ? null! : this.PasswordSecretRef.DeepCopy());
+            target.AclRules = (this.AclRules is null ? null! : new global::System.Collections.Generic.List<string>(this.AclRules));
+            target.DisconnectOnRevoke = this.DisconnectOnRevoke;
         }
 
         public ValkeyUserSpec DeepCopy()
@@ -522,6 +1162,11 @@ namespace ValkeyCube.Api.V1alpha1
         {
             global::System.ArgumentNullException.ThrowIfNull(target);
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ObservedGeneration = this.ObservedGeneration;
+            target.TargetUid = this.TargetUid;
+            target.AppliedRevision = this.AppliedRevision;
+            target.AppliedMembers = this.AppliedMembers;
+            target.FailedMembers = (this.FailedMembers is null ? null! : new global::System.Collections.Generic.List<string>(this.FailedMembers));
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
@@ -535,18 +1180,42 @@ namespace ValkeyCube.Api.V1alpha1
         public object DeepCopyObject() => DeepCopy();
     }
 
+    partial class ValkeyVolumeSnapshotDestinationSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyVolumeSnapshotDestinationSpec>
+    {
+        public void DeepCopyInto(ValkeyVolumeSnapshotDestinationSpec target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.VolumeSnapshotClassName = this.VolumeSnapshotClassName;
+            target.ExportCloneToS3 = (this.ExportCloneToS3 is null ? null! : this.ExportCloneToS3.DeepCopy());
+        }
+
+        public ValkeyVolumeSnapshotDestinationSpec DeepCopy()
+        {
+            var copy = new ValkeyVolumeSnapshotDestinationSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
     [global::System.Text.Json.Serialization.JsonSourceGenerationOptions(
         GenerationMode = global::System.Text.Json.Serialization.JsonSourceGenerationMode.Metadata,
         PropertyNamingPolicy = global::System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
         UseStringEnumConverter = true)]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(char[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeyBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeyCluster>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeyRestore>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeyUser>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.Dictionary<string, string>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<string>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<char>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IList<global::ValkeyCube.Api.V1alpha1.ValkeyBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IList<global::ValkeyCube.Api.V1alpha1.ValkeyCluster>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IList<global::ValkeyCube.Api.V1alpha1.ValkeyRestore>))]
@@ -554,26 +1223,47 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IList<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IList<global::ValkeyCube.Api.V1alpha1.ValkeyUser>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IReadOnlyList<string>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<char>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyCluster>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyRestore>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyUser>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::k8s.Models.V1Condition>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::k8s.Models.V1Toleration>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<string>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.SecretKeyReference))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackup))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackupDestinationSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackupSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackupSpoolSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackupStatus))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackupTemplateSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackup[]))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBootstrapSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyCertIssuerReference))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyCluster))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyClusterSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyClusterStatus))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyCluster[]))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyExternalRestoreSourceSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyFailbackSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyMaintenanceSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyMetricsSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPersistenceSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPlacementSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPodSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPvcRetentionPolicy))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyResourceRequirements))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyRestore))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyRestoreSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyRestoreStatus))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyRestore[]))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyS3DestinationSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackupSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackupStatus))]
@@ -582,13 +1272,21 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeySentinelSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeySentinelStatus))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeySentinel[]))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyServiceMonitorSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyShardAutoscalingSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyStorageSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyTargetReference))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyTlsSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyUser))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyUserSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyUserStatus))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyUser[]))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyVolumeSnapshotDestinationSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::k8s.Models.V1Condition))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::k8s.Models.V1ListMeta))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::k8s.Models.V1ObjectMeta))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::k8s.Models.V1Toleration))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(object[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(string[]))]
     internal sealed partial class ValkeyCubeApiV1alpha1JsonSerializerContext : global::System.Text.Json.Serialization.JsonSerializerContext
     {

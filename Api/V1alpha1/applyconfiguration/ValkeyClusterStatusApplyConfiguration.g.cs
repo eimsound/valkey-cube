@@ -22,13 +22,52 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyClusterStatusApplyConfiguration represents a declarative configuration of the ValkeyClusterStatus type for use with apply.
-    /// Defines the observed state of ValkeyCluster.
+    /// Defines the observed state of ValkeyCluster. All fields are nullable for SSA partial status patches.
     /// </summary>
     public partial class ValkeyClusterStatusApplyConfiguration
     {
+        [global::System.Text.Json.Serialization.JsonPropertyName("observedGeneration")]
+        public long? ObservedGeneration { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("phase")]
+        public string? Phase { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("currentShards")]
+        public int? CurrentShards { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("readyShards")]
+        public int? ReadyShards { get; set; }
+
         /// <summary>
-        /// Represents the observations of a ValkeyCluster's current state.
+        /// Current non-terminating elastic reader Pods (mapped to /scale statusReplicasPath).
         /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("readReplicas")]
+        public int? ReadReplicas { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("readyReadReplicas")]
+        public int? ReadyReadReplicas { get; set; }
+
+        /// <summary>
+        /// Serialized label selector matching elastic reader Pods only (mapped to /scale labelSelectorPath).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("readerSelector")]
+        public string? ReaderSelector { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("nextShardId")]
+        public int? NextShardId { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("nextMemberId")]
+        public int? NextMemberId { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("completedRestoreUid")]
+        public string? CompletedRestoreUid { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("operation")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration? Operation { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("members")]
+        public global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMemberRecordApplyConfiguration>? Members { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("conditions")]
         public global::System.Collections.Generic.List<global::KubeMachinery.Apply.ConditionApplyConfiguration>? Conditions { get; set; }
 
@@ -40,6 +79,87 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// Constructs a declarative configuration of the ValkeyClusterStatus type for use with apply.
         /// </summary>
         public static ValkeyClusterStatusApplyConfiguration Create() => new ValkeyClusterStatusApplyConfiguration();
+
+        public ValkeyClusterStatusApplyConfiguration WithObservedGeneration(long? value)
+        {
+            ObservedGeneration = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithPhase(string? value)
+        {
+            Phase = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithCurrentShards(int? value)
+        {
+            CurrentShards = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithReadyShards(int? value)
+        {
+            ReadyShards = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithReadReplicas(int? value)
+        {
+            ReadReplicas = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithReadyReadReplicas(int? value)
+        {
+            ReadyReadReplicas = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithReaderSelector(string? value)
+        {
+            ReaderSelector = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithNextShardId(int? value)
+        {
+            NextShardId = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithNextMemberId(int? value)
+        {
+            NextMemberId = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithCompletedRestoreUid(string? value)
+        {
+            CompletedRestoreUid = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithOperation(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration? value)
+        {
+            Operation = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithMembers(params global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMemberRecordApplyConfiguration[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            Members ??= new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMemberRecordApplyConfiguration>(values.Length);
+            foreach (var item in values)
+            {
+                global::System.ArgumentNullException.ThrowIfNull(item);
+                Members.Add(item);
+            }
+            return this;
+        }
 
         public ValkeyClusterStatusApplyConfiguration WithConditions(params global::KubeMachinery.Apply.ConditionApplyConfiguration[] values)
         {

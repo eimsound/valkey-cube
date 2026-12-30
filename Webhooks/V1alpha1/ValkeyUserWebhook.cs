@@ -12,7 +12,9 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-*/using ControllerRuntime;
+*/
+
+using ControllerRuntime;
 using ControllerRuntime.Manager;
 using ControllerRuntime.Webhook;
 using KubeMachinery.Annotations;
@@ -24,7 +26,7 @@ namespace ValkeyCube.Webhooks.V1alpha1;
 using ValkeyUser = global::ValkeyCube.Api.V1alpha1.ValkeyUser;
 
 /// <summary>
-/// Admission and/or conversion webhook handler for <see cref="ValkeyUser"/>.
+/// Validating admission webhook for <see cref="ValkeyUser"/> (CREATE and UPDATE).
 /// </summary>
 [KubebuilderWebhook(
     Path = "/validate-valkey-valkey-cube-io-v1alpha1-valkeyuser",
@@ -33,7 +35,7 @@ using ValkeyUser = global::ValkeyCube.Api.V1alpha1.ValkeyUser;
     SideEffects = "None",
     Groups = ["valkey.valkey-cube.io"],
     Resources = ["valkeyusers"],
-    Verbs = ["create", "update", "delete"],
+    Verbs = ["create", "update"],
     Versions = ["v1alpha1"],
     Name = "vvalkeyuser-v1alpha1.valkey.valkey-cube.io",
     AdmissionReviewVersions = ["v1"])]
@@ -62,7 +64,7 @@ public sealed partial class ValkeyUserWebhook : ICustomValidator<ValkeyUser>
         ArgumentNullException.ThrowIfNull(obj);
         _logger.LogInformation("Validating create for ValkeyUser {Name}", obj.Metadata?.Name);
 
-        // TODO(user): fill in your validation logic upon object creation.
+        ValidateCommon(obj);
         return Task.FromResult<IReadOnlyList<string>?>(null);
     }
 
@@ -72,16 +74,40 @@ public sealed partial class ValkeyUserWebhook : ICustomValidator<ValkeyUser>
         ArgumentNullException.ThrowIfNull(newObj);
         _logger.LogInformation("Validating update for ValkeyUser {Name}", newObj.Metadata?.Name);
 
-        // TODO(user): fill in your validation logic upon object update.
+        ValidateCommon(newObj);
+
+        if (!string.Equals(oldObj.Spec.TargetRef.Kind, newObj.Spec.TargetRef.Kind, StringComparison.Ordinal) ||
+            !string.Equals(oldObj.Spec.TargetRef.Name, newObj.Spec.TargetRef.Name, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("spec.targetRef is immutable after creation.");
+        }
+
+        if (!string.Equals(oldObj.Spec.Username, newObj.Spec.Username, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("spec.username is immutable after creation.");
+        }
+
         return Task.FromResult<IReadOnlyList<string>?>(null);
     }
 
     public Task<IReadOnlyList<string>?> ValidateDeleteAsync(ValkeyUser obj, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(obj);
-        _logger.LogInformation("Validating delete for ValkeyUser {Name}", obj.Metadata?.Name);
-
-        // TODO(user): fill in your validation logic upon object deletion.
         return Task.FromResult<IReadOnlyList<string>?>(null);
+    }
+
+    private static void ValidateCommon(ValkeyUser obj)
+    {
+        if (string.IsNullOrWhiteSpace(obj.Spec.TargetRef.Name))
+        {
+            throw new InvalidOperationException("spec.targetRef.name must not be empty.");
+        }
+
+        if (string.IsNullOrWhiteSpace(obj.Spec.PasswordSecretRef.Name))
+        {
+            throw new InvalidOperationException("spec.passwordSecretRef.name must not be empty.");
+        }
+
+        ValkeyAdmissionRules.ValidateUserSpec(obj.Spec);
     }
 }

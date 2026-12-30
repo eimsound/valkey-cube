@@ -22,7 +22,7 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeySentinelApplyConfiguration represents a declarative configuration of the ValkeySentinel type for use with apply.
-    /// ValkeySentinel is the Schema for the valkeysentinels API.
+    /// ValkeySentinel is the Schema for self-contained Valkey 9.2+ primary-replica + Sentinel deployments.
     /// </summary>
     public partial class ValkeySentinelApplyConfiguration : global::KubeMachinery.Apply.TypeMetaApplyConfiguration, global::KubeMachinery.Apply.IApplyConfiguration
     {
@@ -61,6 +61,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public static ValkeySentinelApplyConfiguration ExtractStatus(global::ValkeyCube.Api.V1alpha1.ValkeySentinel resource, string fieldManager) =>
             ExtractFrom(resource, fieldManager, "status");
 
+        public static ValkeySentinelApplyConfiguration ExtractScale(global::ValkeyCube.Api.V1alpha1.ValkeySentinel resource, string fieldManager) =>
+            ExtractFrom(resource, fieldManager, "scale");
+
         public static ValkeySentinelApplyConfiguration ExtractFrom(global::ValkeyCube.Api.V1alpha1.ValkeySentinel resource, string fieldManager, string subresource)
         {
             global::System.ArgumentNullException.ThrowIfNull(resource);
@@ -82,6 +85,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 
         public static ValkeySentinelApplyConfiguration ExtractStatus(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager) =>
             ExtractFrom(resource, fieldManager, "status");
+
+        public static ValkeySentinelApplyConfiguration ExtractScale(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager) =>
+            ExtractFrom(resource, fieldManager, "scale");
 
         public static ValkeySentinelApplyConfiguration ExtractFrom(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager, string subresource)
         {

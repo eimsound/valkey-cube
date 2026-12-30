@@ -1,9 +1,20 @@
 apiVersion: valkey.valkey-cube.io/v1alpha1
 kind: ValkeyBackup
 metadata:
-  labels:
-    app.kubernetes.io/name: "valkey-cube"
-    app.kubernetes.io/managed-by: kustomize
-  name: valkeybackup-sample
+  name: prod-cluster-backup-01
 spec:
-  # TODO(user): Add fields here
+  targetRef:
+    kind: ValkeyCluster
+    name: prod-cluster
+  method: Rdb
+  consistencyClass: PerShardPointInTime
+  destination:
+    s3:
+      bucket: valkey-backups
+      prefix: prod-cluster/
+      region: us-east-1
+      credentialsSecretName: backup-s3-creds
+    spool:
+      storageType: EmptyDir
+      sizeLimit: 20Gi
+  artifactRetentionPolicy: Retain

@@ -22,13 +22,31 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyRestoreStatusApplyConfiguration represents a declarative configuration of the ValkeyRestoreStatus type for use with apply.
-    /// Defines the observed state of ValkeyRestore.
+    /// Observed restore execution progress and verification metadata.
     /// </summary>
     public partial class ValkeyRestoreStatusApplyConfiguration
     {
-        /// <summary>
-        /// Represents the observations of a ValkeyRestore's current state.
-        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("observedGeneration")]
+        public long? ObservedGeneration { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetUid")]
+        public string? TargetUid { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("sourceBackupUid")]
+        public string? SourceBackupUid { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("phase")]
+        public string? Phase { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("verifiedManifestSha256")]
+        public string? VerifiedManifestSha256 { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("startedAt")]
+        public global::System.DateTime? StartedAt { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("completedAt")]
+        public global::System.DateTime? CompletedAt { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("conditions")]
         public global::System.Collections.Generic.List<global::KubeMachinery.Apply.ConditionApplyConfiguration>? Conditions { get; set; }
 
@@ -40,6 +58,48 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// Constructs a declarative configuration of the ValkeyRestoreStatus type for use with apply.
         /// </summary>
         public static ValkeyRestoreStatusApplyConfiguration Create() => new ValkeyRestoreStatusApplyConfiguration();
+
+        public ValkeyRestoreStatusApplyConfiguration WithObservedGeneration(long? value)
+        {
+            ObservedGeneration = value;
+            return this;
+        }
+
+        public ValkeyRestoreStatusApplyConfiguration WithTargetUid(string? value)
+        {
+            TargetUid = value;
+            return this;
+        }
+
+        public ValkeyRestoreStatusApplyConfiguration WithSourceBackupUid(string? value)
+        {
+            SourceBackupUid = value;
+            return this;
+        }
+
+        public ValkeyRestoreStatusApplyConfiguration WithPhase(string? value)
+        {
+            Phase = value;
+            return this;
+        }
+
+        public ValkeyRestoreStatusApplyConfiguration WithVerifiedManifestSha256(string? value)
+        {
+            VerifiedManifestSha256 = value;
+            return this;
+        }
+
+        public ValkeyRestoreStatusApplyConfiguration WithStartedAt(global::System.DateTime? value)
+        {
+            StartedAt = value;
+            return this;
+        }
+
+        public ValkeyRestoreStatusApplyConfiguration WithCompletedAt(global::System.DateTime? value)
+        {
+            CompletedAt = value;
+            return this;
+        }
 
         public ValkeyRestoreStatusApplyConfiguration WithConditions(params global::KubeMachinery.Apply.ConditionApplyConfiguration[] values)
         {

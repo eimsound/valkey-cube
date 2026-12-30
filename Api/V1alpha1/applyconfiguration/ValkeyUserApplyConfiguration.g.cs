@@ -22,7 +22,7 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyUserApplyConfiguration represents a declarative configuration of the ValkeyUser type for use with apply.
-    /// ValkeyUser is the Schema for the valkeyusers API.
+    /// ValkeyUser is the Schema for declarative Valkey ACL users.
     /// </summary>
     public partial class ValkeyUserApplyConfiguration : global::KubeMachinery.Apply.TypeMetaApplyConfiguration, global::KubeMachinery.Apply.IApplyConfiguration
     {

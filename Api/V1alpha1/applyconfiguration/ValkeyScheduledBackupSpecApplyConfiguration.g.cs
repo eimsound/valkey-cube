@@ -22,15 +22,36 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyScheduledBackupSpecApplyConfiguration represents a declarative configuration of the ValkeyScheduledBackupSpec type for use with apply.
-    /// Defines the desired state of ValkeyScheduledBackup.
+    /// Defines a recurring backup schedule for a ValkeyCluster or ValkeySentinel.
     /// </summary>
     public partial class ValkeyScheduledBackupSpecApplyConfiguration
     {
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetRef")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? TargetRef { get; set; }
+
         /// <summary>
-        /// Foo is an example field of ValkeyScheduledBackup. Edit ValkeyScheduledBackup.cs to remove/update.
+        /// Standard 5-field cron schedule (minute hour day-of-month month day-of-week).
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("foo")]
-        public string? Foo { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("schedule")]
+        public string? Schedule { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("timezone")]
+        public string? Timezone { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("suspend")]
+        public bool? Suspend { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("concurrencyPolicy")]
+        public string? ConcurrencyPolicy { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("missedRunPolicy")]
+        public string? MissedRunPolicy { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("retentionCount")]
+        public int? RetentionCount { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("template")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupTemplateSpecApplyConfiguration? Template { get; set; }
 
         public ValkeyScheduledBackupSpecApplyConfiguration()
         {
@@ -41,9 +62,51 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// </summary>
         public static ValkeyScheduledBackupSpecApplyConfiguration Create() => new ValkeyScheduledBackupSpecApplyConfiguration();
 
-        public ValkeyScheduledBackupSpecApplyConfiguration WithFoo(string? value)
+        public ValkeyScheduledBackupSpecApplyConfiguration WithTargetRef(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? value)
         {
-            Foo = value;
+            TargetRef = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithSchedule(string? value)
+        {
+            Schedule = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithTimezone(string? value)
+        {
+            Timezone = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithSuspend(bool? value)
+        {
+            Suspend = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithConcurrencyPolicy(string? value)
+        {
+            ConcurrencyPolicy = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithMissedRunPolicy(string? value)
+        {
+            MissedRunPolicy = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithRetentionCount(int? value)
+        {
+            RetentionCount = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupSpecApplyConfiguration WithTemplate(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupTemplateSpecApplyConfiguration? value)
+        {
+            Template = value;
             return this;
         }
 

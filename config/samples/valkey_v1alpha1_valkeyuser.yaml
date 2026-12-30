@@ -1,9 +1,17 @@
 apiVersion: valkey.valkey-cube.io/v1alpha1
 kind: ValkeyUser
 metadata:
-  labels:
-    app.kubernetes.io/name: "valkey-cube"
-    app.kubernetes.io/managed-by: kustomize
-  name: valkeyuser-sample
+  name: app-reader
 spec:
-  # TODO(user): Add fields here
+  targetRef:
+    kind: ValkeyCluster
+    name: prod-cluster
+  username: app-reader
+  enabled: true
+  passwordSecretRef:
+    name: app-reader-credentials
+    key: password
+  aclRules:
+    - "+@read"
+    - "~app:*"
+  disconnectOnRevoke: true

@@ -22,15 +22,63 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyClusterSpecApplyConfiguration represents a declarative configuration of the ValkeyClusterSpec type for use with apply.
-    /// Defines the desired state of ValkeyCluster.
+    /// Defines the desired state of a sharded ValkeyCluster (Valkey 9.2+).
     /// </summary>
     public partial class ValkeyClusterSpecApplyConfiguration
     {
         /// <summary>
-        /// Foo is an example field of ValkeyCluster. Edit ValkeyCluster.cs to remove/update.
+        /// Number of hash-slot shards (minimum 3 primaries for Valkey Cluster quorum).
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("foo")]
-        public string? Foo { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("shards")]
+        public int? Shards { get; set; }
+
+        /// <summary>
+        /// Core promotable HA replicas per shard (never managed by HPA /scale).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("replicasPerShard")]
+        public int? ReplicasPerShard { get; set; }
+
+        /// <summary>
+        /// Total elastic read-only replica Pods across the cluster (non-promotable; mapped to /scale).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("readReplicas")]
+        public int? ReadReplicas { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("readerScaleMode")]
+        public string? ReaderScaleMode { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("shardAutoscaling")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyShardAutoscalingSpecApplyConfiguration? ShardAutoscaling { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("pod")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? Pod { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("storage")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyStorageSpecApplyConfiguration? Storage { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("persistence")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPersistenceSpecApplyConfiguration? Persistence { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("tls")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTlsSpecApplyConfiguration? Tls { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("metrics")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMetricsSpecApplyConfiguration? Metrics { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("placement")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPlacementSpecApplyConfiguration? Placement { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("maintenance")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMaintenanceSpecApplyConfiguration? Maintenance { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("bootstrap")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBootstrapSpecApplyConfiguration? Bootstrap { get; set; }
+
+        /// <summary>
+        /// Allow-listed Valkey 9.2+ server configuration overrides.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("config")]
+        public global::System.Collections.Generic.Dictionary<string, string>? Config { get; set; }
 
         public ValkeyClusterSpecApplyConfiguration()
         {
@@ -41,9 +89,95 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// </summary>
         public static ValkeyClusterSpecApplyConfiguration Create() => new ValkeyClusterSpecApplyConfiguration();
 
-        public ValkeyClusterSpecApplyConfiguration WithFoo(string? value)
+        public ValkeyClusterSpecApplyConfiguration WithShards(int? value)
         {
-            Foo = value;
+            Shards = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithReplicasPerShard(int? value)
+        {
+            ReplicasPerShard = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithReadReplicas(int? value)
+        {
+            ReadReplicas = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithReaderScaleMode(string? value)
+        {
+            ReaderScaleMode = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithShardAutoscaling(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyShardAutoscalingSpecApplyConfiguration? value)
+        {
+            ShardAutoscaling = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithPod(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPodSpecApplyConfiguration? value)
+        {
+            Pod = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithStorage(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyStorageSpecApplyConfiguration? value)
+        {
+            Storage = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithPersistence(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPersistenceSpecApplyConfiguration? value)
+        {
+            Persistence = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithTls(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTlsSpecApplyConfiguration? value)
+        {
+            Tls = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithMetrics(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMetricsSpecApplyConfiguration? value)
+        {
+            Metrics = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithPlacement(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPlacementSpecApplyConfiguration? value)
+        {
+            Placement = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithMaintenance(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMaintenanceSpecApplyConfiguration? value)
+        {
+            Maintenance = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithBootstrap(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBootstrapSpecApplyConfiguration? value)
+        {
+            Bootstrap = value;
+            return this;
+        }
+
+        public ValkeyClusterSpecApplyConfiguration WithConfig(global::System.Collections.Generic.IEnumerable<global::System.Collections.Generic.KeyValuePair<string, string>>? entries)
+        {
+            if (entries is null)
+            {
+                return this;
+            }
+            foreach (var entry in entries)
+            {
+                Config ??= new global::System.Collections.Generic.Dictionary<string, string>(global::System.StringComparer.Ordinal);
+                Config[entry.Key] = entry.Value;
+            }
             return this;
         }
 

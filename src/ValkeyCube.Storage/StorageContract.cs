@@ -3,7 +3,7 @@ using ValkeyCube.Protocol;
 namespace ValkeyCube.Storage;
 
 /// <summary>
-/// Placeholder assembly entry for DP2b object storage and cold-restore staging (implemented in Wave 1).
+/// Shared storage artifact names.
 /// </summary>
 public static class StorageContract
 {

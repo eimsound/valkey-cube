@@ -22,7 +22,7 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyScheduledBackupApplyConfiguration represents a declarative configuration of the ValkeyScheduledBackup type for use with apply.
-    /// ValkeyScheduledBackup is the Schema for the valkeyscheduledbackups API.
+    /// ValkeyScheduledBackup is the Schema for recurring scheduled backups.
     /// </summary>
     public partial class ValkeyScheduledBackupApplyConfiguration : global::KubeMachinery.Apply.TypeMetaApplyConfiguration, global::KubeMachinery.Apply.IApplyConfiguration
     {

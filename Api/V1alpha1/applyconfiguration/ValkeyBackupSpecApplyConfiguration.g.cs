@@ -22,15 +22,30 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyBackupSpecApplyConfiguration represents a declarative configuration of the ValkeyBackupSpec type for use with apply.
-    /// Defines the desired state of ValkeyBackup.
+    /// Immutable single backup execution against a ValkeyCluster or ValkeySentinel.
     /// </summary>
     public partial class ValkeyBackupSpecApplyConfiguration
     {
-        /// <summary>
-        /// Foo is an example field of ValkeyBackup. Edit ValkeyBackup.cs to remove/update.
-        /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("foo")]
-        public string? Foo { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetRef")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? TargetRef { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("method")]
+        public string? Method { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("consistencyClass")]
+        public string? ConsistencyClass { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("allowPrimaryFallback")]
+        public bool? AllowPrimaryFallback { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("destination")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupDestinationSpecApplyConfiguration? Destination { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("ttlSeconds")]
+        public long? TtlSeconds { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("artifactRetentionPolicy")]
+        public string? ArtifactRetentionPolicy { get; set; }
 
         public ValkeyBackupSpecApplyConfiguration()
         {
@@ -41,9 +56,45 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// </summary>
         public static ValkeyBackupSpecApplyConfiguration Create() => new ValkeyBackupSpecApplyConfiguration();
 
-        public ValkeyBackupSpecApplyConfiguration WithFoo(string? value)
+        public ValkeyBackupSpecApplyConfiguration WithTargetRef(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? value)
         {
-            Foo = value;
+            TargetRef = value;
+            return this;
+        }
+
+        public ValkeyBackupSpecApplyConfiguration WithMethod(string? value)
+        {
+            Method = value;
+            return this;
+        }
+
+        public ValkeyBackupSpecApplyConfiguration WithConsistencyClass(string? value)
+        {
+            ConsistencyClass = value;
+            return this;
+        }
+
+        public ValkeyBackupSpecApplyConfiguration WithAllowPrimaryFallback(bool? value)
+        {
+            AllowPrimaryFallback = value;
+            return this;
+        }
+
+        public ValkeyBackupSpecApplyConfiguration WithDestination(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupDestinationSpecApplyConfiguration? value)
+        {
+            Destination = value;
+            return this;
+        }
+
+        public ValkeyBackupSpecApplyConfiguration WithTtlSeconds(long? value)
+        {
+            TtlSeconds = value;
+            return this;
+        }
+
+        public ValkeyBackupSpecApplyConfiguration WithArtifactRetentionPolicy(string? value)
+        {
+            ArtifactRetentionPolicy = value;
             return this;
         }
 

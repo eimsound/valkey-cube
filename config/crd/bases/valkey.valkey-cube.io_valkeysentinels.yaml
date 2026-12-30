@@ -11,13 +11,31 @@ spec:
     kind: ValkeySentinel
     listKind: ValkeySentinelList
     plural: valkeysentinels
+    shortNames:
+    - vks
     singular: valkeysentinel
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.readyDataNodes
+      name: DataNodes
+      type: integer
+    - jsonPath: .status.readySentinels
+      name: Sentinels
+      type: integer
+    - jsonPath: .status.readReplicas
+      name: Readers
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ValkeySentinel is the Schema for the valkeysentinels API.
+        description: ValkeySentinel is the Schema for self-contained Valkey 9.2+ primary-replica + Sentinel deployments.
         properties:
           apiVersion:
             description: APIVersion defines the versioned schema of this representation of an object.
@@ -28,17 +46,502 @@ spec:
           metadata:
             type: object
           spec:
-            description: Defines the desired state of ValkeySentinel.
+            description: Defines the desired state of a self-contained primary-replica + Sentinel deployment (Valkey 9.2+).
             properties:
-              foo:
-                description: Foo is an example field of ValkeySentinel. Edit ValkeySentinel.cs to remove/update.
+              bootstrap:
+                description: Immutable bootstrap gate binding a brand-new cluster/sentinel to a ValkeyRestore before empty init.
+                properties:
+                  restoreName:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                    type: string
+                type: object
+              config:
+                additionalProperties:
+                  type: string
+                description: Allow-listed Valkey 9.2+ data-node configuration overrides.
+                maxProperties: 128
+                type: object
+              dataReplicas:
+                default: 2
+                description: Core promotable HA data replicas (excluding the primary; total core data nodes = 1 + dataReplicas).
+                format: int32
+                maximum: 7
+                minimum: 1
+                type: integer
+              downAfterMilliseconds:
+                default: 5000
+                format: int32
+                maximum: 300000
+                minimum: 1000
+                type: integer
+              failoverTimeoutMilliseconds:
+                default: 60000
+                format: int32
+                maximum: 600000
+                minimum: 5000
+                type: integer
+              maintenance:
+                description: 'Maintenance pause gate (P05: pauses planned mutations while keeping observation active).'
+                properties:
+                  paused:
+                    default: false
+                    type: boolean
+                  reason:
+                    maxLength: 256
+                    type: string
+                type: object
+              metrics:
+                description: 'Prometheus Exporter sidecar settings (P03: standard oliver006/redis_exporter).'
+                properties:
+                  enabled:
+                    default: false
+                    type: boolean
+                  image:
+                    default: 'oliver006/redis_exporter:v1.101.1'
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  includeClusterSlotStats:
+                    default: false
+                    description: 'Opt-in per-slot metrics (high cardinality: up to 5,461 series per shard).'
+                    type: boolean
+                  resources:
+                    description: 'CPU and memory resource requests and limits expressed as Kubernetes quantity strings (e.g. "500m", "2Gi").'
+                    properties:
+                      limits:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 16
+                        type: object
+                      requests:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 16
+                        type: object
+                    type: object
+                  serviceMonitor:
+                    description: Optional Prometheus Operator ServiceMonitor settings (P03).
+                    properties:
+                      additionalLabels:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 32
+                        type: object
+                      enabled:
+                        default: false
+                        type: boolean
+                      interval:
+                        default: 30s
+                        maxLength: 32
+                        minLength: 2
+                        type: string
+                      scrapeTimeout:
+                        default: 10s
+                        maxLength: 32
+                        minLength: 2
+                        type: string
+                    type: object
+                type: object
+              persistence:
+                description: Valkey on-disk persistence settings (AOF and RDB save schedules).
+                properties:
+                  appendFsync:
+                    default: everysec
+                    enum:
+                    - always
+                    - everysec
+                    - 'no'
+                    type: string
+                  appendOnly:
+                    default: true
+                    type: boolean
+                  saveSchedules:
+                    description: 'RDB save schedule pairs (e.g. "900 1", "300 10"). An empty list explicitly disables automatic RDB saves.'
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                type: object
+              placement:
+                description: Topology-aware scheduling and primary placement policy (P03).
+                properties:
+                  failback:
+                    description: Primary auto-failback stability and anti-flapping thresholds (P01).
+                    properties:
+                      cooldownSeconds:
+                        default: 900
+                        format: int32
+                        maximum: 86400
+                        minimum: 60
+                        type: integer
+                      enabled:
+                        default: true
+                        type: boolean
+                      flapWindowSeconds:
+                        default: 3600
+                        format: int32
+                        maximum: 86400
+                        minimum: 300
+                        type: integer
+                      maxAckAgeSeconds:
+                        default: 2
+                        format: int32
+                        maximum: 60
+                        minimum: 1
+                        type: integer
+                      maxFlapsInWindow:
+                        default: 2
+                        format: int32
+                        maximum: 20
+                        minimum: 1
+                        type: integer
+                      maxLagBytes:
+                        default: 1048576
+                        format: int64
+                        maximum: 1073741824
+                        minimum: 0
+                        type: integer
+                      stabilizationSeconds:
+                        default: 300
+                        format: int32
+                        maximum: 86400
+                        minimum: 30
+                        type: integer
+                    type: object
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                  preferredZones:
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                    uniqueItems: true
+                  priorityClassName:
+                    maxLength: 253
+                    type: string
+                  spreadMaxSkew:
+                    default: 1
+                    format: int32
+                    maximum: 10
+                    minimum: 1
+                    type: integer
+                  strictZoneQuorum:
+                    default: true
+                    description: 'Enforces surviving quorum on single failure-domain loss, including intermediate reshard states.'
+                    type: boolean
+                  tolerations:
+                    items:
+                      properties:
+                        effect:
+                          type: string
+                        key:
+                          type: string
+                        operator:
+                          type: string
+                        tolerationSeconds:
+                          format: int64
+                          type: integer
+                        value:
+                          type: string
+                      type: object
+                    maxItems: 32
+                    type: array
+                  topologyKey:
+                    default: topology.kubernetes.io/zone
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - failback
+                type: object
+              pod:
+                description: 'Pod container image, pull policy, and resource requests/limits.'
+                properties:
+                  image:
+                    default: 'valkey/valkey:9.2.2'
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  imagePullPolicy:
+                    default: IfNotPresent
+                    enum:
+                    - Always
+                    - IfNotPresent
+                    - Never
+                    type: string
+                  imagePullSecrets:
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                  podAnnotations:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                  podLabels:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                  resources:
+                    description: 'CPU and memory resource requests and limits expressed as Kubernetes quantity strings (e.g. "500m", "2Gi").'
+                    properties:
+                      limits:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 16
+                        type: object
+                      requests:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 16
+                        type: object
+                    type: object
+                type: object
+              primaryName:
+                default: mymaster
+                description: Monitored primary name registered with Sentinel. Immutable after creation.
+                maxLength: 63
+                minLength: 1
+                pattern: '^[a-zA-Z0-9._-]+$'
                 type: string
+              quorum:
+                default: 2
+                description: Sentinel ODOWN quorum threshold (must be a strict majority of sentinelReplicas).
+                format: int32
+                maximum: 5
+                minimum: 2
+                type: integer
+              readReplicas:
+                default: 0
+                description: Total elastic read-only replica Pods (replica-priority 0; mapped to /scale).
+                format: int32
+                maximum: 100
+                minimum: 0
+                type: integer
+              readerScaleMode:
+                default: Fixed
+                enum:
+                - Fixed
+                - HpaDelegated
+                type: string
+              sentinelConfig:
+                additionalProperties:
+                  type: string
+                description: Allow-listed Sentinel-specific configuration overrides.
+                maxProperties: 32
+                type: object
+              sentinelPod:
+                description: 'Pod container image, pull policy, and resource requests/limits.'
+                properties:
+                  image:
+                    default: 'valkey/valkey:9.2.2'
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  imagePullPolicy:
+                    default: IfNotPresent
+                    enum:
+                    - Always
+                    - IfNotPresent
+                    - Never
+                    type: string
+                  imagePullSecrets:
+                    items:
+                      type: string
+                    maxItems: 16
+                    type: array
+                  podAnnotations:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                  podLabels:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                  resources:
+                    description: 'CPU and memory resource requests and limits expressed as Kubernetes quantity strings (e.g. "500m", "2Gi").'
+                    properties:
+                      limits:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 16
+                        type: object
+                      requests:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 16
+                        type: object
+                    type: object
+                type: object
+              sentinelReplicas:
+                default: 3
+                description: 'Number of Sentinel voter Pods (must be odd, minimum 3).'
+                format: int32
+                maximum: 9
+                minimum: 3
+                type: integer
+              sentinelStorage:
+                description: Persistent volume settings for stateful data or sentinel nodes.
+                properties:
+                  accessMode:
+                    default: ReadWriteOncePod
+                    enum:
+                    - ReadWriteOncePod
+                    - ReadWriteOnce
+                    type: string
+                  retentionPolicy:
+                    description: 'PVC retention policy across destructive lifecycle transitions (P06: Retain by default).'
+                    properties:
+                      whenDeleted:
+                        default: Retain
+                        enum:
+                        - Retain
+                        - Delete
+                        type: string
+                      whenReplaced:
+                        default: Retain
+                        enum:
+                        - Retain
+                        - Delete
+                        type: string
+                      whenScaled:
+                        default: Retain
+                        enum:
+                        - Retain
+                        - Delete
+                        type: string
+                    type: object
+                  size:
+                    default: 10Gi
+                    maxLength: 32
+                    minLength: 2
+                    pattern: '^[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|K|M|G|T|P|E)?$'
+                    type: string
+                  storageClassName:
+                    maxLength: 253
+                    type: string
+                required:
+                - retentionPolicy
+                type: object
+              storage:
+                description: Persistent volume settings for stateful data or sentinel nodes.
+                properties:
+                  accessMode:
+                    default: ReadWriteOncePod
+                    enum:
+                    - ReadWriteOncePod
+                    - ReadWriteOnce
+                    type: string
+                  retentionPolicy:
+                    description: 'PVC retention policy across destructive lifecycle transitions (P06: Retain by default).'
+                    properties:
+                      whenDeleted:
+                        default: Retain
+                        enum:
+                        - Retain
+                        - Delete
+                        type: string
+                      whenReplaced:
+                        default: Retain
+                        enum:
+                        - Retain
+                        - Delete
+                        type: string
+                      whenScaled:
+                        default: Retain
+                        enum:
+                        - Retain
+                        - Delete
+                        type: string
+                    type: object
+                  size:
+                    default: 10Gi
+                    maxLength: 32
+                    minLength: 2
+                    pattern: '^[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|K|M|G|T|P|E)?$'
+                    type: string
+                  storageClassName:
+                    maxLength: 253
+                    type: string
+                required:
+                - retentionPolicy
+                type: object
+              tls:
+                description: 'TLS and mutual TLS configuration (P03: consumes standard Kubernetes TLS Secrets or cert-manager).'
+                properties:
+                  autoReloadIntervalSeconds:
+                    default: 60
+                    description: Valkey 9.2+ tls-auto-reload-interval in seconds (applies to both valkey-server and valkey-sentinel).
+                    format: int32
+                    maximum: 86400
+                    minimum: 0
+                    type: integer
+                  enabled:
+                    default: true
+                    type: boolean
+                  issuerRef:
+                    description: cert-manager Issuer/ClusterIssuer reference (P03).
+                    properties:
+                      group:
+                        default: cert-manager.io
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        default: Issuer
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
+                        type: string
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  requireClientAuth:
+                    default: true
+                    type: boolean
+                  secretName:
+                    description: Existing TLS Secret name (or target Secret name created via cert-manager when issuerRef is set).
+                    maxLength: 253
+                    type: string
+                type: object
+            required:
+            - maintenance
+            - metrics
+            - persistence
+            - placement
+            - pod
+            - storage
+            - tls
             type: object
+            x-kubernetes-validations:
+            - message: sentinelReplicas must be an odd number
+              rule: 'self.sentinelReplicas % 2 == 1'
+            - message: quorum must be a strict majority of sentinelReplicas
+              rule: 'self.quorum <= self.sentinelReplicas && self.quorum >= (self.sentinelReplicas / 2) + 1'
+            - message: primaryName is immutable after creation
+              rule: self.primaryName == oldSelf.primaryName
+            - message: bootstrap is immutable after creation
+              rule: '!has(oldSelf.bootstrap) && !has(self.bootstrap) || (has(oldSelf.bootstrap) && has(self.bootstrap) && self.bootstrap == oldSelf.bootstrap)'
           status:
-            description: Defines the observed state of ValkeySentinel.
+            description: Defines the observed state of ValkeySentinel. All fields are nullable for SSA partial status patches.
             properties:
+              completedRestoreUid:
+                maxLength: 64
+                type: string
               conditions:
-                description: 'Represents the observations of a ValkeySentinel''s current state.'
                 items:
                   properties:
                     lastTransitionTime:
@@ -58,12 +561,193 @@ spec:
                   required:
                   - lastTransitionTime
                   type: object
+                maxItems: 32
                 type: array
-            required:
-            - conditions
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              currentPrimary:
+                maxLength: 128
+                type: string
+              members:
+                items:
+                  description: 'Durable inventory entry mapping a logical Valkey member to its Pod, PVC, incarnation, and native identity.'
+                  properties:
+                    incarnation:
+                      format: int32
+                      type: integer
+                    memberId:
+                      format: int32
+                      type: integer
+                    name:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                    nativeId:
+                      maxLength: 64
+                      type: string
+                    observedRole:
+                      enum:
+                      - Primary
+                      - Replica
+                      - Sentinel
+                      - Unknown
+                      type: string
+                    podUid:
+                      maxLength: 64
+                      type: string
+                    pvcName:
+                      maxLength: 128
+                      type: string
+                    pvcUid:
+                      maxLength: 64
+                      type: string
+                    ready:
+                      type: boolean
+                    runId:
+                      maxLength: 64
+                      type: string
+                    shardId:
+                      format: int32
+                      type: integer
+                    tier:
+                      enum:
+                      - Core
+                      - Reader
+                      - Sentinel
+                      type: string
+                    zone:
+                      maxLength: 64
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              nextMemberId:
+                format: int32
+                type: integer
+              observedGeneration:
+                format: int64
+                type: integer
+              operation:
+                description: 'Bounded, atomic per-cluster operation checkpoint persisted via resourceVersion CAS exclusively by DP6.'
+                properties:
+                  attempt:
+                    format: int32
+                    type: integer
+                  currentStepId:
+                    maxLength: 64
+                    type: string
+                  deadlineAt:
+                    format: date-time
+                    type: string
+                  expectedEpoch:
+                    format: int64
+                    type: integer
+                  id:
+                    maxLength: 64
+                    type: string
+                  kind:
+                    enum:
+                    - Bootstrap
+                    - RollingUpgrade
+                    - Failback
+                    - ShardScaleOut
+                    - ShardScaleIn
+                    - ReaderScale
+                    - ConfigSync
+                    - AclSync
+                    - BackupBarrier
+                    - Restore
+                    - Recovery
+                    type: string
+                  message:
+                    maxLength: 512
+                    type: string
+                  phase:
+                    enum:
+                    - Pending
+                    - Preparing
+                    - Dispatched
+                    - Verifying
+                    - CoolingDown
+                    - Succeeded
+                    - Failed
+                    - Blocked
+                    type: string
+                  planDigest:
+                    maxLength: 64
+                    type: string
+                  requestGeneration:
+                    format: int64
+                    type: integer
+                  requestUid:
+                    maxLength: 64
+                    type: string
+                  slotRanges:
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                  sourceMember:
+                    maxLength: 128
+                    type: string
+                  sourceNativeId:
+                    maxLength: 64
+                    type: string
+                  startedAt:
+                    format: date-time
+                    type: string
+                  targetMember:
+                    maxLength: 128
+                    type: string
+                  targetNativeId:
+                    maxLength: 64
+                    type: string
+                  targetUid:
+                    maxLength: 64
+                    type: string
+                  updatedAt:
+                    format: date-time
+                    type: string
+                type: object
+              phase:
+                enum:
+                - Pending
+                - Bootstrapping
+                - Ready
+                - Progressing
+                - Degraded
+                - Paused
+                - RecoveryRequired
+                - Terminating
+                type: string
+              readReplicas:
+                format: int32
+                type: integer
+              readerSelector:
+                maxLength: 256
+                type: string
+              readyDataNodes:
+                format: int32
+                type: integer
+              readyReadReplicas:
+                format: int32
+                type: integer
+              readySentinels:
+                format: int32
+                type: integer
             type: object
         type: object
     served: true
     storage: true
     subresources:
+      scale:
+        labelSelectorPath: .status.readerSelector
+        specReplicasPath: .spec.readReplicas
+        statusReplicasPath: .status.readReplicas
       status: {}

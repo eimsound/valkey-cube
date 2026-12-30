@@ -22,7 +22,7 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyRestoreApplyConfiguration represents a declarative configuration of the ValkeyRestore type for use with apply.
-    /// ValkeyRestore is the Schema for the valkeyrestores API.
+    /// ValkeyRestore is the Schema for isolated cold restores into a new destination cluster/sentinel.
     /// </summary>
     public partial class ValkeyRestoreApplyConfiguration : global::KubeMachinery.Apply.TypeMetaApplyConfiguration, global::KubeMachinery.Apply.IApplyConfiguration
     {

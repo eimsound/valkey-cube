@@ -1,9 +1,22 @@
 apiVersion: valkey.valkey-cube.io/v1alpha1
 kind: ValkeySentinel
 metadata:
-  labels:
-    app.kubernetes.io/name: "valkey-cube"
-    app.kubernetes.io/managed-by: kustomize
-  name: valkeysentinel-sample
+  name: prod-sentinel
 spec:
-  # TODO(user): Add fields here
+  primaryName: mymaster
+  dataReplicas: 2
+  readReplicas: 0
+  sentinelReplicas: 3
+  quorum: 2
+  pod:
+    image: valkey/valkey:9.2.2
+  storage:
+    size: 10Gi
+    accessMode: ReadWriteOncePod
+  tls:
+    enabled: true
+    requireClientAuth: true
+    secretName: prod-sentinel-tls
+    autoReloadIntervalSeconds: 60
+  config:
+    maxmemory: 2gb

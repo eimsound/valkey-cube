@@ -22,7 +22,7 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyClusterApplyConfiguration represents a declarative configuration of the ValkeyCluster type for use with apply.
-    /// ValkeyCluster is the Schema for the valkeyclusters API.
+    /// ValkeyCluster is the Schema for sharded Valkey 9.2+ clusters.
     /// </summary>
     public partial class ValkeyClusterApplyConfiguration : global::KubeMachinery.Apply.TypeMetaApplyConfiguration, global::KubeMachinery.Apply.IApplyConfiguration
     {
@@ -61,6 +61,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public static ValkeyClusterApplyConfiguration ExtractStatus(global::ValkeyCube.Api.V1alpha1.ValkeyCluster resource, string fieldManager) =>
             ExtractFrom(resource, fieldManager, "status");
 
+        public static ValkeyClusterApplyConfiguration ExtractScale(global::ValkeyCube.Api.V1alpha1.ValkeyCluster resource, string fieldManager) =>
+            ExtractFrom(resource, fieldManager, "scale");
+
         public static ValkeyClusterApplyConfiguration ExtractFrom(global::ValkeyCube.Api.V1alpha1.ValkeyCluster resource, string fieldManager, string subresource)
         {
             global::System.ArgumentNullException.ThrowIfNull(resource);
@@ -82,6 +85,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 
         public static ValkeyClusterApplyConfiguration ExtractStatus(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager) =>
             ExtractFrom(resource, fieldManager, "status");
+
+        public static ValkeyClusterApplyConfiguration ExtractScale(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager) =>
+            ExtractFrom(resource, fieldManager, "scale");
 
         public static ValkeyClusterApplyConfiguration ExtractFrom(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager, string subresource)
         {

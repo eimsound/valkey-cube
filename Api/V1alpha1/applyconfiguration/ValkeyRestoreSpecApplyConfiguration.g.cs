@@ -22,15 +22,36 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyRestoreSpecApplyConfiguration represents a declarative configuration of the ValkeyRestoreSpec type for use with apply.
-    /// Defines the desired state of ValkeyRestore.
+    /// Immutable one-shot restore request into a brand-new destination ValkeyCluster or ValkeySentinel.
     /// </summary>
     public partial class ValkeyRestoreSpecApplyConfiguration
     {
         /// <summary>
-        /// Foo is an example field of ValkeyRestore. Edit ValkeyRestore.cs to remove/update.
+        /// Brand-new destination cluster/sentinel whose spec.bootstrap.restoreName references this restore.
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("foo")]
-        public string? Foo { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetRef")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? TargetRef { get; set; }
+
+        /// <summary>
+        /// Same-namespace ValkeyBackup name to restore from (mutually exclusive with externalSource).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("backupName")]
+        public string? BackupName { get; set; }
+
+        /// <summary>
+        /// External S3 backup manifest source (mutually exclusive with backupName).
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("externalSource")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyExternalRestoreSourceSpecApplyConfiguration? ExternalSource { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("expectedManifestSha256")]
+        public string? ExpectedManifestSha256 { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("mode")]
+        public string? Mode { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("spool")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupSpoolSpecApplyConfiguration? Spool { get; set; }
 
         public ValkeyRestoreSpecApplyConfiguration()
         {
@@ -41,9 +62,39 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// </summary>
         public static ValkeyRestoreSpecApplyConfiguration Create() => new ValkeyRestoreSpecApplyConfiguration();
 
-        public ValkeyRestoreSpecApplyConfiguration WithFoo(string? value)
+        public ValkeyRestoreSpecApplyConfiguration WithTargetRef(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyTargetReferenceApplyConfiguration? value)
         {
-            Foo = value;
+            TargetRef = value;
+            return this;
+        }
+
+        public ValkeyRestoreSpecApplyConfiguration WithBackupName(string? value)
+        {
+            BackupName = value;
+            return this;
+        }
+
+        public ValkeyRestoreSpecApplyConfiguration WithExternalSource(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyExternalRestoreSourceSpecApplyConfiguration? value)
+        {
+            ExternalSource = value;
+            return this;
+        }
+
+        public ValkeyRestoreSpecApplyConfiguration WithExpectedManifestSha256(string? value)
+        {
+            ExpectedManifestSha256 = value;
+            return this;
+        }
+
+        public ValkeyRestoreSpecApplyConfiguration WithMode(string? value)
+        {
+            Mode = value;
+            return this;
+        }
+
+        public ValkeyRestoreSpecApplyConfiguration WithSpool(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupSpoolSpecApplyConfiguration? value)
+        {
+            Spool = value;
             return this;
         }
 

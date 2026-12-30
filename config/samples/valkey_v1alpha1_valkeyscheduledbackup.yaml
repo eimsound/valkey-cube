@@ -1,9 +1,21 @@
 apiVersion: valkey.valkey-cube.io/v1alpha1
 kind: ValkeyScheduledBackup
 metadata:
-  labels:
-    app.kubernetes.io/name: "valkey-cube"
-    app.kubernetes.io/managed-by: kustomize
-  name: valkeyscheduledbackup-sample
+  name: prod-cluster-nightly
 spec:
-  # TODO(user): Add fields here
+  targetRef:
+    kind: ValkeyCluster
+    name: prod-cluster
+  schedule: "0 2 * * *"
+  timezone: UTC
+  concurrencyPolicy: Forbid
+  missedRunPolicy: Skip
+  retentionCount: 7
+  template:
+    method: Rdb
+    destination:
+      s3:
+        bucket: valkey-backups
+        prefix: prod-cluster/
+        region: us-east-1
+        credentialsSecretName: backup-s3-creds

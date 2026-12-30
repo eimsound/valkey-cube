@@ -1,0 +1,116 @@
+using System.Net;
+using static ValkeyCube.Protocol.ValkeyReplies;
+
+namespace ValkeyCube.Protocol;
+
+public static class ValkeyCommands
+{
+    private static async Task<string> Send(ValkeyClient client, CancellationToken ct, params string[] command) =>
+        Text(await client.ExecuteAsync(command, ct));
+
+    private static async Task Ok(ValkeyClient client, CancellationToken ct, params string[] command)
+    {
+        if (await Send(client, ct, command) != "OK") throw Invalid("OK response");
+    }
+
+    public static async Task<HelloInfo> Hello3Async(this ValkeyClient client, ValkeyCredentials? auth = null, CancellationToken ct = default)
+    {
+        string[] command = auth == null ? ["HELLO", "3"] : ["HELLO", "3", "AUTH", auth.Username, auth.Password];
+        var reply = Map(await client.ExecuteAsync(command, ct));
+        string Get(string key) => Text(reply.GetValueOrDefault(key) ?? throw Invalid(key));
+        if (Get("proto") != "3" || Get("server") != "valkey") throw Invalid("Valkey RESP3 handshake");
+        string mode = Get("mode");
+        return new(Get("server"), CheckVersion(Get("version")), ParseLong(Get("id")), mode,
+            mode == "sentinel" && !reply.ContainsKey("role") ? null : Get("role"));
+    }
+
+    public static Task<string> PingAsync(this ValkeyClient client, CancellationToken ct = default) => Send(client, ct, "PING");
+
+    public static async Task<ValkeyInfo> InfoAsync(this ValkeyClient client, string? section = null, CancellationToken ct = default) =>
+        ValkeyInfo.Parse(await Send(client, ct, section == null ? ["INFO"] : ["INFO", section]));
+
+    public static async Task<RoleInfo> RoleAsync(this ValkeyClient client, CancellationToken ct = default) =>
+        ParseRole(await client.ExecuteAsync(["ROLE"], ct));
+
+    public static Task<string> AclDigestAsync(this ValkeyClient client, CancellationToken ct = default) => Send(client, ct, "ACL", "DIGEST");
+    public static Task AclLoadAsync(this ValkeyClient client, CancellationToken ct = default) => Ok(client, ct, "ACL", "LOAD");
+    public static Task AclSetUserAsync(this ValkeyClient client, string user, IEnumerable<string> rules, CancellationToken ct = default) =>
+        Ok(client, ct, ["ACL", "SETUSER", user, .. rules]);
+    public static async Task<long> AclDelUserAsync(this ValkeyClient client, string user, CancellationToken ct = default) =>
+        ParseLong(await Send(client, ct, "ACL", "DELUSER", user));
+    public static async Task<string[]> AclUsersAsync(this ValkeyClient client, CancellationToken ct = default) =>
+        Items(await client.ExecuteAsync(["ACL", "USERS"], ct)).Select(Text).ToArray();
+
+    public static async Task<IReadOnlyDictionary<string, string>> ConfigGetAsync(this ValkeyClient client, string pattern, CancellationToken ct = default) =>
+        Fields(await client.ExecuteAsync(["CONFIG", "GET", pattern], ct));
+    public static Task ConfigSetAsync(this ValkeyClient client, string key, string value, CancellationToken ct = default) =>
+        Ok(client, ct, "CONFIG", "SET", key, value);
+    public static Task ConfigRewriteAsync(this ValkeyClient client, CancellationToken ct = default) => Ok(client, ct, "CONFIG", "REWRITE");
+    public static Task ReplicaOfAsync(this ValkeyClient client, ValkeyEndpoint? primary, CancellationToken ct = default) =>
+        primary == null ? Ok(client, ct, "REPLICAOF", "NO", "ONE") : Ok(client, ct, "REPLICAOF", primary.Host, Number(primary.Port));
+
+    public static async Task<ClusterInfo> ClusterInfoAsync(this ValkeyClient client, CancellationToken ct = default)
+    {
+        Dictionary<string, string> f = [];
+        foreach (string line in Lines(await Send(client, ct, "CLUSTER", "INFO")))
+            if (!AddField(f, line)) throw Invalid("CLUSTER INFO");
+        return new(Field(f, "cluster_state"), Numeric(f, "cluster_slots_assigned"), Numeric(f, "cluster_slots_ok"),
+            Numeric(f, "cluster_slots_fail"), Numeric(f, "cluster_current_epoch"), f);
+    }
+
+    public static Task<string> ClusterMyIdAsync(this ValkeyClient client, CancellationToken ct = default) => Send(client, ct, "CLUSTER", "MYID");
+    public static async Task<ClusterNode[]> ClusterNodesAsync(this ValkeyClient client, CancellationToken ct = default) =>
+        Lines(await Send(client, ct, "CLUSTER", "NODES")).Select(ParseNode).ToArray();
+    public static async Task<ClusterShard[]> ClusterShardsAsync(this ValkeyClient client, CancellationToken ct = default) =>
+        Items(await client.ExecuteAsync(["CLUSTER", "SHARDS"], ct)).Select(ParseShard).ToArray();
+    public static Task ClusterMeetAsync(this ValkeyClient client, string ip, int port, CancellationToken ct = default)
+    {
+        if (!IPAddress.TryParse(ip, out var address)) throw new ArgumentException("Numeric IP required", nameof(ip));
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        return Ok(client, ct, "CLUSTER", "MEET", address.ToString(), Number(port));
+    }
+
+    private static string[] Ranges(IEnumerable<SlotRange> slots)
+    {
+        var args = slots.Select(x => x.Checked()).SelectMany(x => new[] { Number(x.Start), Number(x.End) }).ToArray();
+        return args.Length == 0 ? throw new ArgumentException("Missing slot ranges", nameof(slots)) : args;
+    }
+
+    public static Task ClusterAddSlotsRangeAsync(this ValkeyClient client, IEnumerable<SlotRange> slots, CancellationToken ct = default) =>
+        Ok(client, ct, ["CLUSTER", "ADDSLOTSRANGE", .. Ranges(slots)]);
+    public static Task ClusterReplicateAsync(this ValkeyClient client, string id, CancellationToken ct = default) =>
+        Ok(client, ct, "CLUSTER", "REPLICATE", id);
+    public static Task ClusterFailoverAsync(this ValkeyClient client, CancellationToken ct = default) => Ok(client, ct, "CLUSTER", "FAILOVER");
+    public static Task ClusterMigrateSlotsAsync(this ValkeyClient client, IEnumerable<SlotRange> slots, string id,
+        ValkeyCredentials auth, CancellationToken ct = default) =>
+        Ok(client, ct, ["CLUSTER", "MIGRATESLOTS", "SLOTSRANGE", .. Ranges(slots), "NODE", id, "AUTH", auth.Username, auth.Password]);
+    public static async Task<SlotMigration[]> ClusterGetSlotMigrationsAsync(this ValkeyClient client, CancellationToken ct = default) =>
+        Items(await client.ExecuteAsync(["CLUSTER", "GETSLOTMIGRATIONS"], ct)).Select(x =>
+        {
+            var f = Fields(x);
+            return new SlotMigration(Field(f, "name"), Field(f, "operation"), Field(f, "slot_ranges"), Field(f, "source_node"),
+                Field(f, "target_node"), Field(f, "state"), Field(f, "message"), f);
+        }).ToArray();
+    public static Task ClusterCancelSlotMigrationsAsync(this ValkeyClient client, CancellationToken ct = default) =>
+        Ok(client, ct, "CLUSTER", "CANCELSLOTMIGRATIONS");
+    public static Task ClusterForgetAsync(this ValkeyClient client, string id, CancellationToken ct = default) =>
+        Ok(client, ct, "CLUSTER", "FORGET", id);
+
+    public static async Task<SentinelInstance> SentinelMasterAsync(this ValkeyClient client, string name, CancellationToken ct = default) =>
+        ParseSentinel(await client.ExecuteAsync(["SENTINEL", "MASTER", name], ct));
+    public static async Task<SentinelInstance[]> SentinelReplicasAsync(this ValkeyClient client, string name, CancellationToken ct = default) =>
+        Items(await client.ExecuteAsync(["SENTINEL", "REPLICAS", name], ct)).Select(ParseSentinel).ToArray();
+    public static async Task<SentinelInstance[]> SentinelSentinelsAsync(this ValkeyClient client, string name, CancellationToken ct = default) =>
+        Items(await client.ExecuteAsync(["SENTINEL", "SENTINELS", name], ct)).Select(ParseSentinel).ToArray();
+    public static Task<string> SentinelCkQuorumAsync(this ValkeyClient client, string name, CancellationToken ct = default) =>
+        Send(client, ct, "SENTINEL", "CKQUORUM", name);
+    public static async Task<ValkeyEndpoint?> SentinelGetMasterAddrByNameAsync(this ValkeyClient client, string name, CancellationToken ct = default) =>
+        (await client.ExecuteAsync(["SENTINEL", "GET-MASTER-ADDR-BY-NAME", name], ct)).Unwrap() switch
+        {
+            Resp3Value.Null => null,
+            Resp3Value.Array { Items: [var host, var port] } => Address(host, port),
+            _ => throw Invalid("sentinel address")
+        };
+    public static Task SentinelFailoverCoordinatedAsync(this ValkeyClient client, string name, CancellationToken ct = default) =>
+        Ok(client, ct, "SENTINEL", "FAILOVER", name, "COORDINATED");
+}

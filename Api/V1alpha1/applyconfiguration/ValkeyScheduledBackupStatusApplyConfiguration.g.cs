@@ -22,13 +22,28 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyScheduledBackupStatusApplyConfiguration represents a declarative configuration of the ValkeyScheduledBackupStatus type for use with apply.
-    /// Defines the observed state of ValkeyScheduledBackup.
+    /// Observed schedule state of ValkeyScheduledBackup.
     /// </summary>
     public partial class ValkeyScheduledBackupStatusApplyConfiguration
     {
-        /// <summary>
-        /// Represents the observations of a ValkeyScheduledBackup's current state.
-        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("observedGeneration")]
+        public long? ObservedGeneration { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetUid")]
+        public string? TargetUid { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("lastScheduledTime")]
+        public global::System.DateTime? LastScheduledTime { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("lastSuccessfulTime")]
+        public global::System.DateTime? LastSuccessfulTime { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("lastSuccessfulBackupName")]
+        public string? LastSuccessfulBackupName { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("activeBackupName")]
+        public string? ActiveBackupName { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("conditions")]
         public global::System.Collections.Generic.List<global::KubeMachinery.Apply.ConditionApplyConfiguration>? Conditions { get; set; }
 
@@ -40,6 +55,42 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// Constructs a declarative configuration of the ValkeyScheduledBackupStatus type for use with apply.
         /// </summary>
         public static ValkeyScheduledBackupStatusApplyConfiguration Create() => new ValkeyScheduledBackupStatusApplyConfiguration();
+
+        public ValkeyScheduledBackupStatusApplyConfiguration WithObservedGeneration(long? value)
+        {
+            ObservedGeneration = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupStatusApplyConfiguration WithTargetUid(string? value)
+        {
+            TargetUid = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupStatusApplyConfiguration WithLastScheduledTime(global::System.DateTime? value)
+        {
+            LastScheduledTime = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupStatusApplyConfiguration WithLastSuccessfulTime(global::System.DateTime? value)
+        {
+            LastSuccessfulTime = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupStatusApplyConfiguration WithLastSuccessfulBackupName(string? value)
+        {
+            LastSuccessfulBackupName = value;
+            return this;
+        }
+
+        public ValkeyScheduledBackupStatusApplyConfiguration WithActiveBackupName(string? value)
+        {
+            ActiveBackupName = value;
+            return this;
+        }
 
         public ValkeyScheduledBackupStatusApplyConfiguration WithConditions(params global::KubeMachinery.Apply.ConditionApplyConfiguration[] values)
         {

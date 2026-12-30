@@ -20,7 +20,6 @@ webhooks:
     - v1alpha1
     operations:
     - CREATE
-    - DELETE
     - UPDATE
     resources:
     - valkeyclusters
@@ -41,7 +40,6 @@ webhooks:
     - v1alpha1
     operations:
     - CREATE
-    - DELETE
     - UPDATE
     resources:
     - valkeysentinels
@@ -62,7 +60,6 @@ webhooks:
     - v1alpha1
     operations:
     - CREATE
-    - DELETE
     - UPDATE
     resources:
     - valkeyusers

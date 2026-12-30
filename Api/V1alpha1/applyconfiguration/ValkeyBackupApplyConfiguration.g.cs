@@ -22,7 +22,7 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyBackupApplyConfiguration represents a declarative configuration of the ValkeyBackup type for use with apply.
-    /// ValkeyBackup is the Schema for the valkeybackups API.
+    /// ValkeyBackup is the Schema for one-shot Valkey backups.
     /// </summary>
     public partial class ValkeyBackupApplyConfiguration : global::KubeMachinery.Apply.TypeMetaApplyConfiguration, global::KubeMachinery.Apply.IApplyConfiguration
     {

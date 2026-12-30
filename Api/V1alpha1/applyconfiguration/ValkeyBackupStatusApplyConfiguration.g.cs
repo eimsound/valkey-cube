@@ -22,13 +22,49 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 {
     /// <summary>
     /// ValkeyBackupStatusApplyConfiguration represents a declarative configuration of the ValkeyBackupStatus type for use with apply.
-    /// Defines the observed state of ValkeyBackup.
+    /// Observed execution and verified artifact metadata of ValkeyBackup.
     /// </summary>
     public partial class ValkeyBackupStatusApplyConfiguration
     {
-        /// <summary>
-        /// Represents the observations of a ValkeyBackup's current state.
-        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("observedGeneration")]
+        public long? ObservedGeneration { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("targetUid")]
+        public string? TargetUid { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("phase")]
+        public string? Phase { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("backupId")]
+        public string? BackupId { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("valkeyVersion")]
+        public string? ValkeyVersion { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("rdbFormat")]
+        public string? RdbFormat { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("manifestPath")]
+        public string? ManifestPath { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("manifestSha256")]
+        public string? ManifestSha256 { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("totalBytes")]
+        public long? TotalBytes { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("shardCount")]
+        public int? ShardCount { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("jobName")]
+        public string? JobName { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("startedAt")]
+        public global::System.DateTime? StartedAt { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("completedAt")]
+        public global::System.DateTime? CompletedAt { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("conditions")]
         public global::System.Collections.Generic.List<global::KubeMachinery.Apply.ConditionApplyConfiguration>? Conditions { get; set; }
 
@@ -40,6 +76,84 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// Constructs a declarative configuration of the ValkeyBackupStatus type for use with apply.
         /// </summary>
         public static ValkeyBackupStatusApplyConfiguration Create() => new ValkeyBackupStatusApplyConfiguration();
+
+        public ValkeyBackupStatusApplyConfiguration WithObservedGeneration(long? value)
+        {
+            ObservedGeneration = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithTargetUid(string? value)
+        {
+            TargetUid = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithPhase(string? value)
+        {
+            Phase = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithBackupId(string? value)
+        {
+            BackupId = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithValkeyVersion(string? value)
+        {
+            ValkeyVersion = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithRdbFormat(string? value)
+        {
+            RdbFormat = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithManifestPath(string? value)
+        {
+            ManifestPath = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithManifestSha256(string? value)
+        {
+            ManifestSha256 = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithTotalBytes(long? value)
+        {
+            TotalBytes = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithShardCount(int? value)
+        {
+            ShardCount = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithJobName(string? value)
+        {
+            JobName = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithStartedAt(global::System.DateTime? value)
+        {
+            StartedAt = value;
+            return this;
+        }
+
+        public ValkeyBackupStatusApplyConfiguration WithCompletedAt(global::System.DateTime? value)
+        {
+            CompletedAt = value;
+            return this;
+        }
 
         public ValkeyBackupStatusApplyConfiguration WithConditions(params global::KubeMachinery.Apply.ConditionApplyConfiguration[] values)
         {

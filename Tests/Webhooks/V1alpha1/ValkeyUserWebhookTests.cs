@@ -12,60 +12,78 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-*/using k8s.Models;
+*/
+
+using k8s.Models;
+using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Webhooks.V1alpha1;
 using Xunit;
 
 namespace ValkeyCube.Tests.Webhooks.V1alpha1;
 
-using ValkeyUser = global::ValkeyCube.Api.V1alpha1.ValkeyUser;
-
-public sealed partial class ValkeyUserWebhookTests
+public sealed class ValkeyUserWebhookTests
 {
+    private static ValkeyUser CreateValidUser() => new()
+    {
+        Metadata = new V1ObjectMeta { Name = "app-reader", NamespaceProperty = "default" },
+        Spec = new ValkeyUserSpec
+        {
+            TargetRef = new ValkeyTargetReference { Kind = ValkeyTargetKinds.ValkeyCluster, Name = "prod-cache" },
+            Username = "app-reader",
+            PasswordSecretRef = new SecretKeyReference { Name = "app-reader-pw", Key = "password" },
+            AclRules = ["+@read", "~app:*"]
+        }
+    };
 
     [Fact]
-    public async Task ValidateCreateAsync_ValidObject_AllowsCreation()
+    public async Task ValidateCreateAsync_ValidUser_Succeeds()
     {
         var webhook = new ValkeyUserWebhook();
-        var obj = new ValkeyUser
-        {
-            Metadata = new V1ObjectMeta { Name = "sample", NamespaceProperty = "default" }
-        };
-
-        var warnings = await webhook.ValidateCreateAsync(obj);
-
+        var warnings = await webhook.ValidateCreateAsync(CreateValidUser());
         Assert.Null(warnings);
     }
 
-    [Fact]
-    public async Task ValidateUpdateAsync_ValidObject_AllowsUpdate()
+    [Theory]
+    [InlineData("default")]
+    [InlineData("operator")]
+    [InlineData("valkey-cube-admin")]
+    [InlineData("exporter")]
+    [InlineData("backup")]
+    public async Task ValidateCreateAsync_ReservedUsername_Rejects(string username)
     {
         var webhook = new ValkeyUserWebhook();
-        var oldObj = new ValkeyUser
-        {
-            Metadata = new V1ObjectMeta { Name = "sample", NamespaceProperty = "default" }
-        };
-        var newObj = new ValkeyUser
-        {
-            Metadata = new V1ObjectMeta { Name = "sample", NamespaceProperty = "default" }
-        };
+        var obj = CreateValidUser();
+        obj.Spec.Username = username;
 
-        var warnings = await webhook.ValidateUpdateAsync(oldObj, newObj);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(obj));
+    }
 
-        Assert.Null(warnings);
+    [Theory]
+    [InlineData("+@all")]
+    [InlineData("+@admin")]
+    [InlineData("+config|set")]
+    [InlineData("+acl|setuser")]
+    [InlineData("+cluster|failover")]
+    [InlineData(">inline-password")]
+    [InlineData("nopass")]
+    [InlineData("+get +set")]
+    public async Task ValidateCreateAsync_ForbiddenOrMalformedAclRule_Rejects(string rule)
+    {
+        var webhook = new ValkeyUserWebhook();
+        var obj = CreateValidUser();
+        obj.Spec.AclRules = [rule];
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(obj));
     }
 
     [Fact]
-    public async Task ValidateDeleteAsync_ValidObject_AllowsDeletion()
+    public async Task ValidateUpdateAsync_TargetRefMutation_Rejects()
     {
         var webhook = new ValkeyUserWebhook();
-        var obj = new ValkeyUser
-        {
-            Metadata = new V1ObjectMeta { Name = "sample", NamespaceProperty = "default" }
-        };
+        var oldObj = CreateValidUser();
+        var newObj = CreateValidUser();
+        newObj.Spec.TargetRef.Name = "other-cluster";
 
-        var warnings = await webhook.ValidateDeleteAsync(obj);
-
-        Assert.Null(warnings);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateUpdateAsync(oldObj, newObj));
     }
 }
