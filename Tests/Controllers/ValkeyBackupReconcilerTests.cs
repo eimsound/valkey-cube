@@ -1,71 +1,206 @@
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/using ControllerRuntime.Client;
-using ControllerRuntime.Reconcile;
-using k8s.Models;
+using System.Net.Sockets;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using System.Text.Json;
+using ControllerRuntime.Client;
 using KubeMachinery.Schema;
+using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
+using ValkeyCube.Protocol;
+using ValkeyCube.Workloads.Jobs;
+using ValkeyCube.Workloads;
 using Xunit;
+using k8s.Models;
+using static ValkeyCube.Tests.Controllers.PeripheralFixture;
 
 namespace ValkeyCube.Tests.Controllers;
 
-using ValkeyBackup = global::ValkeyCube.Api.V1alpha1.ValkeyBackup;
-
+[Collection("Peripheral controllers")]
 public sealed class ValkeyBackupReconcilerTests
 {
-    [Fact]
-    public async Task ReconcileAsync_ExistingResource_ReturnsEmptyResult()
+    private sealed class Mapper : IRestMapper
     {
-        var scheme = Scheme.CreateDefault();
-        global::ValkeyCube.Api.V1alpha1.GroupVersionInfo.AddToScheme(scheme);
+        public ValueTask<RestMapping?> TryMapAsync(GroupVersionKind gvk, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<RestMapping?>(new(gvk, new(gvk.Group, gvk.Version, "volumesnapshots"), ResourceScope.Namespaced));
+        public ValueTask<RestMapping?> TryMapAsync(GroupVersionResource gvr, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public void Reset() { }
+    }
 
-        var resource = new ValkeyBackup
+    [Theory]
+    [InlineData("success", false)]
+    [InlineData("success", true)]
+    [InlineData("epoch", false)]
+    [InlineData("job", false)]
+    [InlineData("manifest", false)]
+    [InlineData("cancel", false)]
+    public async Task RdbBarrierAndArtifactLifecycle(string outcome, bool delete)
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        var backup = NewBackup();
+        backup.Spec!.TtlSeconds = 3600;
+        if (delete) backup.Spec.ArtifactRetentionPolicy = "Delete";
+        await f.Client.CreateAsync(backup);
+        await f.Pause(true);
+        await f.Run(f.Backup, "backup", 2);
+        Assert.Empty(await f.Client.ListAsync<V1Job>());
+        Assert.Equal("TargetPaused", (await f.Read<ValkeyBackup>("backup")).Status!.Conditions![0].Reason);
+        await f.Pause(false);
+        await f.Run(f.Backup, "backup", 2);
+        backup = await f.Read<ValkeyBackup>("backup");
+        Assert.Equal("Running", backup.Status!.Phase);
+        Assert.Equal("target", backup.Status.TargetUid);
+        f.SourceUid = backup.Metadata.Uid;
+        var prefix = "daily/" + f.SourceUid;
+        Assert.Equal(f.SourceUid, backup.Status.BackupId);
+        Assert.Equal("BackupBarrier", (await f.F.Cluster()).Status!.Operation!.Kind);
+        var job = Assert.Single(await f.Client.ListAsync<V1Job>());
+        Assert.Equal(4, job.Spec.Template.Spec.InitContainers.Count);
+        Assert.Equal("verify-rdb", job.Spec.Template.Spec.InitContainers.Last().Name);
+        Assert.Equal("upload", job.Spec.Template.Spec.Containers.Single().Name);
+        if (outcome == "cancel")
         {
-            Metadata = new V1ObjectMeta
-            {
-                Name = "test-resource",
-                NamespaceProperty = "default"
-            }
+            await f.Client.DeleteAsync(backup);
+            await f.Run(f.Backup, "backup");
+            Assert.Equal("Failed", (await f.F.Cluster()).Status!.Operation!.Phase);
+            Assert.Empty(await f.Client.ListAsync<V1Job>());
+            return;
+        }
+
+        var pod = new V1Pod { Metadata = Meta("capture"), Spec = job.Spec.Template.Spec };
+        pod.Metadata.Labels = job.Metadata.Labels;
+        await f.Client.CreateAsync(pod);
+        pod.Status = new()
+        {
+            InitContainerStatuses = job.Spec.Template.Spec.InitContainers.Select(c => new V1ContainerStatus
+            { Name = c.Name, State = new() { Terminated = new() { ExitCode = 0 } } }).ToList()
         };
+        await f.Client.Status().UpdateAsync(pod);
+        await f.Run(f.Backup, "backup");
+        Assert.Equal("Uploading", (await f.Read<ValkeyBackup>("backup")).Status!.Phase);
+        var summary = new ToolUploadSummary(1, f.SourceUid, "target", prefix + "/backup-manifest.json", Digest, 300, 3);
+        pod.Status.ContainerStatuses = [new() { Name = "upload", State = new() { Terminated = new()
+        {
+            ExitCode = outcome == "job" ? 5 : 0, Message = outcome == "job" ? "storage error" :
+                JsonSerializer.Serialize(summary, ProtocolJsonContext.Default.ToolUploadSummary)
+        } } }];
+        await f.Client.Status().UpdateAsync(pod);
+        job.Status = outcome == "job" ? new() { Failed = 1 } : new() { Succeeded = 1 };
+        await f.Client.Status().UpdateAsync(job);
+        if (outcome == "epoch") f.F.Wire.Epoch++;
+        if (outcome == "manifest") f.SourceUid = "another";
+        var result = await f.Run(f.Backup, "backup");
+        var done = await f.Read<ValkeyBackup>("backup");
+        Assert.Equal(outcome == "success" ? "Succeeded" : "Failed", done.Status!.Phase);
+        Assert.Equal(done.Status.Phase, (await f.F.Cluster()).Status!.Operation!.Phase);
+        Assert.NotNull(done.Status.CompletedAt);
+        if (outcome == "job") Assert.Contains("code 5", done.Status.Conditions![0].Message);
+        if (outcome == "success")
+        {
+            Assert.Equal(Digest, f.Expected);
+            Assert.Equal(prefix, f.Prefix);
+            Assert.Equal(Digest, done.Status.ManifestSha256);
+            Assert.Equal(summary.ManifestKey, done.Status.ManifestPath);
+            Assert.Equal(300, done.Status.TotalBytes);
+            Assert.Equal(3, done.Status.ShardCount);
+            Assert.Equal(TimeSpan.FromHours(1), result.RequeueAfter);
+            f.Clock.Advance(3600);
+            await f.Run(f.Backup, "backup", 2);
+            Assert.Empty(await f.Client.ListAsync<ValkeyBackup>());
+            Assert.Empty(await f.Client.ListAsync<V1Job>());
+            if (delete) Assert.Equal(prefix, Assert.Single(f.Deleted));
+            else Assert.Empty(f.Deleted);
+        }
+    }
 
-        var client = new FakeClientBuilder()
-            .WithScheme(scheme)
-            .WithStatusSubresource<ValkeyBackup>()
-            .WithObjects(resource)
-            .Build();
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SnapshotProjectionAndRetention(bool mapped, bool delete)
+    {
+        using var f = new PeripheralFixture(mapper: mapped ? new Mapper() : null);
+        await f.F.Bootstrap();
+        var backup = NewBackup();
+        backup.Spec!.Method = ValkeyBackupMethods.VolumeSnapshot;
+        backup.Spec.Destination = new() { VolumeSnapshot = new() };
+        if (delete) backup.Spec.ArtifactRetentionPolicy = "Delete";
+        await f.Client.CreateAsync(backup);
+        await f.Run(f.Backup, "backup", 3);
+        var current = await f.Read<ValkeyBackup>("backup");
+        if (!mapped)
+        {
+            Assert.Equal("VolumeSnapshotCrdNotInstalled", current.Status!.Conditions![0].Reason);
+            Assert.NotEqual("BackupBarrier", (await f.F.Cluster()).Status!.Operation!.Kind);
+            return;
+        }
+        Assert.Equal("Verifying", current.Status!.Phase);
+        var gvk = VolumeSnapshotProjector.VolumeSnapshot;
+        var snapshots = await f.Client.ListAsync(gvk);
+        Assert.Equal(3, snapshots.Count);
+        foreach (var item in snapshots)
+        {
+            item.Content["status"] = new JsonObject { ["readyToUse"] = true, ["restoreSize"] = delete ? "2Gi" : "bad" };
+            await f.Client.UpdateAsync(item);
+        }
+        await f.Run(f.Backup, "backup");
+        current = await f.Read<ValkeyBackup>("backup");
+        Assert.Equal("Succeeded", current.Status!.Phase);
+        Assert.Equal(3, current.Status.ShardCount);
+        Assert.Equal(delete ? 6L << 30 : (long?)null, current.Status.TotalBytes);
+        Assert.Equal("Succeeded", (await f.F.Cluster()).Status!.Operation!.Phase);
+        await f.Client.DeleteAsync(current);
+        await f.Run(f.Backup, "backup");
+        Assert.Equal(delete ? 0 : 3, (await f.Client.ListAsync(gvk)).Count);
+    }
 
-        var reconciler = new ValkeyBackupReconciler(client, scheme);
-        var result = await reconciler.ReconcileAsync(new ReconcileRequest("default", "test-resource"));
-
-        Assert.Equal(ReconcileResult.Empty, result);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LiveStoreReadsDedicatedCredentialsAndVerifiesManifest(bool session)
+    {
+        using var f = new PeripheralFixture();
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        var endpoint = $"http://{socket.LocalEndpoint}/";
+        socket.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(endpoint);
+        listener.Start();
+        var s3 = new ValkeyS3DestinationSpec { Bucket = "bucket", Endpoint = endpoint, ForcePathStyle = true, CredentialsSecretName = "keys" };
+        var data = new Dictionary<string, byte[]> { ["accessKeyId"] = "access"u8.ToArray(), ["secretAccessKey"] = "secret"u8.ToArray() };
+        if (session) data["sessionToken"] = "token"u8.ToArray();
+        await f.Client.CreateAsync(new V1Secret { Metadata = Meta("keys"), Data = data });
+        var store = new LiveBackupArtifactStore(f.Client);
+        await Assert.ThrowsAsync<ArgumentException>(() => store.DeleteBackupPrefixAsync("ns", s3, "///", default));
+        var manifest = (await f.DownloadManifestAsync("ns", s3, "folder", null, default)).Manifest;
+        var json = JsonSerializer.SerializeToUtf8Bytes(manifest, ProtocolJsonContext.Default.BackupManifest);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(json));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var download = store.DownloadManifestAsync("ns", s3, "folder", digest, timeout.Token);
+        var context = await listener.GetContextAsync().WaitAsync(timeout.Token);
+        Assert.Equal("/bucket/folder/backup-manifest.json", context.Request.Url!.AbsolutePath);
+        Assert.Equal(session ? "token" : null, context.Request.Headers["x-amz-security-token"]);
+        context.Response.Close(json, false);
+        Assert.Equal(digest, (await download).ManifestSha256);
     }
 
     [Fact]
-    public async Task ReconcileAsync_MissingResource_IgnoresNotFound()
+    public async Task NeverAdoptOrDeleteForeignJob()
     {
-        var scheme = Scheme.CreateDefault();
-        global::ValkeyCube.Api.V1alpha1.GroupVersionInfo.AddToScheme(scheme);
-
-        var client = new FakeClientBuilder()
-            .WithScheme(scheme)
-            .WithStatusSubresource<ValkeyBackup>()
-            .Build();
-
-        var reconciler = new ValkeyBackupReconciler(client, scheme);
-        var result = await reconciler.ReconcileAsync(new ReconcileRequest("default", "does-not-exist"));
-
-        Assert.Equal(ReconcileResult.Empty, result);
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        var backup = NewBackup();
+        await f.Client.CreateAsync(backup);
+        var jobName = WorkloadNaming.BackupJob("backup", backup.Metadata.Uid);
+        await f.Client.CreateAsync(new V1Job { Metadata = Meta(jobName) });
+        await f.Run(f.Backup, "backup", 3);
+        backup = await f.Read<ValkeyBackup>("backup");
+        Assert.Equal("ForeignJob", backup.Status!.Conditions![0].Reason);
+        await f.Client.DeleteAsync(backup);
+        await f.Run(f.Backup, "backup");
+        Assert.Single(await f.Client.ListAsync<V1Job>());
     }
 }

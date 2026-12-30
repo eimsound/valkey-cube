@@ -1,83 +1,245 @@
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/using ControllerRuntime;
+using System.Text.Json;
 using ControllerRuntime.Client;
+using ControllerRuntime.Handler;
 using ControllerRuntime.Manager;
 using ControllerRuntime.Reconcile;
+using ControllerRuntime.Recorder;
+using ControllerRuntime;
 using KubeMachinery.Annotations;
 using KubeMachinery.Meta;
 using KubeMachinery.Schema;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
+using ValkeyCube.Api.V1alpha1.ApplyConfiguration;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Execution;
+using ValkeyCube.Metrics;
+using ValkeyCube.Observation;
+using ValkeyCube.Planning;
+using ValkeyCube.Protocol;
+using ValkeyCube.Storage;
+using ValkeyCube.Workloads;
+using k8s.Models;
+using static ValkeyCube.Controllers.LiveBackupArtifactStore;
+using static ValkeyCube.Controllers.Peripheral;
+using static ValkeyCube.Controllers.PeripheralTarget;
 
 namespace ValkeyCube.Controllers;
 
-using ValkeyRestore = global::ValkeyCube.Api.V1alpha1.ValkeyRestore;
-
-/// <summary>
-/// Reconciles <see cref="ValkeyRestore"/> objects.
-/// </summary>
-[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyrestores"], Verbs = ["get", "list", "watch", "create", "update", "patch", "delete"])]
-[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyrestores/status"], Verbs = ["get", "update", "patch"])]
+[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyrestores"], Verbs = ["get", "list", "watch", "patch"])]
+[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyrestores/status"], Verbs = ["patch"])]
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyrestores/finalizers"], Verbs = ["update"])]
-public sealed class ValkeyRestoreReconciler : IReconciler
+public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, ILogger<ValkeyRestoreReconciler>? logger,
+    IReader? apiReader, PeripheralOperationCoordinator? coordinator = null, IValkeyNodeProbe? probe = null,
+    IBackupArtifactStore? artifactStore = null, IEventRecorder? recorder = null,
+    ValkeyOperatorMetrics? metrics = null, TimeProvider? clock = null, string? toolImage = null) : IReconciler
 {
-    private readonly IKubeClient _client;
-    private readonly Scheme _scheme;
-    private readonly ILogger<ValkeyRestoreReconciler> _logger;
+    public ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, ILogger<ValkeyRestoreReconciler>? logger = null)
+        : this(client, scheme, logger, client) { }
 
-    public ValkeyRestoreReconciler(
-        IKubeClient client,
-        Scheme scheme,
-        ILogger<ValkeyRestoreReconciler>? logger = null)
-    {
-        _client = client ?? throw new ArgumentNullException(nameof(client));
-        _scheme = scheme ?? throw new ArgumentNullException(nameof(scheme));
-        _logger = logger ?? NullLogger<ValkeyRestoreReconciler>.Instance;
-    }
+    private readonly IReader reader = apiReader ?? client;
+    private const string Finalizer = "valkey.valkey-cube.io/restore-finalizer";
+    private readonly PeripheralOperationCoordinator operations = coordinator ??
+        new(new(new(client, clock), new LiveValkeyExecutionTransport(apiReader ?? client)));
+    private readonly IBackupArtifactStore artifacts = artifactStore ?? new LiveBackupArtifactStore(apiReader ?? client);
 
-    public async Task<ReconcileResult> ReconcileAsync(
-        ReconcileRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ReconcileResult> ReconcileAsync(ReconcileRequest request, CancellationToken ct = default)
     {
-        ValkeyRestore resource;
-        try
+        ArgumentNullException.ThrowIfNull(scheme);
+        logger?.LogDebug("Reconciling ValkeyRestore {Key}", request.NamespacedName);
+        var resource = await reader.ReadAsync<ValkeyRestore>(request.NamespacedName, ct);
+        if (resource?.Spec is not { } spec) return ReconcileResult.Empty;
+        var meta = resource.Metadata;
+        var ns = meta.NamespaceProperty;
+        var uid = meta.Uid;
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        bool deleting = meta.DeletionTimestamp != null;
+        if (!ControllerUtil.ContainsFinalizer(resource, Finalizer))
+            return deleting ? ReconcileResult.Empty : await client.FinalizerAsync(resource, Finalizer, ct);
+        var status = Project<ValkeyRestoreStatusApplyConfiguration>(resource.Status);
+        status.ObservedGeneration = meta.Generation;
+
+        if (!deleting && status.Phase is "Succeeded" or "Failed") return ReconcileResult.Empty;
+        var target = await reader.ResolveAsync(ns, spec.TargetRef, ct);
+
+        async Task<bool> Abort(string reason)
         {
-            resource = await _client.GetAsync<ValkeyRestore>(request.NamespacedName, cancellationToken).ConfigureAwait(false);
+            if (target == null || target.Uid != status.TargetUid || !target.Holds("Restore", uid)) return true;
+            return await operations.AbortRestoreBarrierAsync(await target.ObserveAsync(reader, probe, ct), uid, reason, ct)
+                == ExecutionStatus.Succeeded;
         }
-        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex))
+
+        if (deleting)
+            return await Abort("ValkeyRestore deleted") ? await client.FinalizerAsync(resource, Finalizer, ct) : After(2);
+
+        async Task<ReconcileResult> Publish(string phase, string reason, int delay = 2, string? message = null)
         {
-            _logger.LogInformation("ValkeyRestore {Key} not found; ignoring since object must be deleted.", request.NamespacedName);
-            return ReconcileResult.Empty;
+            bool degraded = phase == "Failed";
+            if (degraded && !await Abort(message ?? reason)) return After(2);
+            status.Phase = phase;
+            if (phase is "Succeeded" or "Failed") status.CompletedAt ??= (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+            status.Conditions = Conditions(meta, resource.Status?.Conditions, now, reason, phase == "Succeeded", degraded, message);
+            if (!Same(resource.Status, status))
+            {
+                await client.Status().ApplyAsync(ValkeyRestoreApplyConfiguration.Create(meta.Name, ns)
+                    .WithUid(uid).WithResourceVersion(meta.ResourceVersion).WithStatus(status),
+                    new ApplyOptions { FieldManager = FieldManagers.RestoreController, Force = true }, ct);
+                if (degraded) recorder?.Event(resource, "Warning", reason, message ?? reason);
+            }
+            if (phase == "Succeeded") recorder?.Event(resource, "Normal", "RestoreSucceeded", "Cold restore completed");
+            return status.CompletedAt != null ? ReconcileResult.Empty : After(delay);
         }
 
-        _logger.LogInformation("Reconciling ValkeyRestore {Key}", NamespacedName.FromObject(resource));
+        if (target == null) return await Publish("Pending", "AwaitingTarget", 5);
+        if (status.TargetUid != null && status.TargetUid != target.Uid) return await Publish("Failed", "TargetUidMismatch");
+        status.TargetUid = target.Uid;
+        if (target.Completed == uid) return await Publish("Succeeded", "RestoreSucceeded");
+        if (target.Paused) return await Publish("Pending", "TargetPaused", 20);
+        var workload = target.Workload;
+        if ((workload.Cluster?.Bootstrap ?? workload.Sentinel?.Bootstrap)?.RestoreName != meta.Name)
+            return await Publish("Failed", "TargetNotBoundToRestore");
+        if (target.Completed != null || target.Phase == "Ready" || target.Deleting)
+            return await Publish("Failed", "TargetAlreadyInitialized");
 
-        // TODO(user): your logic here
-        _ = _scheme;
+        ValkeyS3DestinationSpec s3;
+        string? prefix;
+        string? expected = spec.ExpectedManifestSha256;
+        string? sourceTarget = null;
+        if (spec.BackupName != null)
+        {
+            var backup = await reader.ReadAsync<ValkeyBackup>(new(ns, spec.BackupName), ct);
+            if (backup == null) return await Publish("Pending", "AwaitingSourceBackup", 5);
+            if (status.SourceBackupUid != null && status.SourceBackupUid != backup.Metadata.Uid)
+                return await Publish("Failed", "SourceBackupUidMismatch");
+            status.SourceBackupUid = backup.Metadata.Uid;
+            if (backup.Status?.Phase is not ("Succeeded" or "Failed"))
+                return await Publish("Pending", "AwaitingSourceBackup", 5);
+            if (backup.Status.Phase == "Failed" || backup.Spec?.Method != ValkeyBackupMethods.Rdb ||
+                backup.Spec.Destination.S3 is not { } source || string.IsNullOrWhiteSpace(backup.Status.ManifestSha256))
+                return await Publish("Failed", "InvalidSourceBackup");
+            s3 = source;
+            sourceTarget = backup.Status.TargetUid;
+            if (expected != null && !expected.Equals(backup.Status.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+                return await Publish("Failed", "ManifestDigestMismatch");
+            expected ??= backup.Status.ManifestSha256;
+            prefix = DirectoryPrefix(s3, backup.Status.ManifestPath);
+            if (prefix == null && !string.IsNullOrWhiteSpace(backup.Status.BackupId))
+                prefix = Prefix(s3, backup.Status.BackupId);
+        }
+        else if (spec.ExternalSource is { } external)
+        {
+            s3 = external.S3;
+            prefix = DirectoryPrefix(s3, external.ManifestKey);
+        }
+        else return await Publish("Failed", "InvalidSourceBackup");
 
-        return ReconcileResult.Empty;
+        if (string.IsNullOrWhiteSpace(prefix) || string.IsNullOrWhiteSpace(s3.Bucket) || Collision(workload, s3))
+            return await Publish("Failed", "InvalidManifestSource");
+        if (resource.Status?.TargetUid == null || resource.Status.SourceBackupUid != status.SourceBackupUid)
+            return await Publish("Validating", "SourceBound", 1);
+
+        DownloadedManifestResult downloaded;
+        expected ??= status.VerifiedManifestSha256;
+        try { downloaded = await artifacts.DownloadManifestAsync(ns, s3, prefix, expected, ct); }
+        catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or FormatException)
+        {
+            return await Publish("Failed", e.Message.Contains("SHA-256", StringComparison.OrdinalIgnoreCase)
+                ? "ManifestDigestMismatch" : "InvalidManifest");
+        }
+
+        var manifest = downloaded.Manifest;
+        if (expected != null && !expected.Equals(downloaded.ManifestSha256, StringComparison.OrdinalIgnoreCase) ||
+            status.VerifiedManifestSha256 != null && status.VerifiedManifestSha256 != downloaded.ManifestSha256)
+            return await Publish("Failed", "ManifestDigestMismatch");
+        if (manifest.ContractVersion != ValkeyToolContract.ContractVersion || manifest.Shards.Count < 1 ||
+            manifest.Shards.Count > (workload.Cluster?.Shards ?? 1) ||
+            status.SourceBackupUid != null && manifest.BackupUid != status.SourceBackupUid ||
+            sourceTarget != null && manifest.TargetUid != sourceTarget)
+            return await Publish("Failed", "InvalidManifest");
+        status.VerifiedManifestSha256 = downloaded.ManifestSha256;
+        status.StartedAt ??= now.UtcDateTime;
+        var acl = await reader.ReadAsync<V1Secret>(new(ns, workload.Names.Acl), ct);
+        if (acl == null || !target.OwnsAcl(acl) || Credentials(acl) is not { } credentials)
+            return await Publish("Validating", "AwaitingTargetCredentials");
+        if (resource.Status.VerifiedManifestSha256 == null) return await Publish("Validating", "ManifestVerified", 1);
+
+        var snapshot = await target.ObserveAsync(reader, probe, ct);
+        if (!target.Holds("Restore", uid))
+        {
+            var acquired = await operations.AcquireRestoreBarrierAsync(snapshot, uid, ct);
+            var fresh = await reader.ResolveAsync(ns, spec.TargetRef, ct);
+            if (fresh?.Uid != target.Uid || fresh.Paused || fresh.Deleting) return After(2);
+            if (fresh.Completed == uid) return await Publish("Succeeded", "RestoreSucceeded");
+            if (acquired != ExecutionStatus.Succeeded || !fresh.Holds("Restore", uid))
+                return await Publish("Validating", "WaitingForBarrier", 5);
+            target = fresh;
+            snapshot = await target.ObserveAsync(reader, probe, ct);
+        }
+
+        bool staging = false;
+        foreach (var pod in await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct))
+        {
+            if (Label(pod, WorkloadLabels.TargetUid) != target.Uid || pod.Metadata.DeletionTimestamp != null ||
+                pod.Spec?.InitContainers?.Any(c => c.Name == "restore") != true) continue;
+            var init = pod.Status?.InitContainerStatuses?.FirstOrDefault(c => c.Name == "restore");
+            var code = init?.State?.Terminated?.ExitCode ?? init?.LastState?.Terminated?.ExitCode;
+            if (code is (int)ValkeyToolExitCode.RestoreConflict or (int)ValkeyToolExitCode.Usage
+                or (int)ValkeyToolExitCode.Integrity or (int)ValkeyToolExitCode.Protocol or (int)ValkeyToolExitCode.Failure)
+                return await Publish("Failed", code == (int)ValkeyToolExitCode.RestoreConflict ? "RestoreConflict" : "RestoreInitFailed",
+                    message: "Restore initContainer reported conflict or fatal error");
+            staging |= init != null && init.State?.Terminated?.ExitCode != 0;
+        }
+
+        var input = new ColdRestoreInput(meta.Name, manifest, s3, prefix, downloaded.ManifestSha256, uid, spec.Spool, toolImage);
+        var users = await reader.UsersAsync(ns, await reader.CandidatesAsync(workload, ct), ct);
+        var result = await operations.VerifyColdRestoreDiffAndCompleteAsync(snapshot, input, credentials, users, ct);
+        metrics?.RecordOperationExecution(workload.Names.Kind, "Restore", result);
+        if (result == ExecutionStatus.Succeeded)
+        {
+            var done = await reader.ResolveAsync(ns, spec.TargetRef, ct);
+            if (done?.Uid == target.Uid && done.Completed == uid) return await Publish("Succeeded", "RestoreSucceeded");
+            return await Publish("Verifying", "AwaitingCompletion");
+        }
+        if (result is ExecutionStatus.Failed or ExecutionStatus.BlockedByDisruptionBudget)
+            recorder?.Event(resource, "Warning", "RestoreBlocked", result.ToString());
+
+        var core = snapshot.Members.Values.Where(m => m.Tier == MemberTier.Core && m.PodReady && !m.PodTerminating).ToArray();
+        staging |= core.Where(m => m.MemberId == 0).Select(m => m.ShardId).Distinct().Count() < (workload.Cluster?.Shards ?? 1);
+        var phase = staging ? "Staging" : snapshot.Cluster?.AssignedSlotCount == 16384 ||
+            snapshot.Sentinel?.ConsensusPrimaryMember is Observation<string>.Known ? "Verifying" : "Reassembling";
+        return await Publish(phase, phase);
     }
 
-    public void SetupWithManager(IManager mgr)
+    private static string? DirectoryPrefix(ValkeyS3DestinationSpec s3, string? key)
     {
-        ArgumentNullException.ThrowIfNull(mgr);
-
-        Ctrl.NewControllerManagedBy(mgr)
-            .For<ValkeyRestore>()
-            .Named("valkeyrestore")
-            .Complete(this);
+        const string suffix = "/" + ValkeyToolContract.BackupManifestFileName;
+        if (key == null || !key.EndsWith(suffix, StringComparison.Ordinal)) return null;
+        var directory = key[..^suffix.Length].Trim('/');
+        if (directory.Length == 0) return null;
+        var root = s3.Prefix?.Trim('/');
+        return string.IsNullOrWhiteSpace(root) || directory == root || directory.StartsWith(root + "/", StringComparison.Ordinal)
+            ? directory : Prefix(s3, directory);
     }
+
+    private static IEnumerable<ReconcileRequest> Map(string ns, string? name) =>
+        string.IsNullOrWhiteSpace(name) ? [] : [new(ns, name)];
+
+    private IEnumerable<ReconcileRequest> MapPod(V1Pod pod, CancellationToken ct)
+    {
+        var ns = pod.Metadata.NamespaceProperty;
+        if (Label(pod, WorkloadLabels.Target) is not { } name || Label(pod, WorkloadLabels.Kind) is not { } kind) return [];
+        var target = client.ResolveAsync(ns, new() { Name = name, Kind = kind }, ct).GetAwaiter().GetResult();
+        return target != null && target.Uid == Label(pod, WorkloadLabels.TargetUid) && target.Completed == null
+            ? Map(ns, (target.Workload.Cluster?.Bootstrap ?? target.Workload.Sentinel?.Bootstrap)?.RestoreName) : [];
+    }
+
+    private IEnumerable<ReconcileRequest> MapBackup(ValkeyBackup backup, CancellationToken ct) =>
+        client.ListAsync<ValkeyRestore>(new() { Namespace = backup.Metadata.NamespaceProperty }, ct).GetAwaiter().GetResult()
+            .Where(r => r.Spec?.BackupName == backup.Metadata.Name)
+            .Select(r => new ReconcileRequest(r.Metadata.NamespaceProperty, r.Metadata.Name));
+
+    public void SetupWithManager(IManager mgr) => Ctrl.NewControllerManagedBy(mgr).For<ValkeyRestore>().Named("valkeyrestore")
+        .Watches<ValkeyCluster>(c => Map(c.Metadata.NamespaceProperty, c.Spec?.Bootstrap?.RestoreName))
+        .Watches<ValkeySentinel>(s => Map(s.Metadata.NamespaceProperty, s.Spec?.Bootstrap?.RestoreName))
+        .Watches<ValkeyBackup>(new EnqueueRequestsFromMapFunc<ValkeyBackup>(MapBackup))
+        .Watches<V1Pod>(new EnqueueRequestsFromMapFunc<V1Pod>(MapPod)).Complete(this);
 }

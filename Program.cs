@@ -203,6 +203,8 @@ var stateMachine = new OperationStateMachine(mgr.Client);
 using var nodeProbe = new LiveValkeyNodeProbe();
 var executionTransport = new LiveValkeyExecutionTransport(mgr.ApiReader);
 var executor = new TransitionExecutor(stateMachine, executionTransport);
+var coordinator = new PeripheralOperationCoordinator(executor);
+var artifacts = new LiveBackupArtifactStore(mgr.ApiReader);
 using var operatorMetrics = new ValkeyOperatorMetrics();
 
 new ValkeyClusterReconciler(
@@ -222,22 +224,30 @@ new ValkeySentinelReconciler(
 new ValkeyUserReconciler(
     mgr.Client,
     mgr.Scheme,
-    mgr.LoggerFactory.CreateLogger<ValkeyUserReconciler>())
+    mgr.LoggerFactory.CreateLogger<ValkeyUserReconciler>(),
+    mgr.ApiReader, coordinator, nodeProbe,
+    mgr.GetEventRecorderFor("valkeyuser-controller"), operatorMetrics)
     .SetupWithManager(mgr);
 new ValkeyBackupReconciler(
     mgr.Client,
     mgr.Scheme,
-    mgr.LoggerFactory.CreateLogger<ValkeyBackupReconciler>())
+    mgr.LoggerFactory.CreateLogger<ValkeyBackupReconciler>(),
+    mgr.ApiReader, coordinator, nodeProbe, mgr.RestMapper, artifacts,
+    mgr.GetEventRecorderFor("valkeybackup-controller"), operatorMetrics)
     .SetupWithManager(mgr);
 new ValkeyScheduledBackupReconciler(
     mgr.Client,
     mgr.Scheme,
-    mgr.LoggerFactory.CreateLogger<ValkeyScheduledBackupReconciler>())
+    mgr.LoggerFactory.CreateLogger<ValkeyScheduledBackupReconciler>(),
+    mgr.ApiReader,
+    mgr.GetEventRecorderFor("valkeyscheduledbackup-controller"), operatorMetrics)
     .SetupWithManager(mgr);
 new ValkeyRestoreReconciler(
     mgr.Client,
     mgr.Scheme,
-    mgr.LoggerFactory.CreateLogger<ValkeyRestoreReconciler>())
+    mgr.LoggerFactory.CreateLogger<ValkeyRestoreReconciler>(),
+    mgr.ApiReader, coordinator, nodeProbe, artifacts,
+    mgr.GetEventRecorderFor("valkeyrestore-controller"), operatorMetrics)
     .SetupWithManager(mgr);
 // +kubebuilder:scaffold:builder
 ValkeyV1alpha1Webhooks.ValkeyClusterWebhook.SetupWebhookWithManager(mgr);

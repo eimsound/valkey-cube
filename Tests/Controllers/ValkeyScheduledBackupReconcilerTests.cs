@@ -1,71 +1,128 @@
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/using ControllerRuntime.Client;
-using ControllerRuntime.Reconcile;
-using k8s.Models;
-using KubeMachinery.Schema;
+using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
 using Xunit;
+using k8s.Models;
+using static ValkeyCube.Tests.Controllers.PeripheralFixture;
 
 namespace ValkeyCube.Tests.Controllers;
 
-using ValkeyScheduledBackup = global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup;
-
+[Collection("Peripheral controllers")]
 public sealed class ValkeyScheduledBackupReconcilerTests
 {
     [Fact]
-    public async Task ReconcileAsync_ExistingResource_ReturnsEmptyResult()
+    public void CronUsesNamedFieldsStepsListsAndVixieDays()
     {
-        var scheme = Scheme.CreateDefault();
-        global::ValkeyCube.Api.V1alpha1.GroupVersionInfo.AddToScheme(scheme);
-
-        var resource = new ValkeyScheduledBackup
-        {
-            Metadata = new V1ObjectMeta
-            {
-                Name = "test-resource",
-                NamespaceProperty = "default"
-            }
-        };
-
-        var client = new FakeClientBuilder()
-            .WithScheme(scheme)
-            .WithStatusSubresource<ValkeyScheduledBackup>()
-            .WithObjects(resource)
-            .Build();
-
-        var reconciler = new ValkeyScheduledBackupReconciler(client, scheme);
-        var result = await reconciler.ReconcileAsync(new ReconcileRequest("default", "test-resource"));
-
-        Assert.Equal(ReconcileResult.Empty, result);
+        var cron = new CronSchedule("1-20/3,45 */2 13 JAN-MAR,DEC MON,7");
+        Assert.True(cron.Matches(DateTimeOffset.Parse("2026-01-13T02:04Z")));
+        Assert.True(cron.Matches(DateTimeOffset.Parse("2026-01-05T00:45Z")));
+        Assert.True(cron.Matches(DateTimeOffset.Parse("2026-01-04T00:01Z")));
+        Assert.False(cron.Matches(DateTimeOffset.Parse("2026-01-04T01:01Z")));
+        Assert.False(cron.Matches(DateTimeOffset.Parse("2026-04-13T02:04Z")));
+        Assert.False(new CronSchedule("0 0 * * SUN").Matches(DateTimeOffset.Parse("2026-01-05T00:00Z")));
+        Assert.True(new CronSchedule("0 0 1 * *").Matches(DateTimeOffset.Parse("2026-01-01T00:00Z")));
+        Assert.Throws<FormatException>(() => new CronSchedule("*/0 * * * *"));
+        Assert.Throws<FormatException>(() => new CronSchedule("60 * * * *"));
+        Assert.Throws<FormatException>(() => new CronSchedule("0 0 * *"));
     }
 
     [Fact]
-    public async Task ReconcileAsync_MissingResource_IgnoresNotFound()
+    public void DstGapAndFoldUseDistinctUtcInstants()
     {
-        var scheme = Scheme.CreateDefault();
-        global::ValkeyCube.Api.V1alpha1.GroupVersionInfo.AddToScheme(scheme);
+        var gap = new CronSchedule("30 2 * * *", "America/New_York");
+        Assert.Equal(DateTimeOffset.Parse("2026-03-09T06:30Z"), gap.Next(DateTimeOffset.Parse("2026-03-08T05:00Z")));
+        var fold = new CronSchedule("30 1 * * *", "America/New_York");
+        var first = fold.Next(DateTimeOffset.Parse("2026-11-01T05:00Z"));
+        Assert.Equal(DateTimeOffset.Parse("2026-11-01T05:30Z"), first);
+        Assert.Equal(first.AddHours(1), fold.Next(first));
+    }
 
-        var client = new FakeClientBuilder()
-            .WithScheme(scheme)
-            .WithStatusSubresource<ValkeyScheduledBackup>()
-            .Build();
+    private static async Task<ValkeyScheduledBackup> Create(PeripheralFixture f, string policy = "Skip", bool suspend = false)
+    {
+        var parent = new ValkeyScheduledBackup
+        {
+            Metadata = Meta("daily"),
+            Spec = new()
+            {
+                TargetRef = Target(),
+                Schedule = "*/5 * * * *",
+                MissedRunPolicy = policy,
+                Suspend = suspend,
+                RetentionCount = 1,
+                Template = new() { Destination = NewBackup().Spec!.Destination }
+            }
+        };
+        await f.Client.CreateAsync(parent);
+        parent.Status = new() { LastScheduledTime = f.Clock.GetUtcNow().UtcDateTime };
+        await f.Client.Status().UpdateAsync(parent);
+        await f.Run(f.Schedule, "daily");
+        return await f.Read<ValkeyScheduledBackup>("daily");
+    }
 
-        var reconciler = new ValkeyScheduledBackupReconciler(client, scheme);
-        var result = await reconciler.ReconcileAsync(new ReconcileRequest("default", "does-not-exist"));
+    [Theory]
+    [InlineData(300, "Skip", true)]
+    [InlineData(1020, "Skip", false)]
+    [InlineData(1020, "RunOnce", true)]
+    [InlineData(920, "Skip", true)]
+    public async Task SingleLatestChildAndForbid(int elapsed, string policy, bool create)
+    {
+        using var f = new PeripheralFixture();
+        var parent = await Create(f, policy);
+        f.Clock.Advance(elapsed);
+        var result = await f.Run(f.Schedule, "daily");
+        var current = await f.Read<ValkeyScheduledBackup>("daily");
+        Assert.Equal(TimeSpan.FromSeconds(300 - elapsed % 300), result.RequeueAfter);
+        Assert.Equal(f.Clock.GetUtcNow().AddSeconds(-(elapsed % 300)).UtcDateTime, current.Status!.LastScheduledTime);
+        var children = await f.Client.ListAsync<ValkeyBackup>();
+        if (!create)
+        {
+            Assert.Empty(children);
+            Assert.Contains(f.F.Events.Events, e => e.ToString()!.Contains("MissedRunsSkipped"));
+            return;
+        }
+        var child = Assert.Single(children);
+        Assert.Equal(parent.Metadata.Uid, Assert.Single(child.Metadata.OwnerReferences).Uid);
+        Assert.Equal("store", child.Spec!.Destination.S3!.Bucket);
+        Assert.Equal(child.Metadata.Name, current.Status.ActiveBackupName);
+        f.Clock.Advance(600);
+        await f.Run(f.Schedule, "daily", 2);
+        Assert.Single(await f.Client.ListAsync<ValkeyBackup>());
+        var stable = await f.Read<ValkeyScheduledBackup>("daily");
+        await f.Run(f.Schedule, "daily");
+        Assert.Equal(stable.Metadata.ResourceVersion, (await f.Read<ValkeyScheduledBackup>("daily")).Metadata.ResourceVersion);
+    }
 
-        Assert.Equal(ReconcileResult.Empty, result);
+    [Fact]
+    public async Task SuspendedPrunesOnlyOwnedTerminalBackupsAndTracksSuccess()
+    {
+        using var f = new PeripheralFixture();
+        var parent = await Create(f, suspend: true);
+        foreach (var name in new[] { "a", "b", "c", "foreign" })
+        {
+            var child = NewBackup(name);
+            if (name != "foreign") child.Metadata.OwnerReferences = [new V1OwnerReference
+                { Uid = parent.Metadata.Uid, Kind = parent.Kind, Name = "daily", ApiVersion = parent.ApiVersion, Controller = true }];
+            await f.Client.CreateAsync(child);
+            if (name == "c") continue;
+            child.Status = new() { Phase = name == "a" ? "Failed" : "Succeeded", CompletedAt = f.Clock.GetUtcNow().UtcDateTime };
+            await f.Client.Status().UpdateAsync(child);
+        }
+        f.Clock.Advance(300);
+        await f.Run(f.Schedule, "daily");
+        var status = (await f.Read<ValkeyScheduledBackup>("daily")).Status!;
+        Assert.Contains(status.Conditions!, c => c.Type == "Suspended" && c.Status == "True");
+        Assert.Equal("b", status.LastSuccessfulBackupName);
+        Assert.Equal("c", status.ActiveBackupName);
+        Assert.Equal(["b", "c", "foreign"], (await f.Client.ListAsync<ValkeyBackup>()).Select(b => b.Metadata.Name).Order());
+    }
+
+    [Fact]
+    public async Task InvalidZoneReportsCondition()
+    {
+        using var f = new PeripheralFixture();
+        var parent = await Create(f);
+        parent.Spec!.Timezone = "invalid/zone";
+        await f.Client.UpdateAsync(parent);
+        await f.Run(f.Schedule, "daily");
+        Assert.Equal("InvalidScheduleOrTimezone", (await f.Read<ValkeyScheduledBackup>("daily")).Status!.Conditions![0].Reason);
     }
 }

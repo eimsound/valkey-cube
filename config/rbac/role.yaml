@@ -41,6 +41,16 @@ rules:
   verbs:
   - create
 - apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
   - cert-manager.io
   resources:
   - certificates
@@ -74,19 +84,25 @@ rules:
   - patch
   - watch
 - apiGroups:
-  - valkey.valkey-cube.io
+  - snapshot.storage.k8s.io
   resources:
-  - valkeybackups
-  - valkeyrestores
-  - valkeyscheduledbackups
-  - valkeyusers
+  - volumesnapshots
   verbs:
   - create
   - delete
   - get
   - list
   - patch
-  - update
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
   - watch
 - apiGroups:
   - valkey.valkey-cube.io
@@ -107,14 +123,14 @@ rules:
   - valkeyscheduledbackups/status
   - valkeyusers/status
   verbs:
-  - get
   - patch
-  - update
 - apiGroups:
   - valkey.valkey-cube.io
   resources:
   - valkeyclusters
+  - valkeyrestores
   - valkeysentinels
+  - valkeyusers
   verbs:
   - get
   - list
@@ -128,3 +144,11 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyscheduledbackups
+  verbs:
+  - get
+  - list
+  - watch

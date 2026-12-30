@@ -18,5 +18,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="src/ValkeyCube.Protocol/ValkeyCube.Protocol.csproj" />
+    <ProjectReference Include="src/ValkeyCube.Storage/ValkeyCube.Storage.csproj" />
   </ItemGroup>
 </Project>

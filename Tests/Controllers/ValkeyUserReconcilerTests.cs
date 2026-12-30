@@ -1,71 +1,146 @@
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/using ControllerRuntime.Client;
-using ControllerRuntime.Reconcile;
-using k8s.Models;
-using KubeMachinery.Schema;
-using ValkeyCube.Controllers;
+using System.Text;
+using ValkeyCube.Api.V1alpha1;
 using Xunit;
+using k8s.Models;
+using static ValkeyCube.Tests.Controllers.PeripheralFixture;
 
 namespace ValkeyCube.Tests.Controllers;
 
-using ValkeyUser = global::ValkeyCube.Api.V1alpha1.ValkeyUser;
-
+[Collection("Peripheral controllers")]
 public sealed class ValkeyUserReconcilerTests
 {
-    [Fact]
-    public async Task ReconcileAsync_ExistingResource_ReturnsEmptyResult()
+    private static async Task Create(PeripheralFixture f)
     {
-        var scheme = Scheme.CreateDefault();
-        global::ValkeyCube.Api.V1alpha1.GroupVersionInfo.AddToScheme(scheme);
-
-        var resource = new ValkeyUser
+        await f.Client.CreateAsync(new V1Secret { Metadata = Meta("password"), Data = new Dictionary<string, byte[]> { ["password"] = "initial"u8.ToArray() } });
+        await f.Client.CreateAsync(new ValkeyUser
         {
-            Metadata = new V1ObjectMeta
+            Metadata = Meta("alice"),
+            Spec = new()
             {
-                Name = "test-resource",
-                NamespaceProperty = "default"
+                TargetRef = new() { Kind = f.F.Target.Names.Kind, Name = "db" },
+                Username = "alice",
+                PasswordSecretRef = new() { Name = "password" },
+                AclRules = ["~app:*", "+get"]
             }
-        };
+        });
+    }
 
-        var client = new FakeClientBuilder()
-            .WithScheme(scheme)
-            .WithStatusSubresource<ValkeyUser>()
-            .WithObjects(resource)
-            .Build();
-
-        var reconciler = new ValkeyUserReconciler(client, scheme);
-        var result = await reconciler.ReconcileAsync(new ReconcileRequest("default", "test-resource"));
-
-        Assert.Equal(ReconcileResult.Empty, result);
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RotateDisableAndDelete(bool cluster)
+    {
+        using var f = new PeripheralFixture(cluster: cluster);
+        await f.F.Bootstrap();
+        await Create(f);
+        Task<ValkeyUser> Read() => f.Read<ValkeyUser>("alice");
+        await f.Run(f.User, "alice");
+        Assert.Contains("valkey.valkey-cube.io/user-finalizer", (await Read()).Metadata.Finalizers);
+        await f.Run(f.User, "alice");
+        Assert.Equal("target", (await Read()).Status!.TargetUid);
+        await f.Run(f.User, "alice");
+        var user = await Read();
+        Assert.NotNull(user.Status!.AppliedRevision);
+        Assert.Equal(cluster ? 6 : 3, user.Status.AppliedMembers);
+        Assert.Contains("acl", f.F.Wire.Sent);
+        await f.Run(f.User, "alice");
+        Assert.Equal(user.Metadata.ResourceVersion, (await Read()).Metadata.ResourceVersion);
+        var secret = await f.Read<V1Secret>("password");
+        secret.Data["password"] = "rotated"u8.ToArray();
+        await f.Client.UpdateAsync(secret);
+        await f.Run(f.User, "alice");
+        var rotated = await Read();
+        Assert.NotEqual(user.Status.AppliedRevision, rotated.Status!.AppliedRevision);
+        rotated.Spec!.Enabled = false;
+        await f.Client.UpdateAsync(rotated);
+        await f.Run(f.User, "alice");
+        Assert.Contains("user alice off", Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]));
+        Assert.Contains("kill alice", f.F.Wire.Sent);
+        f.F.Wire.Sent.RemoveAll(x => x == "kill alice");
+        await f.Client.DeleteAsync(await Read());
+        if (cluster)
+        {
+            await f.Pause(true);
+            await f.Run(f.User, "alice");
+            Assert.NotEmpty((await Read()).Metadata.Finalizers);
+            Assert.DoesNotContain("kill alice", f.F.Wire.Sent);
+            await f.Pause(false);
+        }
+        await f.Run(f.User, "alice");
+        Assert.Contains("kill alice", f.F.Wire.Sent);
+        Assert.DoesNotContain("user alice ", Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]));
+        Assert.Empty(await f.Client.ListAsync<ValkeyUser>());
     }
 
     [Fact]
-    public async Task ReconcileAsync_MissingResource_IgnoresNotFound()
+    public async Task DuplicateAndInvalidPasswordNeverReplaceWinner()
     {
-        var scheme = Scheme.CreateDefault();
-        global::ValkeyCube.Api.V1alpha1.GroupVersionInfo.AddToScheme(scheme);
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await Create(f);
+        await f.Run(f.User, "alice", 3);
+        var original = await f.Read<ValkeyUser>("alice");
+        await f.Client.CreateAsync(new ValkeyUser { Metadata = Meta("other"), Spec = original.Spec!.DeepCopy() });
+        await f.Run(f.User, "other", 2);
+        Assert.Equal("DuplicateUsername", (await f.Read<ValkeyUser>("other")).Status!.Conditions![0].Reason);
+        await f.Run(f.User, "alice");
+        Assert.Equal(original.Metadata.ResourceVersion, (await f.Read<ValkeyUser>("alice")).Metadata.ResourceVersion);
+        var password = await f.Read<V1Secret>("password");
+        password.Data["password"] = [255];
+        await f.Client.UpdateAsync(password);
+        await f.Run(f.User, "alice");
+        Assert.Equal("PasswordUnavailable", (await f.Read<ValkeyUser>("alice")).Status!.Conditions![0].Reason);
+    }
 
-        var client = new FakeClientBuilder()
-            .WithScheme(scheme)
-            .WithStatusSubresource<ValkeyUser>()
-            .Build();
+    [Theory]
+    [InlineData("gone")]
+    [InlineData("recreated")]
+    [InlineData("empty")]
+    public async Task PausedTargetLocksUidAndDeletionDoesNotDeadlock(string mode)
+    {
+        using var f = new PeripheralFixture();
+        await f.Pause(true);
+        await Create(f);
+        await f.Run(f.User, "alice", 2);
+        var user = await f.Read<ValkeyUser>("alice");
+        Assert.Equal("TargetPaused", user.Status!.Conditions![0].Reason);
+        Assert.Equal("target", user.Status.TargetUid);
+        if (mode != "empty") await f.Client.DeleteAsync(await f.F.Cluster());
+        if (mode == "recreated")
+        {
+            await f.Client.CreateAsync(new ValkeyCluster { Metadata = Meta("db"), Spec = new() });
+            await f.Run(f.User, "alice");
+            user = await f.Read<ValkeyUser>("alice");
+            Assert.Equal("TargetUidMismatch", user.Status!.Conditions![0].Reason);
+        }
+        if (mode == "empty")
+        {
+            await f.Pause(false);
+            await new ValkeyCube.Workloads.WorkloadProjector(f.Client, f.F.Target)
+                .ApplyFilesAsync(ValkeyCube.Workloads.InternalCredentialBundle.Generate(), [], null, default);
+        }
+        await f.Client.DeleteAsync(user);
+        await f.Run(f.User, "alice");
+        Assert.Empty(await f.Client.ListAsync<ValkeyUser>());
+        Assert.Empty(f.F.Wire.Sent);
+    }
 
-        var reconciler = new ValkeyUserReconciler(client, scheme);
-        var result = await reconciler.ReconcileAsync(new ReconcileRequest("default", "does-not-exist"));
-
-        Assert.Equal(ReconcileResult.Empty, result);
+    [Fact]
+    public async Task PartialSyncCannotAdvanceRevision()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await Create(f);
+        f.F.Wire.Unreachable = "db-vkc-s0-1";
+        await f.Run(f.User, "alice", 3);
+        var status = (await f.Read<ValkeyUser>("alice")).Status!;
+        Assert.Null(status.AppliedRevision);
+        Assert.Equal(5, status.AppliedMembers);
+        Assert.Equal(f.F.Wire.Unreachable, Assert.Single(status.FailedMembers!));
+        f.F.Wire.Unreachable = null;
+        await f.Run(f.User, "alice");
+        status = (await f.Read<ValkeyUser>("alice")).Status!;
+        Assert.NotNull(status.AppliedRevision);
+        Assert.Null(status.FailedMembers);
     }
 }

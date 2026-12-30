@@ -20,6 +20,7 @@ WORKDIR /src
 
 COPY ["ValkeyCube.csproj", "*NuGet.Confi[g]", "*nuget.confi[g]", "Directory.Build.prop[s]", "Directory.Packages.prop[s]", "./"]
 COPY ["src/ValkeyCube.Protocol/ValkeyCube.Protocol.csproj", "src/ValkeyCube.Protocol/"]
+COPY ["src/ValkeyCube.Storage/ValkeyCube.Storage.csproj", "src/ValkeyCube.Storage/"]
 RUN case "${TARGETARCH:-amd64}" in \
       amd64) DOTNET_ARCH="x64" ;; \
       arm64) DOTNET_ARCH="arm64" ;; \
