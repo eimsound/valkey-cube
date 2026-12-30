@@ -210,7 +210,7 @@ public static class Resp3Writer
         await stream.FlushAsync(ct);
     }
 
-    internal static async ValueTask WriteFrameAsync(Stream stream, IReadOnlyList<ReadOnlyMemory<byte>> args, CancellationToken ct)
+    internal static async ValueTask WriteFrameAsync(Stream stream, IReadOnlyList<ReadOnlyMemory<byte>> args, CancellationToken ct, Action? beforeWrite = null)
     {
         if (args.Count == 0) throw new ArgumentException("Empty command", nameof(args));
         int capacity = 16;
@@ -237,7 +237,10 @@ public static class Resp3Writer
                 buffer[offset++] = 13;
                 buffer[offset++] = 10;
             }
-            await stream.WriteAsync(buffer.AsMemory(0, offset), ct);
+            var frame = buffer.AsMemory(0, offset);
+            ct.ThrowIfCancellationRequested();
+            beforeWrite?.Invoke();
+            await stream.WriteAsync(frame, ct);
         }
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }

@@ -27,6 +27,10 @@ public sealed class S3Tests : IAsyncDisposable
     private readonly SortedDictionary<int, byte[]> parts = [];
     private int failParts;
     private bool corrupt;
+    private bool corruptManifest;
+    private bool chunked;
+    private bool unsafeListing;
+    private readonly S3StoreOptions options;
 
     public S3Tests()
     {
@@ -37,7 +41,8 @@ public sealed class S3Tests : IAsyncDisposable
         listener.Prefixes.Add(uri.AbsoluteUri);
         listener.Start();
         server = RunAsync();
-        store = new S3ArtifactStore(new(uri, "bucket", "prefix", "us-east-1", true, new BasicAWSCredentials("access", "secret"), PartSize, 2));
+        options = new(uri, "bucket", "/prefix/", "us-east-1", true, new BasicAWSCredentials("access", "secret"), PartSize, 2);
+        store = new S3ArtifactStore(options);
     }
 
     public async ValueTask DisposeAsync()
@@ -97,10 +102,38 @@ public sealed class S3Tests : IAsyncDisposable
                     else objects[path] = body;
                     response.Headers.Add("ETag", "\"put\"");
                     break;
+                case "GET" when req.QueryString["list-type"] == "2":
+                    string? prefix = req.QueryString["prefix"];
+                    string? token = req.QueryString["continuation-token"];
+                    events.Enqueue($"list {prefix} {token}");
+                    var result = new XElement("ListBucketResult");
+                    if (unsafeListing)
+                        result.Add(new XElement("Contents", new XElement("Key", "prefix-other/file")));
+                    else if (objects.ContainsKey(Key) && token == null)
+                    {
+                        result.Add(new XElement("IsTruncated", true), new XElement("NextContinuationToken", "next"),
+                            new XElement("Contents", new XElement("Key", "prefix/shard.rdb")));
+                    }
+                    else if (objects.ContainsKey(Manifest) && token == "next")
+                    {
+                        result.Add(new XElement("Contents", new XElement("Key", "prefix/backup-manifest.json")),
+                            new XElement("Contents", new XElement("Key", "prefix/gone")));
+                    }
+                    reply = Encoding.UTF8.GetBytes(result.ToString());
+                    break;
                 case "GET":
                     events.Enqueue("get " + path);
                     reply = objects[path].ToArray();
-                    if (corrupt) reply[0] ^= 1;
+                    if (corrupt || (path == Manifest && corruptManifest)) reply[0] ^= 1;
+                    break;
+                case "DELETE" when req.QueryString["uploadId"] == null:
+                    events.Enqueue("delete " + path);
+                    if (objects.Remove(path)) response.StatusCode = 204;
+                    else
+                    {
+                        response.StatusCode = 404;
+                        reply = "<Error><Code>NoSuchKey</Code></Error>"u8.ToArray();
+                    }
                     break;
                 case "DELETE":
                     events.Enqueue("abort");
@@ -108,7 +141,8 @@ public sealed class S3Tests : IAsyncDisposable
                     break;
                 default: response.StatusCode = 400; break;
             }
-            response.ContentLength64 = reply.Length;
+            if (chunked && path == Manifest && req.HttpMethod == "GET") response.SendChunked = true;
+            else response.ContentLength64 = reply.Length;
             await response.OutputStream.WriteAsync(reply);
         }
     }
@@ -121,7 +155,7 @@ public sealed class S3Tests : IAsyncDisposable
             new string('f', 40), 123, [new SlotRange(0, 16383)]);
     }
 
-    private Task Commit(ShardBackupArtifact artifact) => store.UploadBackupAsync(
+    private Task<UploadedBackupResult> Commit(ShardBackupArtifact artifact) => store.UploadBackupAsync(
         new(1, "backup", "target", DateTimeOffset.UtcNow, [artifact]), new Dictionary<string, string> { ["shard"] = Source });
 
     [Fact]
@@ -139,13 +173,101 @@ public sealed class S3Tests : IAsyncDisposable
     public async Task SinglePutCommitLastAndVerifiedDownload()
     {
         var artifact = Artifact(256);
-        await Commit(artifact);
-        Assert.Equal(["put " + Key, "get " + Key, "put " + Manifest], events.ToArray());
-        var read = Assert.Single((await store.DownloadManifestAsync()).Shards);
+        var uploaded = await Commit(artifact);
+        Assert.Equal(["put " + Key, "get " + Key, "put " + Manifest, "get " + Manifest], events.ToArray());
+        string digest = Convert.ToHexStringLower(SHA256.HashData(objects[Manifest]));
+        Assert.Equal(new UploadedBackupResult("prefix/backup-manifest.json", digest, artifact.Length), uploaded);
+        chunked = true;
+        var downloaded = await store.DownloadManifestAsync(digest.ToUpperInvariant());
+        Assert.Equal(digest, downloaded.ManifestSha256);
+        var read = Assert.Single(downloaded.Manifest.Shards);
         Assert.Equal(artifact.Sha256, read.Sha256);
         Assert.Equal(new SlotRange(0, 16383), Assert.Single(read.Slots));
         await store.DownloadAsync(read, Destination);
         Assert.Equal(File.ReadAllBytes(Source), File.ReadAllBytes(Destination));
+    }
+
+    [Fact]
+    public async Task ValidateAllFilesBeforeFirstUpload()
+    {
+        var first = Artifact(100) with { Slots = [new(0, 99)] };
+        var second = first with { ShardId = "second", ObjectKey = "second.rdb", Slots = [new(100, 16383)] };
+        BackupManifest manifest = new(1, "backup", "target", DateTimeOffset.UtcNow, [first, second]);
+        Dictionary<string, string> files = new() { ["shard"] = Source };
+        await Assert.ThrowsAsync<ArgumentNullException>(() => store.UploadBackupAsync(manifest, null!));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.UploadBackupAsync(manifest, files));
+        files["other"] = Source;
+        await Assert.ThrowsAsync<ArgumentException>(() => store.UploadBackupAsync(manifest, files));
+        files["second"] = Source;
+        await Assert.ThrowsAsync<ArgumentException>(() => store.UploadBackupAsync(manifest, files));
+        files.Remove("other");
+        files["second"] = Destination;
+        await Assert.ThrowsAsync<FileNotFoundException>(() => store.UploadBackupAsync(manifest, files));
+        Assert.Empty(events);
+        files["second"] = Source;
+        Assert.Equal(200, (await store.UploadBackupAsync(manifest, files)).TotalBytes);
+    }
+
+    [Fact]
+    public async Task ManifestIntegrityCheckedBeforeParsing()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => store.DownloadManifestAsync("1234"));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.DownloadManifestAsync(new string('z', 64)));
+        Assert.Empty(events);
+        corruptManifest = true;
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Commit(Artifact(100)));
+        Assert.Contains("SHA-256", error.Message);
+        Assert.Equal("get " + Manifest, events.Last());
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.DownloadManifestAsync(new string('0', 64)));
+    }
+
+    [Fact]
+    public async Task ManifestReadEnforcesActualChunkedSize()
+    {
+        chunked = true;
+        objects[Manifest] = [];
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.DownloadManifestAsync());
+        await Commit(Artifact(100));
+        byte[] padded = new byte[16 * 1024 * 1024];
+        Array.Fill(padded, (byte)' ');
+        objects[Manifest].CopyTo(padded, 0);
+        objects[Manifest] = padded;
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(padded)), (await store.DownloadManifestAsync()).ManifestSha256);
+        objects[Manifest] = [.. padded, (byte)' '];
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.DownloadManifestAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("///")]
+    public async Task RegionOnlyConfigurationCannotDeleteBucketRoot(string? prefix)
+    {
+        using var regional = new S3ArtifactStore(options with { Endpoint = null, Prefix = prefix });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => regional.DeleteBackupAsync());
+        Assert.Empty(events);
+    }
+
+    [Fact]
+    public async Task DeleteBackupPaginatesAndToleratesMissingObjects()
+    {
+        await Commit(Artifact(100));
+        objects["/bucket/prefix-other/file"] = [1];
+        events.Clear();
+        await store.DeleteBackupAsync();
+        await store.DeleteBackupAsync();
+        Assert.Equal(["list prefix/ ", "delete " + Key, "list prefix/ next", "delete " + Manifest,
+            "delete /bucket/prefix/gone", "list prefix/ "], events.ToArray());
+        Assert.Equal("/bucket/prefix-other/file", Assert.Single(objects).Key);
+    }
+
+    [Fact]
+    public async Task RejectInvalidPrefixAndOutOfScopeListing()
+    {
+        Assert.Throws<ArgumentException>(() => new S3ArtifactStore(options with { Prefix = "a/../b" }));
+        unsafeListing = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.DeleteBackupAsync());
+        Assert.Equal("list prefix/ ", Assert.Single(events));
     }
 
     [Fact]
@@ -156,7 +278,7 @@ public sealed class S3Tests : IAsyncDisposable
         await Commit(artifact);
         Assert.Equal(2, events.Count(x => x == "part 1"));
         Assert.Contains("part 2", events);
-        Assert.Equal(["complete", "get " + Key, "put " + Manifest], events.TakeLast(3).ToArray());
+        Assert.Equal(["complete", "get " + Key, "put " + Manifest, "get " + Manifest], events.TakeLast(4).ToArray());
         Assert.Equal(PartSize, parts[1].Length);
         Assert.Equal(127, parts[2].Length);
         Assert.Equal(File.ReadAllBytes(Source), objects[Key]);

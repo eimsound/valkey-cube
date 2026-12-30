@@ -3,4 +3,7 @@
     <RootNamespace>ValkeyCube.Protocol</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ValkeyCube.Protocol.Tests" />
+  </ItemGroup>
 </Project>

@@ -7,8 +7,18 @@ using System.Security.Cryptography.X509Certificates;
 namespace ValkeyCube.Protocol;
 
 public sealed record ValkeyEndpoint(string Host, int Port);
-public sealed record ValkeyTlsOptions(string TargetHost, X509Certificate2 RootCa,
-    X509Certificate2? ClientCertificate = null, bool AllowTlsResume = false);
+public sealed record ValkeyTlsOptions(string TargetHost, IReadOnlyList<X509Certificate2> TrustAnchors,
+    X509Certificate2? ClientCertificate = null, bool AllowTlsResume = false)
+{
+    public IReadOnlyList<X509Certificate2> TrustAnchors { get; } =
+        TrustAnchors is { Count: > 0 } && TrustAnchors.All(c => c != null)
+            ? Array.AsReadOnly(TrustAnchors.ToArray())
+            : throw new ArgumentException("At least one CA certificate is required", nameof(TrustAnchors));
+
+    public ValkeyTlsOptions(string TargetHost, X509Certificate2 RootCa,
+        X509Certificate2? ClientCertificate = null, bool AllowTlsResume = false)
+        : this(TargetHost, [RootCa], ClientCertificate, AllowTlsResume) { }
+}
 
 public sealed record ValkeyClientOptions(ValkeyEndpoint Endpoint)
 {
@@ -43,7 +53,7 @@ public sealed record RemoteCertificateInfo
 }
 
 public sealed class AmbiguousCommandOutcomeException(Exception cause)
-    : IOException("Command sent without a confirmed response. Observe state before retrying.", cause);
+    : IOException("Command may have been sent without a confirmed response. Observe state before retrying.", cause);
 
 internal sealed class ValkeyTransport(Socket socket, Stream stream, RemoteCertificateInfo? certificate) : IDisposable
 {
@@ -71,13 +81,13 @@ internal sealed class ValkeyTransport(Socket socket, Stream stream, RemoteCertif
                 CertificateChainPolicy = new()
                 {
                     TrustMode = X509ChainTrustMode.CustomRootTrust,
-                    CustomTrustStore = { tls.RootCa },
                     ApplicationPolicy = { new Oid("1.3.6.1.5.5.7.3.1") },
                     DisableCertificateDownloads = true,
                     RevocationMode = X509RevocationMode.NoCheck
                 },
                 ClientCertificates = tls.ClientCertificate is null ? null : new X509CertificateCollection { tls.ClientCertificate }
             };
+            auth.CertificateChainPolicy.CustomTrustStore.AddRange(tls.TrustAnchors.ToArray());
             await ssl.AuthenticateAsClientAsync(auth, deadline.Token);
             if (ssl.RemoteCertificate is not X509Certificate2 leaf ||
                 !leaf.MatchesHostname(tls.TargetHost, allowCommonName: false))
@@ -119,7 +129,7 @@ public sealed class ValkeyClient : IDisposable, IAsyncDisposable
     private int disposed;
     public RemoteCertificateInfo? RemoteCertificate => connection.Certificate;
 
-    private ValkeyClient(ValkeyTransport connection, ValkeyClientOptions options)
+    internal ValkeyClient(ValkeyTransport connection, ValkeyClientOptions options)
     {
         this.connection = connection;
         timeout = options.CommandTimeout;
@@ -140,32 +150,28 @@ public sealed class ValkeyClient : IDisposable, IAsyncDisposable
     public async Task<Resp3Value> ExecuteAsync(IReadOnlyList<ReadOnlyMemory<byte>> command, CancellationToken ct = default)
     {
         if (Interlocked.Exchange(ref busy, 1) != 0) throw new InvalidOperationException("Command in progress");
-        bool sent = false;
+        Resp3Value result;
+        bool writeStarted = false;
         try
         {
             ObjectDisposedException.ThrowIf(disposed != 0, this);
             using var deadline = ValkeyTransport.Deadline(timeout, ct);
             deadline.Token.ThrowIfCancellationRequested();
-            await Resp3Writer.WriteFrameAsync(connection.Stream, command, deadline.Token);
-            // NetworkStream/SslStream may have delivered the frame even if FlushAsync is cancelled.
-            sent = true;
+            // Even a faulted write may have delivered part or all of the frame.
+            await Resp3Writer.WriteFrameAsync(connection.Stream, command, deadline.Token, () => writeStarted = true);
             await connection.Stream.FlushAsync(deadline.Token);
-            var result = await reader.ReadAsync(deadline.Token);
+            result = await reader.ReadAsync(deadline.Token);
             if (pipe.TryRead(out var extra))
             {
                 bool unexpected = !extra.Buffer.IsEmpty;
                 pipe.AdvanceTo(extra.Buffer.Start);
                 if (unexpected) throw new Resp3ProtocolException("Unexpected data after single reply");
             }
-            if (result.Unwrap() is Resp3Value.SimpleError or Resp3Value.BlobError)
-                throw new Resp3ServerException(result);
-            return result;
         }
-        catch (Resp3ServerException) { throw; }
         catch (Exception e)
         {
             Dispose();
-            if (sent && ReplyLost(e))
+            if (writeStarted)
                 throw new AmbiguousCommandOutcomeException(e);
             throw;
         }
@@ -173,14 +179,11 @@ public sealed class ValkeyClient : IDisposable, IAsyncDisposable
         {
             Volatile.Write(ref busy, 0);
         }
-    }
 
-    private static bool ReplyLost(Exception error) => error switch
-    {
-        Resp3ProtocolException protocol => protocol.InnerException is EndOfStreamException,
-        IOException or SocketException or OperationCanceledException or ObjectDisposedException => true,
-        _ => false
-    };
+        if (result.Unwrap() is Resp3Value.SimpleError or Resp3Value.BlobError)
+            throw new Resp3ServerException(result);
+        return result;
+    }
 
     public void Dispose()
     {

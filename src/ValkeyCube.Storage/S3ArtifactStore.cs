@@ -8,8 +8,12 @@ using ValkeyCube.Protocol;
 
 namespace ValkeyCube.Storage;
 
-public sealed record S3StoreOptions(Uri Endpoint, string Bucket, string Prefix, string Region,
+public sealed record S3StoreOptions(Uri? Endpoint, string Bucket, string? Prefix, string Region,
     bool ForcePathStyle, AWSCredentials Credentials, int PartSize = 16 * 1024 * 1024, int MaxConcurrency = 4);
+
+/// <summary>TotalBytes is the sum of the verified shard payload lengths.</summary>
+public sealed record UploadedBackupResult(string ManifestKey, string ManifestSha256, long TotalBytes);
+public sealed record DownloadedManifestResult(BackupManifest Manifest, string ManifestSha256);
 
 /// <summary>Keys in manifests are relative to the configured prefix. A backup owns a unique prefix.</summary>
 public sealed class S3ArtifactStore : IDisposable
@@ -17,6 +21,7 @@ public sealed class S3ArtifactStore : IDisposable
     private const int MaxManifestBytes = 16 * 1024 * 1024;
     private readonly AmazonS3Client client;
     private readonly S3StoreOptions options;
+    private readonly string prefix;
 
     public S3ArtifactStore(S3StoreOptions options)
     {
@@ -26,26 +31,37 @@ public sealed class S3ArtifactStore : IDisposable
         if (options.PartSize < 5 * 1024 * 1024 || options.MaxConcurrency is < 1 or > 64)
             throw new ArgumentOutOfRangeException(nameof(options));
         this.options = options;
-        client = new AmazonS3Client(options.Credentials, new AmazonS3Config
+        prefix = (options.Prefix ?? string.Empty).Trim('/');
+        if (prefix.Length > 0) ValidateKey(prefix);
+        var config = new AmazonS3Config
         {
-            ServiceURL = options.Endpoint.AbsoluteUri,
-            AuthenticationRegion = options.Region,
             ForcePathStyle = options.ForcePathStyle,
             MaxErrorRetry = 0,
             RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED
-        });
+        };
+        if (options.Endpoint == null)
+            config.RegionEndpoint = Amazon.RegionEndpoint.GetBySystemName(options.Region);
+        else
+        {
+            config.ServiceURL = options.Endpoint.AbsoluteUri;
+            config.AuthenticationRegion = options.Region;
+        }
+        client = new AmazonS3Client(options.Credentials, config);
     }
 
     public void Dispose() => client.Dispose();
 
     private string Key(string relative)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(relative);
-        string prefix = options.Prefix.Trim('/');
-        string key = prefix.Length > 0 ? $"{prefix}/{relative}" : relative;
+        ValidateKey(relative);
+        return prefix.Length > 0 ? $"{prefix}/{relative}" : relative;
+    }
+
+    private static void ValidateKey(string key)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
         if (key.Contains('\\') || key.Split('/').Any(s => s is "" or "." or ".."))
-            throw new ArgumentException("Invalid relative object key", nameof(relative));
-        return key;
+            throw new ArgumentException("Invalid relative object key", nameof(key));
     }
 
     private string ArtifactKey(ShardBackupArtifact artifact)
@@ -83,29 +99,87 @@ public sealed class S3ArtifactStore : IDisposable
         }
     }
 
-    public async Task UploadBackupAsync(BackupManifest manifest, IReadOnlyDictionary<string, string> filesByShardId,
-        CancellationToken ct = default)
+    public async Task<UploadedBackupResult> UploadBackupAsync(BackupManifest manifest,
+        IReadOnlyDictionary<string, string> filesByShardId, CancellationToken ct = default)
     {
-        // Freeze the commit bytes before any upload and only publish descriptors we verified.
+        ArgumentNullException.ThrowIfNull(filesByShardId);
+        // Freeze the commit bytes and file mapping before the first remote write.
         manifest = manifest with { Shards = manifest.Shards.ToArray() };
         ValidateManifest(manifest);
+        var files = new Dictionary<string, string>(filesByShardId, StringComparer.Ordinal);
+        if (files.Count != manifest.Shards.Count)
+            throw new ArgumentException("File mapping must match the manifest shards", nameof(filesByShardId));
+        foreach (var shard in manifest.Shards)
+        {
+            if (!files.TryGetValue(shard.ShardId, out string? path))
+                throw new ArgumentException("Missing shard file mapping", nameof(filesByShardId));
+            if (!File.Exists(path)) throw new FileNotFoundException("Missing shard file", path);
+        }
+        long totalBytes = manifest.Shards.Sum(shard => shard.Length);
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest, ProtocolJsonContext.Default.BackupManifest);
         if (json.Length > MaxManifestBytes) throw new InvalidDataException("Manifest too large");
         foreach (var shard in manifest.Shards)
-            await UploadAsync(filesByShardId[shard.ShardId], shard, ct);
+            await UploadAsync(files[shard.ShardId], shard, ct);
 
+        string key = Key(ValkeyToolContract.BackupManifestFileName);
+        byte[] hash = SHA256.HashData(json);
         using var body = new MemoryStream(json, writable: false);
-        await PutAsync(Key(ValkeyToolContract.BackupManifestFileName), body, SHA256.HashData(json), "application/json", ct);
+        await PutAsync(key, body, hash, "application/json", ct);
+        var verified = await DownloadManifestAsync(Convert.ToHexStringLower(hash), ct);
+        return new(key, verified.ManifestSha256, totalBytes);
     }
 
-    public async Task<BackupManifest> DownloadManifestAsync(CancellationToken ct = default)
+    public async Task<DownloadedManifestResult> DownloadManifestAsync(string? expectedManifestSha256 = null,
+        CancellationToken ct = default)
     {
+        if (expectedManifestSha256 != null &&
+            (expectedManifestSha256.Length != 64 || !expectedManifestSha256.All(char.IsAsciiHexDigit)))
+            throw new ArgumentException("Expected a SHA-256 hex digest", nameof(expectedManifestSha256));
+
         using var response = await client.GetObjectAsync(options.Bucket, Key(ValkeyToolContract.BackupManifestFileName), ct);
-        if (response.ContentLength is <= 0 or > MaxManifestBytes) throw new InvalidDataException("Invalid manifest size");
-        var manifest = await JsonSerializer.DeserializeAsync(response.ResponseStream, ProtocolJsonContext.Default.BackupManifest, ct)
+        if (response.ContentLength > MaxManifestBytes) throw new InvalidDataException("Manifest too large");
+        using var body = new MemoryStream();
+        byte[] buffer = new byte[65536];
+        while (true)
+        {
+            int remaining = MaxManifestBytes - (int)body.Length;
+            int read = await response.ResponseStream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining + 1)), ct);
+            if (read == 0) break;
+            if (read > remaining) throw new InvalidDataException("Manifest too large");
+            body.Write(buffer, 0, read);
+        }
+        if (body.Length == 0) throw new InvalidDataException("Empty manifest");
+        var json = body.GetBuffer().AsSpan(0, (int)body.Length);
+        string hash = Convert.ToHexStringLower(SHA256.HashData(json));
+        if (expectedManifestSha256 != null && !hash.Equals(expectedManifestSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Manifest SHA-256 mismatch");
+        var manifest = JsonSerializer.Deserialize(json, ProtocolJsonContext.Default.BackupManifest)
             ?? throw new InvalidDataException("Missing manifest");
         ValidateManifest(manifest);
-        return manifest;
+        return new(manifest, hash);
+    }
+
+    public async Task DeleteBackupAsync(CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(prefix))
+            throw new InvalidOperationException("Backup deletion requires a non-empty prefix");
+        var request = new ListObjectsV2Request { BucketName = options.Bucket, Prefix = prefix + "/" };
+        while (true)
+        {
+            var page = await client.ListObjectsV2Async(request, ct);
+            foreach (var item in page.S3Objects ?? [])
+            {
+                if (item.Key == null || !item.Key.StartsWith(request.Prefix, StringComparison.Ordinal) ||
+                    item.Key.Contains('\\') || item.Key.Split('/').Any(segment => segment is "." or ".."))
+                    throw new InvalidDataException("Unsafe object key in backup listing");
+                try { await client.DeleteObjectAsync(options.Bucket, item.Key, ct); }
+                catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound || e.ErrorCode == "NoSuchKey") { }
+            }
+            if (page.IsTruncated != true) return;
+            if (string.IsNullOrEmpty(page.NextContinuationToken) || page.NextContinuationToken == request.ContinuationToken)
+                throw new InvalidDataException("Invalid S3 continuation token");
+            request.ContinuationToken = page.NextContinuationToken;
+        }
     }
 
     public async Task UploadAsync(string path, ShardBackupArtifact artifact, CancellationToken ct = default)

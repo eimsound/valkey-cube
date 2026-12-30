@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
-using Microsoft.Win32.SafeHandles;
 using ValkeyCube.Protocol;
 using static ValkeyCube.Protocol.ValkeyToolContract;
 
@@ -61,17 +60,41 @@ public static partial class ColdRestoreStager
     }
 
     // File.OpenHandle rejects directories. Linux volumes also need fsync on the rename's parent.
-    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int OpenDirectory(string path, int flags);
+    [LibraryImport("libc", EntryPoint = "opendir", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint OpenDirectory(string path);
+
+    [LibraryImport("libc", EntryPoint = "dirfd", SetLastError = true)]
+    private static partial int DirectoryFd(nint directory);
+
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static partial int Sync(int fd);
+
+    [LibraryImport("libc", EntryPoint = "closedir", SetLastError = true)]
+    private static partial int CloseDirectory(nint directory);
 
     private static void SyncDirectory(string path)
     {
         if (!OperatingSystem.IsLinux()) return;
-        const int DirectoryOnly = 0x10000;
-        const int CloseOnExec = 0x80000;
-        int fd = OpenDirectory(path, DirectoryOnly | CloseOnExec);
-        if (fd < 0) throw new IOException("Cannot open restore directory", new Win32Exception(Marshal.GetLastPInvokeError()));
-        using var handle = new SafeFileHandle(fd, ownsHandle: true);
-        RandomAccess.FlushToDisk(handle);
+        IOException Error(string operation)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            return new IOException($"Restore directory {operation} failed for {path}", new Win32Exception(error));
+        }
+
+        nint directory = OpenDirectory(path);
+        if (directory == 0) throw Error("opendir");
+        IOException? failure = null;
+        try
+        {
+            // The descriptor belongs to DIR and is released by closedir.
+            int fd = DirectoryFd(directory);
+            if (fd < 0) failure = Error("dirfd");
+            else if (Sync(fd) < 0) failure = Error("fsync");
+        }
+        finally
+        {
+            if (CloseDirectory(directory) < 0) failure ??= Error("closedir");
+        }
+        if (failure != null) throw failure;
     }
 }
