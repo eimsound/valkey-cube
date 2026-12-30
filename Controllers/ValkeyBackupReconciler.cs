@@ -294,10 +294,12 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
     private IEnumerable<ReconcileRequest> MapPod(V1Pod pod, CancellationToken ct)
     {
         var ns = pod.Metadata.NamespaceProperty;
-        if (Label(pod, WorkloadLabels.BackupUid) is { } uid)
+        var uid = Label(pod, WorkloadLabels.BackupUid);
+        if (!string.IsNullOrWhiteSpace(uid))
             return client.ListAsync<ValkeyBackup>(new() { Namespace = ns }, ct).GetAwaiter().GetResult()
                 .Where(b => b.Metadata.Uid == uid).Select(b => new ReconcileRequest(ns, b.Metadata.Name));
-        return Label(pod, WorkloadLabels.Backup) is { } name ? [new(ns, name)] : [];
+        var name = Label(pod, WorkloadLabels.Backup);
+        return string.IsNullOrWhiteSpace(name) ? [] : [new(ns, name)];
     }
 
     public void SetupWithManager(IManager mgr) => Ctrl.NewControllerManagedBy(mgr).For<ValkeyBackup>()

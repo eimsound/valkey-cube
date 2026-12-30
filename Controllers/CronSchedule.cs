@@ -55,8 +55,12 @@ internal sealed class CronSchedule
     internal bool Matches(DateTimeOffset utc)
     {
         var local = TimeZoneInfo.ConvertTime(utc, zone);
-        return MatchesHour(local) && minutes[local.Minute];
+        return MatchesHour(local) && MatchesMinute(local);
     }
+
+    // During a fold the larger offset is the first occurrence of the local minute.
+    private bool MatchesMinute(DateTimeOffset local) => minutes[local.Minute] &&
+        (!zone.IsAmbiguousTime(local.DateTime) || local.Offset == zone.GetAmbiguousTimeOffsets(local.DateTime).Max());
 
     private bool MatchesHour(DateTimeOffset local)
     {
@@ -80,7 +84,7 @@ internal sealed class CronSchedule
         {
             var local = TimeZoneInfo.ConvertTime(cursor, zone);
             bool candidate = MatchesHour(local);
-            if (candidate && minutes[local.Minute]) return cursor;
+            if (candidate && MatchesMinute(local)) return cursor;
             int jump = direction > 0 ? 60 - local.Minute : local.Minute + 1;
             if (jump > 1 && !candidate &&
                 zone.GetUtcOffset(cursor.AddMinutes(direction * jump)) == local.Offset)

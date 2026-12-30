@@ -131,10 +131,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             }
 
             var warnings = await ProjectEcosystemAsync(resource, target, ct);
-            var users = await ResolveUsersAsync(target, ct);
-            if (users.Any(u => ValkeyAclPolicy.GetValidationError(u.Spec) != null) ||
-                users.Select(u => u.Spec.Username).Distinct(StringComparer.Ordinal).Count() != users.Count)
-                return await CredentialErrorAsync(resource, "InvalidApplicationAcl", "Application ACLs contain duplicate or invalid users", ct);
+            var users = (await AclUserSelection.ReadAsync(reader, target, ct)).Applications;
             if (secret == null)
             {
                 await new WorkloadProjector(client, target).ApplyFilesAsync(InternalCredentialBundle.Generate(), users, null, ct);

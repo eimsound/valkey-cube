@@ -33,7 +33,11 @@ public sealed class ValkeyScheduledBackupReconcilerTests
         var fold = new CronSchedule("30 1 * * *", "America/New_York");
         var first = fold.Next(DateTimeOffset.Parse("2026-11-01T05:00Z"));
         Assert.Equal(DateTimeOffset.Parse("2026-11-01T05:30Z"), first);
-        Assert.Equal(first.AddHours(1), fold.Next(first));
+        Assert.True(fold.Matches(first));
+        Assert.False(fold.Matches(first.AddHours(1)));
+        Assert.Equal(first, fold.Latest(first.AddHours(1), first.AddMinutes(-1)));
+        Assert.Null(fold.Latest(first.AddHours(1), first));
+        Assert.Equal(DateTimeOffset.Parse("2026-11-02T06:30Z"), fold.Next(first));
     }
 
     private static async Task<ValkeyScheduledBackup> Create(PeripheralFixture f, string policy = "Skip", bool suspend = false)
@@ -60,6 +64,9 @@ public sealed class ValkeyScheduledBackupReconcilerTests
 
     [Theory]
     [InlineData(300, "Skip", true)]
+    [InlineData(359, "Skip", true)]
+    [InlineData(360, "Skip", false)]
+    [InlineData(360, "RunOnce", true)]
     [InlineData(1020, "Skip", false)]
     [InlineData(1020, "RunOnce", true)]
     [InlineData(920, "Skip", true)]
@@ -89,6 +96,23 @@ public sealed class ValkeyScheduledBackupReconcilerTests
         var stable = await f.Read<ValkeyScheduledBackup>("daily");
         await f.Run(f.Schedule, "daily");
         Assert.Equal(stable.Metadata.ResourceVersion, (await f.Read<ValkeyScheduledBackup>("daily")).Metadata.ResourceVersion);
+    }
+
+    [Theory]
+    [InlineData("Succeeded")]
+    [InlineData("Failed")]
+    public async Task TerminalChildClearsActiveBackupName(string phase)
+    {
+        using var f = new PeripheralFixture();
+        await Create(f);
+        f.Clock.Advance(300);
+        await f.Run(f.Schedule, "daily");
+        var child = Assert.Single(await f.Client.ListAsync<ValkeyBackup>());
+        Assert.Equal(child.Metadata.Name, (await f.Read<ValkeyScheduledBackup>("daily")).Status!.ActiveBackupName);
+        child.Status = new() { Phase = phase, CompletedAt = f.Clock.GetUtcNow().UtcDateTime };
+        await f.Client.Status().UpdateAsync(child);
+        await f.Run(f.Schedule, "daily");
+        Assert.Null((await f.Read<ValkeyScheduledBackup>("daily")).Status!.ActiveBackupName);
     }
 
     [Fact]

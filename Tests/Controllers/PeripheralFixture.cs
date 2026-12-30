@@ -2,6 +2,7 @@ using ControllerRuntime.Client;
 using ControllerRuntime.Reconcile;
 using k8s.Models;
 using KubeMachinery.Schema;
+using KubeMachinery.Serialization;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
 using ValkeyCube.Execution;
@@ -92,6 +93,43 @@ public sealed class PeripheralControllerCollection;
 [Collection("Peripheral controllers")]
 public sealed class PeripheralLifecycleTests
 {
+    [Fact]
+    public void KubernetesTimesPreserveTheInstant()
+    {
+        var utc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateTimeOffset(utc), Peripheral.Utc(utc.ToLocalTime()));
+        Assert.Equal(new DateTimeOffset(utc), Peripheral.Utc(DateTime.SpecifyKind(utc, DateTimeKind.Unspecified)));
+    }
+
+    private sealed class TargetReader(object target) : IReader
+    {
+        public Task<T> GetAsync<T>(NamespacedName key, CancellationToken cancellationToken = default)
+            where T : class, k8s.IKubernetesObject<V1ObjectMeta> => Task.FromResult((T)target);
+
+        public Task<IReadOnlyList<T>> ListAsync<T>(ListOptions? options = null, CancellationToken cancellationToken = default)
+            where T : class, k8s.IKubernetesObject<V1ObjectMeta> => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task MissingOrIncompleteTargetsAreUnresolved()
+    {
+        const string malformed = """{"metadata":{"name":"db","namespace":"ns","uid":"db"},"spec":null}""";
+        var cluster = Assert.IsType<ValkeyCluster>(KubeJsonSerializer.Deserialize<ValkeyCluster>(malformed));
+        var sentinel = Assert.IsType<ValkeySentinel>(KubeJsonSerializer.Deserialize<ValkeySentinel>(malformed));
+        var clusterReader = new TargetReader(cluster);
+        var sentinelReader = new TargetReader(sentinel);
+        var reference = new ValkeyTargetReference { Name = "db", Kind = ValkeyTargetKinds.ValkeySentinel };
+        Assert.Null(await clusterReader.ResolveAsync("ns", null, default));
+        Assert.Null(await clusterReader.ResolveAsync("ns", new() { Name = " " }, default));
+        Assert.Null(await clusterReader.ResolveAsync("ns", PeripheralFixture.Target(), default));
+        Assert.Null(await sentinelReader.ResolveAsync("ns", reference, default));
+        cluster.Spec = new();
+        sentinel.Spec = new();
+        cluster.Metadata.Uid = sentinel.Metadata.Uid = " ";
+        Assert.Null(await clusterReader.ResolveAsync("ns", PeripheralFixture.Target(), default));
+        Assert.Null(await sentinelReader.ResolveAsync("ns", reference, default));
+    }
+
     [Fact]
     public async Task ConvenienceConstructorsIgnoreMissingResources()
     {

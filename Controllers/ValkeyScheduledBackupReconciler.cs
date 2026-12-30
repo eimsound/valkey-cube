@@ -57,7 +57,7 @@ public sealed class ValkeyScheduledBackupReconciler(IKubeClient client, Scheme s
             {
                 await client.Status().ApplyAsync(ValkeyScheduledBackupApplyConfiguration.Create(meta.Name, ns)
                     .WithUid(uid).WithResourceVersion(meta.ResourceVersion).WithStatus(status),
-                    new ApplyOptions { FieldManager = "valkey-scheduledbackup-controller", Force = true }, ct);
+                    new ApplyOptions { FieldManager = FieldManagers.ScheduledBackupController, Force = true }, ct);
                 if (degraded) recorder?.Event(resource, "Warning", reason, message ?? reason);
             }
             return result;
@@ -114,8 +114,7 @@ public sealed class ValkeyScheduledBackupReconciler(IKubeClient client, Scheme s
         if (schedule.Latest(now, anchor) is { } due)
         {
             status.LastScheduledTime = due.UtcDateTime;
-            if (spec.MissedRunPolicy == "Skip" && now - due >= TimeSpan.FromMinutes(1) &&
-                schedule.Latest(due.AddMinutes(-1), anchor) != null)
+            if (spec.MissedRunPolicy == "Skip" && now - due >= TimeSpan.FromMinutes(1))
                 recorder?.Event(resource, "Normal", "MissedRunsSkipped", "Skipped stale backup occurrences");
             else
             {

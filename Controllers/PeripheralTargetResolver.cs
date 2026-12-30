@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json.Nodes;
 using ControllerRuntime;
 using ControllerRuntime.Client;
@@ -42,7 +41,7 @@ internal sealed class PeripheralTarget(ValkeyCluster? cluster, ValkeySentinel? s
 internal static class Peripheral
 {
     internal static ReconcileResult After(int seconds) => ReconcileResult.After(TimeSpan.FromSeconds(seconds));
-    internal static DateTimeOffset Utc(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
+    internal static DateTimeOffset Utc(DateTime value) => KubernetesTime.Utc(value);
 
     internal static async Task<T?> ReadAsync<T>(this IReader reader, NamespacedName key, CancellationToken ct)
         where T : class, IKubernetesObject<V1ObjectMeta>
@@ -51,12 +50,17 @@ internal static class Peripheral
         catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { return null; }
     }
 
-    internal static async Task<PeripheralTarget?> ResolveAsync(this IReader reader, string ns, ValkeyTargetReference reference, CancellationToken ct)
+    internal static async Task<PeripheralTarget?> ResolveAsync(this IReader reader, string ns, ValkeyTargetReference? reference, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(reference?.Name)) return null;
         var key = new NamespacedName(ns, reference.Name);
-        if (reference.Kind == ValkeyTargetKinds.ValkeyCluster && await reader.ReadAsync<ValkeyCluster>(key, ct) is { } cluster)
+        if (reference.Kind == ValkeyTargetKinds.ValkeyCluster &&
+            await reader.ReadAsync<ValkeyCluster>(key, ct) is { Spec: not null } cluster &&
+            !string.IsNullOrWhiteSpace(cluster.Metadata.Uid))
             return new(cluster, null);
-        if (reference.Kind == ValkeyTargetKinds.ValkeySentinel && await reader.ReadAsync<ValkeySentinel>(key, ct) is { } sentinel)
+        if (reference.Kind == ValkeyTargetKinds.ValkeySentinel &&
+            await reader.ReadAsync<ValkeySentinel>(key, ct) is { Spec: not null } sentinel &&
+            !string.IsNullOrWhiteSpace(sentinel.Metadata.Uid))
             return new(null, sentinel);
         return null;
     }
@@ -78,28 +82,6 @@ internal static class Peripheral
         ArgumentException.ThrowIfNullOrWhiteSpace(obj.Metadata.Uid);
         try { await client.DeleteAsync(obj, new DeleteOptions { PreconditionsUid = obj.Metadata.Uid, PropagationPolicy = "Background" }, ct); }
         catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { }
-    }
-
-    internal static async Task<List<ValkeyUser>> CandidatesAsync(this IReader reader, WorkloadTarget target, CancellationToken ct) =>
-        (await reader.ListAsync<ValkeyUser>(new() { Namespace = target.Namespace }, ct))
-        .Where(u => u.Metadata.DeletionTimestamp == null && u.Spec?.TargetRef.Kind == target.Names.Kind &&
-            u.Spec.TargetRef.Name == target.Names.Name && (u.Status?.TargetUid == null || u.Status.TargetUid == target.Uid) &&
-            ValkeyAclPolicy.GetValidationError(u.Spec) == null)
-        .OrderBy(u => u.Metadata.CreationTimestamp).ThenBy(u => u.Metadata.Name, StringComparer.Ordinal)
-        .DistinctBy(u => u.Spec!.Username).ToList();
-
-    internal static async Task<List<ApplicationUser>> UsersAsync(this IReader reader, string ns, List<ValkeyUser> candidates, CancellationToken ct)
-    {
-        var users = new List<ApplicationUser>();
-        foreach (var user in candidates)
-        {
-            var reference = user.Spec!.PasswordSecretRef;
-            var secret = await reader.ReadAsync<V1Secret>(new(ns, reference.Name), ct);
-            if (secret?.Data?.TryGetValue(reference.Key, out var data) != true || data is not { Length: > 0 }) continue;
-            try { users.Add(new(user.Spec, new UTF8Encoding(false, true).GetString(data))); }
-            catch (DecoderFallbackException) { }
-        }
-        return users;
     }
 
     internal static InternalCredentialBundle? Credentials(V1Secret secret)

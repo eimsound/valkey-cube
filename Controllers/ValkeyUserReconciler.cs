@@ -7,7 +7,6 @@ using ControllerRuntime.Reconcile;
 using ControllerRuntime.Recorder;
 using ControllerRuntime;
 using KubeMachinery.Annotations;
-using KubeMachinery.Meta;
 using KubeMachinery.Schema;
 using Microsoft.Extensions.Logging;
 using ValkeyCube.Api.V1alpha1.ApplyConfiguration;
@@ -70,29 +69,28 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (deleting && (target == null || target.Deleting || target.Uid != status.TargetUid))
             return await client.FinalizerAsync(resource, Finalizer, ct);
         if (target == null) return await Publish("AwaitingTarget", 5);
-        if (status.TargetUid != null && target.Uid != status.TargetUid)
-            return await Publish("TargetUidMismatch", degraded: true);
+        if (AclUserSelection.Rejection(resource, target.Workload) is { } reason)
+            return deleting ? await client.FinalizerAsync(resource, Finalizer, ct) : await Publish(reason, degraded: true);
+
+        var selection = await AclUserSelection.ReadAsync(reader, target.Workload, ct);
+        var winner = selection.Winners.GetValueOrDefault(spec.Username);
+        // A previously bound duplicate can still have a finalizer from an older controller.
+        if (deleting && winner != null) return await client.FinalizerAsync(resource, Finalizer, ct);
+        if (!deleting && winner?.Metadata.Uid != uid) return await Publish("DuplicateUsername", degraded: true);
+
         status.TargetUid = target.Uid;
         if (target.Paused) return await Publish("TargetPaused", deleting ? 10 : 20);
         if (target.Deleting) return await Publish("TargetNotReady", 5);
-        if (ValkeyAclPolicy.GetValidationError(spec) != null)
-            return deleting ? await client.FinalizerAsync(resource, Finalizer, ct) : await Publish("InvalidAcl", degraded: true);
-
-        var candidates = await reader.CandidatesAsync(target.Workload, ct);
-        if (!deleting && !candidates.Any(u => u.Metadata.Uid == uid))
-            return await Publish("DuplicateUsername", degraded: true);
-        var users = await reader.UsersAsync(ns, candidates, ct);
+        var users = selection.Applications;
         var app = users.SingleOrDefault(u => u.Spec.Username == spec.Username);
         if (!deleting && app == null) return await Publish("PasswordUnavailable", 5, true);
         var secret = await reader.ReadAsync<V1Secret>(new(ns, target.Workload.Names.Acl), ct);
         if (secret == null)
             return deleting ? await client.FinalizerAsync(resource, Finalizer, ct) : await Publish("TargetNotReady", 5);
         if (!target.OwnsAcl(secret)) return await Publish("ForeignAclSecret", 10, true);
-        if (resource.Status?.TargetUid == null) return await Publish("TargetBound", 1);
+        if (string.IsNullOrWhiteSpace(resource.Status?.TargetUid)) return await Publish("TargetBound", 1);
 
-        // Let DP4 compare the exact same set of valid, winning ACL declarations that DP6 projects.
-        var view = new AclReader(reader, candidates);
-        var snapshot = await target.ObserveAsync(view, probe, ct);
+        var snapshot = await target.ObserveAsync(reader, probe, ct);
         var data = Data(snapshot);
         if (data.Length == 0)
         {
@@ -127,7 +125,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             return await Publish("AclSyncPending", 5, result.Status == ExecutionStatus.Failed);
         var fresh = await reader.ResolveAsync(ns, spec.TargetRef, ct);
         if (fresh?.Uid != target.Uid) return After(1);
-        data = Data(await fresh.ObserveAsync(view, probe, ct));
+        data = Data(await fresh.ObserveAsync(reader, probe, ct));
         if (data.Length == 0 || data.Any(m => m.Live?.AclDrifted != false))
             return await Publish("VerifyingAcl", 2);
         status.AppliedRevision = revision;
@@ -141,25 +139,16 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             snapshot.Sentinel!.Core.Concat(snapshot.Sentinel.Readers))
         .Where(m => !m.PodTerminating && m.PodPresence == ObjectPresence.Present).ToArray();
 
-    private sealed class AclReader(IReader source, List<ValkeyUser> users) : IReader
-    {
-        public Task<T> GetAsync<T>(NamespacedName key, CancellationToken cancellationToken = default)
-            where T : class, k8s.IKubernetesObject<V1ObjectMeta> => source.GetAsync<T>(key, cancellationToken);
-
-        public Task<IReadOnlyList<T>> ListAsync<T>(ListOptions? options = null, CancellationToken cancellationToken = default)
-            where T : class, k8s.IKubernetesObject<V1ObjectMeta> => typeof(T) == typeof(ValkeyUser)
-                ? Task.FromResult((IReadOnlyList<T>)(object)users) : source.ListAsync<T>(options, cancellationToken);
-    }
-
     private IEnumerable<ReconcileRequest> Map(V1ObjectMeta meta, string? kind, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(meta.Name) ? [] :
         client.ListAsync<ValkeyUser>(new() { Namespace = meta.NamespaceProperty }, ct).GetAwaiter().GetResult()
-            .Where(u => kind == null ? u.Spec?.PasswordSecretRef.Name == meta.Name :
-                u.Spec?.TargetRef.Kind == kind && u.Spec.TargetRef.Name == meta.Name)
+            .Where(u => kind == null ? u.Spec?.PasswordSecretRef?.Name == meta.Name :
+                u.Spec?.TargetRef?.Kind == kind && u.Spec.TargetRef.Name == meta.Name)
             .Select(u => new ReconcileRequest(meta.NamespaceProperty, u.Metadata.Name));
 
     public void SetupWithManager(IManager mgr) => Ctrl.NewControllerManagedBy(mgr).For<ValkeyUser>().Named("valkeyuser")
         .Watches<V1Secret>(new EnqueueRequestsFromMapFunc<V1Secret>((s, ct) => Map(s.Metadata, null, ct)))
-        .Watches<ValkeyCluster>(new EnqueueRequestsFromMapFunc<ValkeyCluster>((c, ct) => Map(c.Metadata, c.Kind, ct)))
-        .Watches<ValkeySentinel>(new EnqueueRequestsFromMapFunc<ValkeySentinel>((s, ct) => Map(s.Metadata, s.Kind, ct)))
+        .Watches<ValkeyCluster>(new EnqueueRequestsFromMapFunc<ValkeyCluster>((c, ct) => Map(c.Metadata, ValkeyTargetKinds.ValkeyCluster, ct)))
+        .Watches<ValkeySentinel>(new EnqueueRequestsFromMapFunc<ValkeySentinel>((s, ct) => Map(s.Metadata, ValkeyTargetKinds.ValkeySentinel, ct)))
         .Complete(this);
 }

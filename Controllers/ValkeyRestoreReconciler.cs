@@ -190,7 +190,7 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         }
 
         var input = new ColdRestoreInput(meta.Name, manifest, s3, prefix, downloaded.ManifestSha256, uid, spec.Spool, toolImage);
-        var users = await reader.UsersAsync(ns, await reader.CandidatesAsync(workload, ct), ct);
+        var users = (await AclUserSelection.ReadAsync(reader, workload, ct)).Applications;
         var result = await operations.VerifyColdRestoreDiffAndCompleteAsync(snapshot, input, credentials, users, ct);
         metrics?.RecordOperationExecution(workload.Names.Kind, "Restore", result);
         if (result == ExecutionStatus.Succeeded)
@@ -212,12 +212,19 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
     private static string? DirectoryPrefix(ValkeyS3DestinationSpec s3, string? key)
     {
         const string suffix = "/" + ValkeyToolContract.BackupManifestFileName;
-        if (key == null || !key.EndsWith(suffix, StringComparison.Ordinal)) return null;
-        var directory = key[..^suffix.Length].Trim('/');
-        if (directory.Length == 0) return null;
+        key = key?.Trim('/');
         var root = s3.Prefix?.Trim('/');
-        return string.IsNullOrWhiteSpace(root) || directory == root || directory.StartsWith(root + "/", StringComparison.Ordinal)
-            ? directory : Prefix(s3, directory);
+        string? prefix;
+        if (key == ValkeyToolContract.BackupManifestFileName) prefix = root;
+        else
+        {
+            if (key == null || !key.EndsWith(suffix, StringComparison.Ordinal)) return null;
+            var directory = key[..^suffix.Length].TrimEnd('/');
+            prefix = string.IsNullOrWhiteSpace(root) || directory == root || directory.StartsWith(root + "/", StringComparison.Ordinal)
+                ? directory : Prefix(s3, directory);
+        }
+        return string.IsNullOrWhiteSpace(prefix) || prefix.Contains('\\') ||
+            prefix.Split('/').Any(segment => segment is "" or "." or "..") ? null : prefix;
     }
 
     private static IEnumerable<ReconcileRequest> Map(string ns, string? name) =>
@@ -226,9 +233,12 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
     private IEnumerable<ReconcileRequest> MapPod(V1Pod pod, CancellationToken ct)
     {
         var ns = pod.Metadata.NamespaceProperty;
-        if (Label(pod, WorkloadLabels.Target) is not { } name || Label(pod, WorkloadLabels.Kind) is not { } kind) return [];
+        var name = Label(pod, WorkloadLabels.Target);
+        var kind = Label(pod, WorkloadLabels.Kind);
+        var uid = Label(pod, WorkloadLabels.TargetUid);
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(uid)) return [];
         var target = client.ResolveAsync(ns, new() { Name = name, Kind = kind }, ct).GetAwaiter().GetResult();
-        return target != null && target.Uid == Label(pod, WorkloadLabels.TargetUid) && target.Completed == null
+        return target != null && target.Uid == uid && target.Completed == null
             ? Map(ns, (target.Workload.Cluster?.Bootstrap ?? target.Workload.Sentinel?.Bootstrap)?.RestoreName) : [];
     }
 

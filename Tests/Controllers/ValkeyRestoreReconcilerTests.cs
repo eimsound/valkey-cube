@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
 using ControllerRuntime.Client;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
@@ -47,6 +50,93 @@ public sealed class ValkeyRestoreReconcilerTests
             await f.Client.Status().UpdateAsync(backup);
         }
         await f.Client.CreateAsync(new ValkeyRestore { Metadata = Meta("restore"), Spec = spec });
+    }
+
+    [Theory]
+    [InlineData("prod/backups/b1", "backup-manifest.json", "prod/backups/b1")]
+    [InlineData("/prod/backups/b1/", "/backup-manifest.json", "prod/backups/b1")]
+    [InlineData("prod/backups", "b1/backup-manifest.json", "prod/backups/b1")]
+    [InlineData("prod/backups", "prod/backups/b1/backup-manifest.json", "prod/backups/b1")]
+    [InlineData("/", "b1/backup-manifest.json", "b1")]
+    [InlineData(null, "b1/backup-manifest.json", "b1")]
+    public async Task ExternalManifestAndRestoreContainersUseSamePrefix(string? root, string key, string expected)
+    {
+        using var f = new PeripheralFixture(Destination());
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start();
+        var endpoint = $"http://{port.LocalEndpoint}/";
+        port.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(endpoint);
+        listener.Start();
+        await f.Client.CreateAsync(new V1Secret
+        {
+            Metadata = Meta("s3"),
+            Data = new Dictionary<string, byte[]>
+            {
+                [ValkeyToolContract.S3AccessKeyIdSecretKey] = "access"u8.ToArray(),
+                [ValkeyToolContract.S3SecretAccessKeySecretKey] = "secret"u8.ToArray()
+            }
+        });
+        var s3 = new ValkeyS3DestinationSpec
+        {
+            Bucket = "store",
+            Prefix = root,
+            Endpoint = endpoint,
+            ForcePathStyle = true,
+            CredentialsSecretName = "s3"
+        };
+        await f.Client.CreateAsync(new ValkeyRestore
+        {
+            Metadata = Meta("restore"),
+            Spec = new() { TargetRef = Target(), ExternalSource = new() { S3 = s3, ManifestKey = key } }
+        });
+        var manifest = (await f.DownloadManifestAsync("ns", s3, expected, null, default)).Manifest;
+        var json = JsonSerializer.SerializeToUtf8Bytes(manifest, ProtocolJsonContext.Default.BackupManifest);
+        var restore = new ValkeyRestoreReconciler(f.Client, ((IKubeClient)f.Client).Scheme, null, f.Client,
+            f.Coordinator, f.F, new LiveBackupArtifactStore(f.Client), clock: f.Clock);
+        await f.F.Start();
+        await f.Run(restore, "restore", 2);
+        // Both initial verification and staging must read the same object.
+        for (int i = 0; i < 2; i++)
+        {
+            var turn = f.Run(restore, "restore");
+            var request = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            request.Response.Close(json, false);
+            await turn;
+            Assert.Equal($"/store/{expected}/{ValkeyToolContract.BackupManifestFileName}", request.Request.Url!.AbsolutePath);
+        }
+        var containers = (await f.Client.ListAsync<V1Pod>()).SelectMany(p => p.Spec.InitContainers ?? [])
+            .Where(c => c.Name == "restore").ToArray();
+        Assert.Equal(3, containers.Length);
+        foreach (var container in containers)
+        {
+            var index = container.Args.IndexOf(ValkeyToolContract.S3PrefixFlag);
+            Assert.True(index >= 0);
+            Assert.Equal(expected, container.Args[index + 1]);
+        }
+    }
+
+    [Theory]
+    [InlineData("/", "backup-manifest.json")]
+    [InlineData("prod/../b1", "backup-manifest.json")]
+    [InlineData("prod", "./b1/backup-manifest.json")]
+    [InlineData("prod", @"b1\x/backup-manifest.json")]
+    public async Task InvalidManifestDirectoryFailsBeforeDownload(string root, string key)
+    {
+        using var f = new PeripheralFixture(Destination());
+        await f.Client.CreateAsync(new ValkeyRestore
+        {
+            Metadata = Meta("restore"),
+            Spec = new()
+            {
+                TargetRef = Target(),
+                ExternalSource = new() { S3 = new() { Bucket = "store", Prefix = root }, ManifestKey = key }
+            }
+        });
+        await f.Run(f.Restore, "restore", 3);
+        Assert.Equal("InvalidManifestSource", (await f.Read<ValkeyRestore>("restore")).Status!.Conditions![0].Reason);
+        Assert.Null(f.Prefix);
     }
 
     [Theory]

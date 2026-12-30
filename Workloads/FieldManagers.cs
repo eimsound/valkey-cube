@@ -10,5 +10,6 @@ public static class FieldManagers
     public const string SentinelRoleLabels = "valkey-sentinel-role-labels";
     public const string UserController = "valkey-user-controller";
     public const string BackupController = "valkey-backup-controller";
+    public const string ScheduledBackupController = "valkey-scheduledbackup-controller";
     public const string RestoreController = "valkey-restore-controller";
 }

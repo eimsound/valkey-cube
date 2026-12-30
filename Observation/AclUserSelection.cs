@@ -1,0 +1,68 @@
+using System.Text;
+using ControllerRuntime.Client;
+using k8s.Models;
+using KubeMachinery.Meta;
+using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Workloads;
+
+namespace ValkeyCube.Observation;
+
+internal static class KubernetesTime
+{
+    internal static DateTimeOffset Utc(DateTime value) => value.Kind == DateTimeKind.Unspecified
+        ? new(DateTime.SpecifyKind(value, DateTimeKind.Utc)) : new(value.ToUniversalTime());
+}
+
+internal sealed record AclUserSelection(IReadOnlyDictionary<string, ValkeyUser> Winners,
+    IReadOnlyList<ApplicationUser> Applications, IReadOnlyList<ObservedUser> Observed)
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static string? Rejection(ValkeyUser user, WorkloadTarget target)
+    {
+        if (!string.IsNullOrWhiteSpace(user.Status?.TargetUid) && user.Status.TargetUid != target.Uid)
+            return "TargetUidMismatch";
+        return ValkeyAclPolicy.GetValidationError(user.Spec!) == null ? null : "InvalidAclPolicy";
+    }
+
+    private static string? Password(V1Secret? secret, string key)
+    {
+        if (secret?.Data?.TryGetValue(key, out var bytes) != true || bytes is not { Length: > 0 }) return null;
+        try { return StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException) { return null; }
+    }
+
+    internal static async Task<AclUserSelection> ReadAsync(IReader reader, WorkloadTarget target, CancellationToken ct)
+    {
+        var resources = await reader.ListAsync<ValkeyUser>(new() { Namespace = target.Namespace }, ct);
+        var winners = new Dictionary<string, ValkeyUser>(StringComparer.Ordinal);
+        var applications = new List<ApplicationUser>();
+        var observed = new List<ObservedUser>();
+        var secrets = new Dictionary<string, V1Secret?>(StringComparer.Ordinal);
+        foreach (var user in resources.Where(u => u.Metadata.DeletionTimestamp == null &&
+            u.Spec?.TargetRef?.Kind == target.Names.Kind && u.Spec.TargetRef.Name == target.Names.Name)
+            .OrderBy(u => u.Metadata.CreationTimestamp is { } at ? KubernetesTime.Utc(at) : DateTimeOffset.MaxValue)
+            .ThenBy(u => u.Metadata.Name, StringComparer.Ordinal))
+        {
+            var spec = user.Spec!;
+            var reference = spec.PasswordSecretRef;
+            V1Secret? secret = null;
+            string? password = null;
+            // Elect before reading passwords. A missing Secret must never transfer ownership.
+            if (Rejection(user, target) == null && winners.TryAdd(spec.Username, user) &&
+                !string.IsNullOrWhiteSpace(reference?.Name) && !string.IsNullOrWhiteSpace(reference.Key))
+            {
+                if (!secrets.TryGetValue(reference.Name, out secret))
+                {
+                    try { secret = await reader.GetAsync<V1Secret>(new(target.Namespace, reference.Name), ct); }
+                    catch (Exception e) when (KubeErrorHelper.GetStatusCode(e) is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound) { }
+                    secrets.Add(reference.Name, secret);
+                }
+                password = Password(secret, reference.Key);
+            }
+            observed.Add(new(spec.Username, reference?.Name ?? string.Empty, secret?.Metadata.ResourceVersion, password != null));
+            if (password != null) applications.Add(new(spec, password));
+        }
+        return new(winners, applications, observed.AsReadOnly());
+    }
+}

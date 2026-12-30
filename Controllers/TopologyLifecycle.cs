@@ -1,4 +1,3 @@
-using System.Text;
 using ControllerRuntime.Client;
 using ControllerRuntime.Reconcile;
 using k8s;
@@ -22,25 +21,6 @@ internal sealed partial class TopologyReconciler<T>
 
     private static string? Annotation(IKubernetesObject<V1ObjectMeta> obj, string key) =>
         obj.Metadata.Annotations?.TryGetValue(WorkloadLabels.Prefix + key, out var value) == true ? value : null;
-
-    private async Task<List<ApplicationUser>> ResolveUsersAsync(WorkloadTarget target, CancellationToken ct)
-    {
-        var users = await reader.ListAsync<ValkeyUser>(new() { Namespace = target.Namespace }, ct);
-        var result = new List<ApplicationUser>();
-        var utf8 = new UTF8Encoding(false, true);
-        foreach (var user in users.OrderBy(u => u.Metadata.Name, StringComparer.Ordinal))
-        {
-            if (user.Metadata.DeletionTimestamp != null || user.Spec is not { } spec ||
-                spec.TargetRef.Kind != Kind || spec.TargetRef.Name != target.Names.Name ||
-                user.Status?.TargetUid is { } uid && uid != target.Uid) continue;
-            var reference = spec.PasswordSecretRef;
-            var secret = await ReadAsync<V1Secret>(target, reference.Name, ct);
-            if (secret?.Data?.TryGetValue(reference.Key, out var bytes) != true || bytes is not { Length: > 0 }) continue;
-            try { result.Add(new(spec, utf8.GetString(bytes))); }
-            catch (DecoderFallbackException) { /* DP4 reports unavailable passwords. */ }
-        }
-        return result;
-    }
 
     private async Task RotateAsync(T resource, V1Secret secret, InternalCredentialBundle credentials, string? token, CancellationToken ct)
     {

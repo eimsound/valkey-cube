@@ -114,6 +114,42 @@ public sealed class TopologyTests
     }
 
     [Fact]
+    public async Task UsernameElectionPrecedesPasswordResolution()
+    {
+        var f = new ObservationFixture();
+        var at = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        ValkeyUser User(string name, DateTime? created, string secret = "pwd") => new()
+        {
+            Metadata = new() { Name = name, NamespaceProperty = "ns", CreationTimestamp = created },
+            Spec = new()
+            {
+                TargetRef = new() { Name = "cache" },
+                Username = "alice",
+                PasswordSecretRef = new() { Name = secret },
+                AclRules = ["+get"]
+            }
+        };
+        var winner = User("c", at, "missing");
+        winner.Status = new() { TargetUid = " " };
+        var stale = User("stale", at.AddDays(-1));
+        stale.Status = new() { TargetUid = "old" };
+        var invalid = User("invalid", at.AddDays(-1));
+        invalid.Spec!.AclRules = ["+@all"];
+        f.Objects.AddRange([User("a", null), User("b", at.AddDays(1)), User("d", at), winner, stale, invalid,
+            new V1Secret { Metadata = new() { Name = "pwd", NamespaceProperty = "ns" },
+                Data = new Dictionary<string, byte[]> { ["password"] = "valid"u8.ToArray() } }]);
+
+        var selection = await AclUserSelection.ReadAsync(f.Reader(), f.Target, default);
+        Assert.Equal("c", selection.Winners["alice"].Metadata.Name);
+        Assert.Empty(selection.Applications);
+        var topology = await f.ObserveCluster();
+        Assert.Equal(6, topology.Artifacts.Users.Count);
+        Assert.All(topology.Artifacts.Users, u => Assert.False(u.PasswordAvailable));
+        Assert.Equal(TopologyHealthVerdict.Healthy, topology.Health);
+        Assert.All(topology.Shards.SelectMany(s => s.Members), m => Assert.False(Runtime(m).AclDrifted));
+    }
+
+    [Fact]
     public async Task RemovedKeysStaticDriftApplicationUsersAndTlsAreVisible()
     {
         var f = new ObservationFixture();
