@@ -13,17 +13,20 @@ internal sealed class FakeTransport : IValkeyExecutionTransport
     internal string? Native, Run;
     internal long Epoch = 10;
     internal bool Loading, Tilt;
+    internal RoleInfo? Role;
+    internal Func<Task>? OnConnect;
     internal SlotMigration[] Migrations = [];
     internal ClusterNode[]? Nodes;
     internal Func<string, Task>? OnSend;
     internal string? Unreachable { get; set; }
 
-    public Task<IValkeyExecutionSession> ConnectAsync(WorkloadTarget target, ObservedMember member,
+    public async Task<IValkeyExecutionSession> ConnectAsync(WorkloadTarget target, ObservedMember member,
         InternalCredentialBundle credentials, CancellationToken ct)
     {
         if (Unreachable == member.Name) throw new IOException();
         Opened++;
-        return Task.FromResult<IValkeyExecutionSession>(new Session(this, member));
+        if (OnConnect != null) await OnConnect();
+        return new Session(this, member);
     }
 
     private sealed class Session(FakeTransport fake, ObservedMember member) : IValkeyExecutionSession
@@ -46,8 +49,8 @@ internal sealed class FakeTransport : IValkeyExecutionTransport
         public Task<string> SentinelMyIdAsync() => ClusterMyIdAsync();
         public Task<bool> LoadingAsync() => Task.FromResult(fake.Loading);
         public Task<bool?> TiltAsync() => Task.FromResult<bool?>(fake.Tilt);
-        public Task<RoleInfo> RoleAsync() => Task.FromResult<RoleInfo>(member.Runtime().PrimaryEndpoint is { } ep ?
-            new RoleInfo.Replica(ep, "connected", 100) : new RoleInfo.Primary(100, []));
+        public Task<RoleInfo> RoleAsync() => Task.FromResult<RoleInfo>(fake.Role ?? (member.Runtime().PrimaryEndpoint is { } ep ?
+            new RoleInfo.Replica(ep, "connected", 100) : new RoleInfo.Primary(100, [])));
         public Task<long> EpochAsync() => Task.FromResult(fake.Epoch);
         public Task<ClusterNode[]> ClusterNodesAsync() => Task.FromResult(fake.Nodes ??
             [new ClusterNode(member.Name, member.PodAddress!, ["myself"], Node(0,0).Name, 10, "connected",

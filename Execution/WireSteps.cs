@@ -31,6 +31,19 @@ public sealed partial class TransitionExecutor
         return null;
     }
 
+    // A server rejection rules out this command only. Keep any earlier writes in the step fenced.
+    private static async Task SendAsync(Cursor cursor, Func<Task> command)
+    {
+        bool previous = cursor.MutationStarted;
+        cursor.MutationStarted = true;
+        try { await command(); }
+        catch (Resp3ServerException)
+        {
+            cursor.MutationStarted = previous;
+            throw;
+        }
+    }
+
     private async Task<ExecutionStatus> RunWireAsync(Cursor cursor, ExecutionSnapshot snapshot, TransitionStep step,
         InternalCredentialBundle credentials, CancellationToken ct)
     {
@@ -44,8 +57,7 @@ public sealed partial class TransitionExecutor
             {
                 using var survivor = await Open(recipient, null);
                 if (survivor == null) return PreconditionFailed;
-                cursor.MutationStarted = true;
-                try { await survivor.ClusterForgetAsync(forget.ForgottenNativeId); }
+                try { await SendAsync(cursor, () => survivor.ClusterForgetAsync(forget.ForgottenNativeId)); }
                 catch (Resp3ServerException e) when (e.Message.Contains("Unknown node", StringComparison.OrdinalIgnoreCase)) { }
             }
             return Succeeded;
@@ -74,8 +86,7 @@ public sealed partial class TransitionExecutor
         {
             case ClusterMeetStep s:
                 if (!Equals(snapshot.Members.GetValueOrDefault(s.PeerMember)?.PodIp, s.PeerNumericIp)) return PreconditionFailed;
-                cursor.MutationStarted = true;
-                await session.ClusterMeetAsync(s.PeerNumericIp.ToString(), s.PeerPort);
+                await SendAsync(cursor, () => session.ClusterMeetAsync(s.PeerNumericIp.ToString(), s.PeerPort));
                 break;
             case ClusterAddSlotsRangeStep s:
                 var missing = Slots(s.SlotRanges);
@@ -83,52 +94,49 @@ public sealed partial class TransitionExecutor
                     missing.Count == 0 || !missing.IsSubsetOf(Slots(cluster.UnassignedSlotRanges)) ||
                     cluster.SlotsByNativeId.Values.Any(r => missing.Overlaps(Slots(r))) ||
                     (await session.ClusterNodesAsync()).Any(n => missing.Overlaps(Slots(n.Slots)))) return PreconditionFailed;
-                cursor.MutationStarted = true;
-                await session.ClusterAddSlotsRangeAsync(s.SlotRanges);
+                await SendAsync(cursor, () => session.ClusterAddSlotsRangeAsync(s.SlotRanges));
                 break;
             case ClusterReplicateStep s:
                 if (!(await session.ClusterNodesAsync()).Any(n => n.Id == snapshot.Members[member].Live!.NativeId && n.Slots.Count == 0) ||
                     snapshot.Members.GetValueOrDefault(s.PrimaryMember)?.Live?.NativeId != s.ExpectedPrimaryNativeId)
                     return PreconditionFailed;
-                cursor.MutationStarted = true;
-                await session.ClusterReplicateAsync(s.ExpectedPrimaryNativeId);
+                await SendAsync(cursor, () => session.ClusterReplicateAsync(s.ExpectedPrimaryNativeId));
                 break;
             case ReplicaOfStep s:
-                cursor.MutationStarted = true;
-                await session.ReplicaOfAsync(s.PrimaryEndpoint);
+                var replica = snapshot.Members[member];
+                if (s.PrimaryEndpoint?.Host == replica.PodAddress || await session.LoadingAsync()) return PreconditionFailed;
+                var role = await session.RoleAsync();
+                if (role is not RoleInfo.Replica &&
+                    (role is not RoleInfo.Primary { Offset: 0, Replicas.Count: 0 } || replica.Live!.Role != ObservedNodeRole.Primary ||
+                     !snapshot.IsUnattached(replica))) return PreconditionFailed;
+                await SendAsync(cursor, () => session.ReplicaOfAsync(s.PrimaryEndpoint));
                 break;
             case DynamicConfigSetStep s:
-                cursor.MutationStarted = true;
-                foreach (var (key, value) in s.Directives) await session.ConfigSetAsync(key, value);
-                if (s.RewriteConfig) await session.ConfigRewriteAsync();
+                foreach (var (key, value) in s.Directives) await SendAsync(cursor, () => session.ConfigSetAsync(key, value));
+                if (s.RewriteConfig) await SendAsync(cursor, () => session.ConfigRewriteAsync());
                 break;
             case SentinelSetStep s:
-                cursor.MutationStarted = true;
-                await session.SentinelSetAsync(s.PrimaryName, s.Directives);
-                if (s.FlushConfig) await session.SentinelFlushConfigAsync();
+                await SendAsync(cursor, () => session.SentinelSetAsync(s.PrimaryName, s.Directives));
+                if (s.FlushConfig) await SendAsync(cursor, () => session.SentinelFlushConfigAsync());
                 break;
             case SentinelResetStep s:
-                cursor.MutationStarted = true;
-                await session.SentinelResetAsync(s.PrimaryName);
+                await SendAsync(cursor, () => session.SentinelResetAsync(s.PrimaryName));
                 break;
             case AclLoadStep:
-                cursor.MutationStarted = true;
-                await session.AclLoadAsync();
+                await SendAsync(cursor, () => session.AclLoadAsync());
                 break;
             case ControlledClusterFailoverStep s:
                 if (await session.RoleAsync() is not RoleInfo.Replica || await session.LoadingAsync() ||
                     !await EpochMatches(s.ExpectedEpoch) || !(await session.ClusterNodesAsync()).Any(n =>
                         n.Id == s.ExpectedTargetNativeId && n.PrimaryId == s.ExpectedPrimaryNativeId)) return PreconditionFailed;
-                cursor.MutationStarted = true;
-                await session.ClusterFailoverAsync();
+                await SendAsync(cursor, () => session.ClusterFailoverAsync());
                 return AwaitingObservation;
             case ControlledSentinelFailoverStep s:
                 if (await session.TiltAsync() != false ||
                     await session.SentinelGetMasterAddrByNameAsync(s.PrimaryName) is not { Port: ValkeyConfigRenderer.DataPort } primary ||
                     !IPAddress.TryParse(primary.Host, out var ip) ||
                     !ip.Equals(snapshot.Members.GetValueOrDefault(s.CurrentPrimaryMember)?.PodIp)) return PreconditionFailed;
-                cursor.MutationStarted = true;
-                await session.SentinelFailoverCoordinatedAsync(s.PrimaryName);
+                await SendAsync(cursor, () => session.SentinelFailoverCoordinatedAsync(s.PrimaryName));
                 return AwaitingObservation;
             case ClusterMigrateSlotsStep s:
                 if (await session.RoleAsync() is not RoleInfo.Primary || await session.LoadingAsync() ||
@@ -164,9 +172,8 @@ public sealed partial class TransitionExecutor
         foreach (var migration in stale) requested.UnionWith(Slots(migration.SlotRanges));
         if (!requested.IsSubsetOf(Slots(source.Slots)) ||
             nodes.Any(n => n.Id != source.Id && requested.Overlaps(Slots(n.Slots)))) return PreconditionFailed;
-        cursor.MutationStarted = true;
-        if (stale.Count > 0) await session.ClusterCancelSlotMigrationsAsync();
-        await session.ClusterMigrateSlotsAsync(step.SlotRanges, step.ExpectedTargetNativeId);
+        if (stale.Count > 0) await SendAsync(cursor, () => session.ClusterCancelSlotMigrationsAsync());
+        await SendAsync(cursor, () => session.ClusterMigrateSlotsAsync(step.SlotRanges, step.ExpectedTargetNativeId));
         return AwaitingObservation;
     }
 }

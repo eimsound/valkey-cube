@@ -10,8 +10,16 @@ using static ValkeyCube.Api.V1alpha1.ValkeyOperationPhases;
 
 namespace ValkeyCube.Execution;
 
+public sealed record BackupShardSource(BackupShardTarget Target, string MemberName, string PvcName, string PvcUid)
+{
+    public string ShardId => Target.ShardId;
+}
+
 public sealed record AcquiredBackupBarrier(string TargetUid, string RequestUid, string OperationId,
-    IReadOnlyList<BackupShardTarget> Sources, long? Epoch, string Fingerprint, string? PrimaryMember);
+    IReadOnlyList<BackupShardSource> ShardSources, long? Epoch, string Fingerprint, string? PrimaryMember)
+{
+    public IReadOnlyList<BackupShardTarget> Sources => ShardSources.Select(s => s.Target).ToImmutableArray();
+}
 
 public sealed partial class PeripheralOperationCoordinator
 {
@@ -19,8 +27,15 @@ public sealed partial class PeripheralOperationCoordinator
 
     private static string? Fingerprint(ExecutionSnapshot snapshot)
     {
-        if (snapshot.Sentinel != null)
-            return snapshot.Sentinel.ConsensusPrimaryMember is Observation<string>.Known p ? Hash(p.Value) : null;
+        if (snapshot.Sentinel is { } sentinel)
+        {
+            if (sentinel.Health is TopologyHealthVerdict.Unknown or TopologyHealthVerdict.RecoveryRequired ||
+                sentinel.ConsensusPrimaryMember is not Observation<string>.Known p ||
+                sentinel.Core.SingleOrDefault(m => m.Name == p.Value) is not
+                { PodUid: { Length: > 0 } uid, Live: { Role: ObservedNodeRole.Primary, RunId: { Length: > 0 } run } })
+                return null;
+            return Hash($"{p.Value}|{uid}|{run}");
+        }
         if (snapshot.Cluster is not
             {
                 AssignedSlotCount: 16384, UnassignedSlotRanges.Count: 0, ConflictingSlots.Count: 0, Migrations.Count: 0,
@@ -48,14 +63,14 @@ public sealed partial class PeripheralOperationCoordinator
         return covered.All(v => v) ? Hash(fingerprint.ToString()) : null;
     }
 
-    private IReadOnlyList<BackupShardTarget>? Sources(ExecutionSnapshot snapshot, bool fallback)
+    private IReadOnlyList<BackupShardSource>? Sources(ExecutionSnapshot snapshot, bool fallback)
     {
-        var targets = ImmutableArray.CreateBuilder<BackupShardTarget>();
+        var targets = ImmutableArray.CreateBuilder<BackupShardSource>();
         var t = snapshot.Target;
         static bool Healthy(ObservedMember m) => m is
         {
             PodPresence: ObjectPresence.Present, PodReady: true, PodTerminating: false, PodIp: not null,
-            PvcBound: true, GuardFailure: null, Live: not null
+            PvcBound: true, PvcUid: { Length: > 0 }, GuardFailure: null, Live: not null
         } && m.Live.Persistence is not ({ Loading: true } or { LastSaveStatus: "err" } or { LastAofWriteStatus: "err" });
 
         bool Select(string id, Observation<string> leader, IEnumerable<ObservedMember> members, IReadOnlyList<SlotRange> slots)
@@ -66,12 +81,13 @@ public sealed partial class PeripheralOperationCoordinator
             {
                 Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
                 PrimaryEndpoint: { Port: ValkeyConfigRenderer.DataPort } upstream,
-                ReplicationLagBytes: Observation<long>.Known { Value: 0 }
-            } && upstream.Host == primary.PodAddress).OrderBy(m => m.Tier).ThenBy(m => m.Name, StringComparer.Ordinal)
+                ReplicationLagBytes: Observation<long>.Known { Value: >= 0 } lag
+            } && lag.Value <= t.Placement.Failback.MaxLagBytes && upstream.Host == primary.PodAddress).OrderBy(m => m.Tier).ThenBy(m => m.Name, StringComparer.Ordinal)
                 .FirstOrDefault() ?? (fallback && Healthy(primary) ? primary : null);
             if (source == null) return false;
-            targets.Add(new(id, source.PodIp!.ToString(), ValkeyConfigRenderer.DataPort, slots.ToImmutableArray(),
-                t.Tls.Enabled ? WorkloadNaming.PodFqdn(source.Name, t.Names.Peers, t.Namespace, clusterDomain) : null));
+            targets.Add(new(new(id, source.PodIp!.ToString(), ValkeyConfigRenderer.DataPort, slots.ToImmutableArray(),
+                t.Tls.Enabled ? WorkloadNaming.PodFqdn(source.Name, t.Names.Peers, t.Namespace, clusterDomain) : null),
+                source.Name, source.PvcName, source.PvcUid!));
             return true;
         }
 
@@ -97,7 +113,8 @@ public sealed partial class PeripheralOperationCoordinator
             if (Fingerprint(snapshot) is not { } fingerprint || Sources(snapshot, allowPrimaryFallback) is not { } sources)
                 return ExecutionStatus.Blocked;
             // Re-entry must recover the same endpoints and pre-capture evidence, even after a restart.
-            var selection = Hash(string.Join('|', sources.Select(s => $"{s.ShardId}/{s.EndpointHost}/{s.TlsServerName}")));
+            var selection = Hash(string.Join('|', sources.Select(s =>
+                $"{s.ShardId}/{s.Target.EndpointHost}/{s.Target.TlsServerName}/{s.MemberName}/{s.PvcName}/{s.PvcUid}")));
             var op = cursor.Active ?? cursor.Start("BackupBarrier", backupUid);
             if (cursor.Active == null)
             {
@@ -116,22 +133,29 @@ public sealed partial class PeripheralOperationCoordinator
     }
 
     public Task<ExecutionStatus> VerifyAndReleaseBackupBarrierAsync(ExecutionSnapshot snapshot,
-        AcquiredBackupBarrier barrier, CancellationToken ct) => FinishBackupAsync(snapshot, barrier.RequestUid, barrier, ct);
+        AcquiredBackupBarrier barrier, CancellationToken ct) =>
+        FinishBackupAsync(snapshot, barrier.RequestUid, barrier, false, ct);
+
+    public Task<ExecutionStatus> VerifyAndReleaseBackupBarrierAsync(ExecutionSnapshot snapshot, string backupUid,
+        CancellationToken ct) => FinishBackupAsync(snapshot, backupUid, null, false, ct);
 
     public Task<ExecutionStatus> AbortBackupBarrierAsync(ExecutionSnapshot snapshot, string backupUid, CancellationToken ct) =>
-        FinishBackupAsync(snapshot, backupUid, null, ct);
+        FinishBackupAsync(snapshot, backupUid, null, true, ct);
 
     private Task<ExecutionStatus> FinishBackupAsync(ExecutionSnapshot snapshot, string uid, AcquiredBackupBarrier? barrier,
-        CancellationToken ct) => State.RunAsync(snapshot, async cursor =>
+        bool abort, CancellationToken ct) => State.RunAsync(snapshot, async cursor =>
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(uid);
         if (cursor.Active is not { Kind: "BackupBarrier" } active || active.RequestUid != uid ||
-            barrier != null && (active.Id != barrier.OperationId || barrier.TargetUid != snapshot.Target.Uid))
+            !abort && string.IsNullOrEmpty(active.PlanDigest) ||
+            barrier != null && (active.Id != barrier.OperationId || barrier.TargetUid != snapshot.Target.Uid ||
+                barrier.Fingerprint != active.PlanDigest))
             return ExecutionStatus.PreconditionFailed;
         var op = active.DeepCopy();
-        bool verified = barrier != null && op.PlanDigest == barrier.Fingerprint && Fingerprint(snapshot) == barrier.Fingerprint;
+        bool verified = !abort && Fingerprint(snapshot) == active.PlanDigest;
         op.Phase = verified ? Succeeded : Failed;
-        op.Message = verified ? "Backup verified" : barrier == null ? "Capture aborted" : "Capture topology changed";
+        op.Message = verified ? "Backup verified" : abort ? "Capture aborted" : "Capture topology changed";
         await cursor.SaveAsync(op, ct);
-        return verified || barrier == null ? ExecutionStatus.Succeeded : ExecutionStatus.Failed;
+        return verified || abort ? ExecutionStatus.Succeeded : ExecutionStatus.Failed;
     }, ct);
 }

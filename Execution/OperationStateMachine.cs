@@ -51,6 +51,11 @@ public sealed class ExecutionSnapshot
             .ToDictionary(m => m.Name);
     }
 
+    internal bool IsUnattached(ObservedMember member) =>
+        member.Live?.PrimaryEndpoint == null && Sentinel != null &&
+        (Sentinel.ConsensusPrimaryMember as Observation<string>.Known)?.Value != member.Name &&
+        TopologyHealth.UnattachedReplica(member, SentinelStatus);
+
     internal PlanDecision Plan(DateTimeOffset now, PlanningPolicyContext policy) => Cluster != null
         ? ClusterPlanner.Plan(Target.Names.Name, Target.Cluster!, ClusterStatus, Cluster, now, policy)
         : SentinelPlanner.Plan(Target.Names.Name, Target.Sentinel!, SentinelStatus, Sentinel!, now, policy);
@@ -93,14 +98,25 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
         internal bool MutationStarted { get; set; }
         internal ValkeyOperationRecord? Active => snapshot.Operation is { Phase: not (Succeeded or Failed) } op ? op : null;
 
-        // A re-entrant acquisition does not issue SSA. Check that the observed lease is still current.
-        internal async Task<bool> IsCurrentAsync(CancellationToken ct)
+        private async Task<(string Uid, string Version, ValkeyOperationRecord? Operation, string? CompletedRestoreUid)>
+            ReadStatusAsync(CancellationToken ct)
         {
             var t = snapshot.Target;
             var key = new NamespacedName(t.Namespace, t.Names.Name);
-            var meta = t.Names.IsCluster ? (await owner.Client.GetAsync<ValkeyCluster>(key, ct)).Metadata
-                : (await owner.Client.GetAsync<ValkeySentinel>(key, ct)).Metadata;
-            return meta.Uid == t.Uid && meta.ResourceVersion == version;
+            if (t.Names.IsCluster)
+            {
+                var c = await owner.Client.GetAsync<ValkeyCluster>(key, ct);
+                return (c.Metadata.Uid, c.Metadata.ResourceVersion, c.Status?.Operation, c.Status?.CompletedRestoreUid);
+            }
+            var s = await owner.Client.GetAsync<ValkeySentinel>(key, ct);
+            return (s.Metadata.Uid, s.Metadata.ResourceVersion, s.Status?.Operation, s.Status?.CompletedRestoreUid);
+        }
+
+        // A re-entrant acquisition does not issue SSA. Check that the observed lease is still current.
+        internal async Task<bool> IsCurrentAsync(CancellationToken ct)
+        {
+            var latest = await ReadStatusAsync(ct);
+            return latest.Uid == snapshot.Target.Uid && latest.Version == version;
         }
 
         internal ValkeyOperationRecord Start(string kind, string? requestUid = null) => new()
@@ -112,6 +128,37 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
             Phase = Dispatched,
             RequestUid = requestUid
         };
+
+        // Retry only a definitive outcome. A newer observation is required before dispatching any more work.
+        internal async Task SaveRejectionAsync(ValkeyOperationRecord op)
+        {
+            MutationStarted = false;
+            // Preflight may have consumed the reconcile token. Limit cleanup to this status write.
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var ct = cleanup.Token;
+            while (true)
+            {
+                try
+                {
+                    await SaveAsync(op, ct);
+                    return;
+                }
+                catch (Exception e) when (KubeErrorHelper.IsConflict(e))
+                {
+                    var latest = await ReadStatusAsync(ct);
+                    // Kubernetes timestamps round-trip at microsecond precision.
+                    if (latest.Version == version || latest.Uid != snapshot.Target.Uid ||
+                        latest.CompletedRestoreUid != snapshot.CompletedRestoreUid ||
+                        latest.Operation is not { Phase: Dispatched } current ||
+                        current.TargetUid != latest.Uid || current.Id != op.Id || current.Kind != op.Kind ||
+                        current.RequestUid != op.RequestUid || current.CurrentStepId != op.CurrentStepId ||
+                        current.PlanDigest != op.PlanDigest ||
+                        current.DeadlineAt?.Ticks / TimeSpan.TicksPerMicrosecond != op.DeadlineAt?.Ticks / TimeSpan.TicksPerMicrosecond)
+                        throw;
+                    version = latest.Version;
+                }
+            }
+        }
 
         internal async Task SaveAsync(ValkeyOperationRecord? op, CancellationToken ct, string? completedRestoreUid = null)
         {

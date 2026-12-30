@@ -15,6 +15,8 @@ namespace ValkeyCube.Workloads;
 
 public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
 {
+    internal Action? BeforeWrite { get; init; }
+
     public async Task ApplyAsync(IApplyConfiguration resource, CancellationToken ct)
     {
         if (resource.Namespace != target.Namespace) throw new ArgumentException("Resource outside target namespace");
@@ -48,6 +50,7 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
             if (request is PersistentVolumeClaimApplyConfiguration pvc) pvc.WithUid(live.Metadata.Uid);
         }
         catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex)) { }
+        BeforeWrite?.Invoke();
         await client.ApplyAsync(request, new ApplyOptions { FieldManager = manager }, ct);
     }
 
@@ -77,6 +80,7 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
             else if (!meta.Labels.TryGetValue(WorkloadLabels.ShardId, out var label) ||
                 !int.TryParse(label, out id) || id < 0) continue;
             if (active.Contains(id)) continue;
+            BeforeWrite?.Invoke();
             try { await client.DeleteAsync(budget, new DeleteOptions { PreconditionsUid = meta.Uid }, ct); }
             catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { }
         }
@@ -138,6 +142,7 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         {
             // POST cannot overwrite a Pod created between the read and the write.
             var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(build()))!;
+            BeforeWrite?.Invoke();
             await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct);
         }
     }
@@ -154,6 +159,7 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
             .WithUid(pod.Metadata.Uid).WithResourceVersion(pod.Metadata.ResourceVersion)
             .WithLabels(new Dictionary<string, string> { [WorkloadLabels.Role] = role });
         var manager = target.Names.IsCluster ? FieldManagers.ClusterRoleLabels : FieldManagers.SentinelRoleLabels;
+        BeforeWrite?.Invoke();
         await client.ApplyAsync(patch, new() { FieldManager = manager, Force = true }, ct);
     }
 

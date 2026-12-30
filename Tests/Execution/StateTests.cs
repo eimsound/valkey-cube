@@ -32,6 +32,11 @@ internal sealed class Fixture
         State = new(Client);
     }
 
+    internal Task PatchClusterStatusAsync() =>
+        Client.Status().ApplyAsync(ValkeyClusterApplyConfiguration.Create("db", "ns")
+            .WithStatus(ValkeyClusterStatusApplyConfiguration.Create().WithPhase("Updating")),
+            new ApplyOptions { FieldManager = FieldManagers.ClusterController, Force = true }, CancellationToken.None);
+
     internal async Task<ExecutionSnapshot> Snapshot(bool cluster = true) => cluster
         ? new(await Client.GetAsync<ValkeyCluster>(Key), Cluster())
         : new(await Client.GetAsync<ValkeySentinel>(Key), Sentinel());

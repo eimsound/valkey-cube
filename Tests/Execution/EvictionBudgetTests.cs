@@ -14,19 +14,28 @@ namespace ValkeyCube.Tests.Execution;
 
 public sealed class EvictionBudgetTests
 {
-    private sealed class Api : HttpMessageHandler, IRestMapper
+    private sealed class Api(bool conflict) : HttpMessageHandler, IRestMapper
     {
         internal readonly List<string> Phases = [];
         private int version = 1;
+        private JsonNode? saved;
+        internal int Reads;
+        internal int Evictions;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.Method == HttpMethod.Post)
             {
+                Evictions++;
                 Assert.EndsWith("/eviction", request.RequestUri!.AbsolutePath);
                 return new(HttpStatusCode.TooManyRequests)
                 {
                     Content = new StringContent("""{"kind":"Status","apiVersion":"v1","code":429,"reason":"TooManyRequests","message":"PDB"}""", Encoding.UTF8, "application/json")
                 };
+            }
+            if (request.Method == HttpMethod.Get)
+            {
+                Reads++;
+                return new(HttpStatusCode.OK) { Content = new StringContent(saved!.ToJsonString(), Encoding.UTF8, "application/json") };
             }
             Assert.EndsWith("/status", request.RequestUri!.AbsolutePath);
             Assert.Equal(HttpMethod.Patch, request.Method);
@@ -36,6 +45,16 @@ public sealed class EvictionBudgetTests
             var meta = root["metadata"]!;
             Assert.Equal("uid", meta["uid"]!.GetValue<string>());
             Assert.Equal(version.ToString(), meta["resourceVersion"]!.GetValue<string>());
+            if (conflict && version == 2)
+            {
+                saved!["metadata"]!["resourceVersion"] = (++version).ToString();
+                saved["status"]!["phase"] = "Updating";
+                return new(HttpStatusCode.Conflict)
+                {
+                    Content = new StringContent("""{"kind":"Status","apiVersion":"v1","code":409,"reason":"Conflict","message":"stale"}""", Encoding.UTF8, "application/json")
+                };
+            }
+            saved = root;
             meta["resourceVersion"] = (++version).ToString();
             Phases.Add(root["status"]!["operation"]!["phase"]!.GetValue<string>());
             return new(HttpStatusCode.OK) { Content = new StringContent(root.ToJsonString(), Encoding.UTF8, "application/json") };
@@ -48,9 +67,11 @@ public sealed class EvictionBudgetTests
     }
 
     [Fact]
-    public async Task Http429RecordsBlockedWithoutFailure()
+    public Task Http429RecordsBlockedWithoutFailure() => CheckBudgetAsync(false);
+
+    internal static async Task CheckBudgetAsync(bool conflict)
     {
-        var handler = new Api();
+        var handler = new Api(conflict);
         using var http = new HttpClient(handler);
         var scheme = Scheme.CreateDefault();
         GroupVersionInfo.AddToScheme(scheme);
@@ -66,5 +87,7 @@ public sealed class EvictionBudgetTests
         Assert.Equal(ExecutionStatus.BlockedByDisruptionBudget, await executor.ExecuteAsync(snapshot, plan,
             InternalCredentialBundle.Generate(), [], CancellationToken.None));
         Assert.Equal(["Dispatched", "Blocked"], handler.Phases);
+        Assert.Equal(conflict ? 1 : 0, handler.Reads);
+        Assert.Equal(1, handler.Evictions);
     }
 }

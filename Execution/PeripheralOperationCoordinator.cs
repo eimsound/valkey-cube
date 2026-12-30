@@ -29,6 +29,20 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             return ExecutionStatus.Succeeded;
         }, ct);
 
+    public Task<ExecutionStatus> AbortRestoreBarrierAsync(ExecutionSnapshot snapshot, string restoreUid, string reason,
+        CancellationToken ct) => State.RunAsync(snapshot, async cursor =>
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(restoreUid);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        if (cursor.Active is not { Kind: "Restore" } active || active.RequestUid != restoreUid)
+            return ExecutionStatus.PreconditionFailed;
+        var aborted = active.DeepCopy();
+        aborted.Phase = Failed;
+        aborted.Message = reason.Length <= 512 ? reason : reason[..512];
+        await cursor.SaveAsync(aborted, ct);
+        return ExecutionStatus.Succeeded;
+    }, ct);
+
     /// <summary>Recompute DP5's diff on the current observation. A successful write still needs a later observation.</summary>
     public Task<ExecutionStatus> VerifyColdRestoreDiffAndCompleteAsync(ExecutionSnapshot snapshot, ColdRestoreInput input,
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct) =>
@@ -51,6 +65,16 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
                 var result = await executor.DispatchAsync(cursor, snapshot, next.Plan, credentials, users, ct);
                 return result == ExecutionStatus.Succeeded ? ExecutionStatus.AwaitingObservation : result;
             }
+            if (decision is PlanDecision.Blocked { Kind: PlanBlockKind.AwaitingPodReadiness } &&
+                active.Phase is Dispatched or Verifying)
+            {
+                var waiting = active.DeepCopy();
+                waiting.Phase = Preparing;
+                waiting.CurrentStepId = null;
+                waiting.DeadlineAt = null;
+                await cursor.SaveAsync(waiting, ct);
+                return ExecutionStatus.Blocked;
+            }
             if (decision is not PlanDecision.NoOp || Fingerprint(snapshot) == null)
                 return ExecutionStatus.Blocked;
             var done = active.DeepCopy();
@@ -68,24 +92,35 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
         var failed = ImmutableArray.CreateBuilder<string>();
         var status = await State.RunAsync(snapshot, async cursor =>
         {
-            if (cursor.Active != null) return ExecutionStatus.Blocked;
+            var data = snapshot.Cluster is { } cluster
+                ? cluster.Shards.SelectMany(s => s.Members).Concat(cluster.Readers)
+                : snapshot.Sentinel!.Core.Concat(snapshot.Sentinel.Readers);
+            var members = data.Where(m => !m.PodTerminating).OrderBy(m => m.Name, StringComparer.Ordinal).ToArray();
+            if (cursor.Active is { } active)
+            {
+                if (active is not { Kind: "AclSync", RequestUid: not null }) return ExecutionStatus.Blocked;
+                bool converged = members.Length > 0 && members.All(m => m.Live?.AclDrifted == false);
+                if (active.RequestUid != requestId && !executor.AclExpired(active) && !converged)
+                    return ExecutionStatus.Blocked;
+            }
             var disconnect = revoked.Concat(users.Where(u => !u.Spec.Enabled).Select(u => u.Spec))
                 .Where(u => u.DisconnectOnRevoke).DistinctBy(u => u.Username).ToArray();
             if (disconnect.Any(u => ValkeyAclPolicy.GetValidationError(u) != null)) return ExecutionStatus.PreconditionFailed;
             var op = cursor.Start("AclSync", requestId);
+            op.DeadlineAt = executor.Deadline;
             await cursor.SaveAsync(op, ct);
             var primary = snapshot.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known;
             var address = primary == null ? null : snapshot.Members.GetValueOrDefault(primary.Value)?.PodIp;
-            cursor.MutationStarted = true;
-            await new WorkloadProjector(State.Client, snapshot.Target).ApplyFilesAsync(credentials, users, address, ct);
-            foreach (var member in snapshot.Members.Values.Where(m => m.Tier != MemberTier.Sentinel).OrderBy(m => m.Name, StringComparer.Ordinal))
+            var projector = new WorkloadProjector(State.Client, snapshot.Target) { BeforeWrite = () => cursor.MutationStarted = true };
+            await projector.ApplyFilesAsync(credentials, users, address, ct);
+            foreach (var member in members)
             {
                 bool sending = false;
                 try
                 {
                     using var session = await executor.VerifiedSessionAsync(snapshot, member, null, credentials, ct);
                     if (session == null) { failed.Add(member.Name); continue; }
-                    sending = true;
+                    cursor.MutationStarted = sending = true;
                     await session.AclLoadAsync();
                     foreach (var user in disconnect) await session.ClientKillUserAsync(user.Username);
                     applied.Add(member.Name);

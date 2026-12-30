@@ -12,21 +12,51 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
     TimeSpan? stepTimeout = null)
 {
     internal OperationStateMachine State => state;
+    internal DateTime Deadline => (state.Now + (stepTimeout ?? TimeSpan.FromMinutes(5))).UtcDateTime;
+    internal bool AclExpired(ValkeyOperationRecord operation) =>
+        operation.DeadlineAt == null || operation.DeadlineAt <= state.Now.UtcDateTime;
 
     public Task<ExecutionStatus> ExecuteAsync(ExecutionSnapshot snapshot, TransitionPlan plan,
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct) =>
-        state.RunAsync(snapshot, cursor =>
+        state.RunAsync(snapshot, async cursor =>
         {
-            if (cursor.Active is { Phase: not Blocked } or { RequestUid: not null } || plan.OperationKind is "Restore" or "BackupBarrier")
-                return Task.FromResult(ExecutionStatus.Blocked);
-            return DispatchAsync(cursor, snapshot, plan, credentials, users, ct);
+            if (plan.OperationKind is "Restore" or "BackupBarrier") return ExecutionStatus.Blocked;
+            if ((cursor.Active is null or { Kind: "BackupBarrier" }) && plan.Steps.All(s => s is SyncRoleLabelStep))
+            {
+                if (plan.Steps.SelectMany(s => s.Expectations).Any(e => !Matches(snapshot, e)) ||
+                    !await cursor.IsCurrentAsync(ct)) return ExecutionStatus.PreconditionFailed;
+                var projector = new WorkloadProjector(state.Client, snapshot.Target);
+                foreach (SyncRoleLabelStep label in plan.Steps)
+                    await projector.SyncMemberRoleLabelAsync(label.Member, ct);
+                return ExecutionStatus.Succeeded;
+            }
+            if (cursor.Active is { Phase: not (Blocked or Preparing) } or { RequestUid: not null })
+                return ExecutionStatus.Blocked;
+            return await DispatchAsync(cursor, snapshot, plan, credentials, users, ct);
         }, ct);
 
     // Only DP5 can prove an in-flight action converged. A deadline never grants permission to replay.
     public Task<ExecutionStatus> VerifyAsync(ExecutionSnapshot snapshot, PlanningPolicyContext policy, CancellationToken ct) =>
         state.RunAsync(snapshot, async cursor =>
         {
-            if (cursor.Active is not { RequestUid: null, Phase: Dispatched or Verifying } op) return ExecutionStatus.Blocked;
+            if (cursor.Active is { Kind: "AclSync", RequestUid: not null } acl && AclExpired(acl))
+            {
+                var expired = acl.DeepCopy();
+                expired.Phase = Failed;
+                expired.Message = "ACL sync expired";
+                await cursor.SaveAsync(expired, ct);
+                return ExecutionStatus.Succeeded;
+            }
+            if (cursor.Active is not { RequestUid: null, Phase: Dispatched or Verifying or Preparing } op) return ExecutionStatus.Blocked;
+            if (op.Phase == Preparing)
+            {
+                // Interrupted SSA is safe to replan even after the in-memory step cache is lost.
+                var interrupted = op.DeepCopy();
+                interrupted.Phase = Failed;
+                interrupted.Message = "Projection interrupted, replan";
+                await cursor.SaveAsync(interrupted, ct);
+                return ExecutionStatus.PreconditionFailed;
+            }
             if (AwaitingProof(snapshot, policy)) return ExecutionStatus.AwaitingObservation;
             var done = op.DeepCopy();
             done.Phase = Succeeded;
@@ -67,13 +97,13 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 StartedAt = operation.StartedAt,
                 CurrentStepId = step.StepId,
                 PlanDigest = plan.PlanDigest,
-                Phase = Dispatched,
-                DeadlineAt = (state.Now + (stepTimeout ?? TimeSpan.FromMinutes(5))).UtcDateTime
+                Phase = step is ProjectFilesStep or ProjectInfrastructureStep ? Preparing : Dispatched,
+                DeadlineAt = Deadline
             };
             RecordEvidence(op, step);
+            cursor.MutationStarted = false;
             await cursor.SaveAsync(op, ct);
             state.Remember(op, step);
-            cursor.MutationStarted = false;
             ExecutionStatus result;
             try
             {
@@ -86,6 +116,8 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
             }
 
             if (result == ExecutionStatus.Succeeded && index + 1 < plan.Steps.Count) continue;
+            bool rejected = result is ExecutionStatus.PreconditionFailed or ExecutionStatus.BlockedByDisruptionBudget or ExecutionStatus.Failed;
+            if (rejected && cursor.MutationStarted) return ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
             op.Phase = result switch
             {
                 ExecutionStatus.AwaitingObservation => Verifying,
@@ -95,7 +127,8 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 _ => Failed
             };
             op.Message = result == ExecutionStatus.BlockedByDisruptionBudget ? "Pod eviction blocked by disruption budget" : result.ToString();
-            await cursor.SaveAsync(op, ct);
+            if (rejected) await cursor.SaveRejectionAsync(op);
+            else await cursor.SaveAsync(op, ct);
             return result;
         }
         throw new InvalidOperationException("Empty transition plan");
@@ -128,31 +161,30 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct)
     {
         var t = snapshot.Target;
-        var projector = new WorkloadProjector(state.Client, t);
+        var projector = new WorkloadProjector(state.Client, t) { BeforeWrite = () => cursor.MutationStarted = true };
         switch (step)
         {
             case ProjectInfrastructureStep s:
-                cursor.MutationStarted = true;
                 await projector.ApplyInfrastructureAsync(s.ActiveShardIds, ct);
                 break;
             case ProjectFilesStep s:
-                cursor.MutationStarted = true;
                 await projector.ApplyFilesAsync(credentials, users, s.InitialSentinelPrimaryIp, ct);
                 break;
             case EnsureMemberStep s:
-                cursor.MutationStarted = true;
                 await projector.ApplyMemberAsync(s.Member, credentials, ct, s.ColdRestore);
                 break;
             case SyncRoleLabelStep s:
-                cursor.MutationStarted = true;
                 await projector.SyncMemberRoleLabelAsync(s.Member, ct);
                 break;
             case DeleteReplacedPvcStep s:
                 var old = snapshot.Members.Values.SingleOrDefault(m => m.PvcName == s.PvcName);
-                if (old == null || old.PvcUid != s.ExpectedPvcUid) return ExecutionStatus.PreconditionFailed;
+                if (old == null || old.PvcUid != s.ExpectedPvcUid ||
+                    t.Storage(old.Tier).RetentionPolicy.WhenReplaced != ValkeyRetentionPolicies.Delete)
+                    return ExecutionStatus.PreconditionFailed;
                 cursor.MutationStarted = true;
                 var cleanup = await PvcRetentionGuard.DeletePvcIfPolicyAllowsAsync(state.Client, t.Namespace,
                     s.PvcName, s.ExpectedPvcUid, t.Storage(old.Tier).RetentionPolicy, PvcCleanupReason.Replaced, ct);
+                cursor.MutationStarted = cleanup == PvcCleanupResult.Deleted;
                 if (cleanup is PvcCleanupResult.UidMismatch or PvcCleanupResult.Retained) return ExecutionStatus.PreconditionFailed;
                 break;
             case EvictMemberPodStep s:
@@ -161,14 +193,17 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                     return ExecutionStatus.PreconditionFailed;
                 cursor.MutationStarted = true;
                 var result = await EvictionHelper.EvictPodAsync(state.Client, t.Namespace, s.MemberName, s.ExpectedPodUid, ct);
+                cursor.MutationStarted = result == EvictionResult.Evicted;
                 if (result == EvictionResult.BlockedByPdb) return ExecutionStatus.BlockedByDisruptionBudget;
                 if (result == EvictionResult.UidMismatch) return ExecutionStatus.PreconditionFailed;
                 if (s.PvcTransition is { } transition && s.ExpectedPvcUid != null)
                 {
                     var reason = transition == PvcLifecycleTransition.WhenScaled ? PvcCleanupReason.Scaled : PvcCleanupReason.Replaced;
-                    if (await PvcRetentionGuard.DeletePvcIfPolicyAllowsAsync(state.Client, t.Namespace, s.PvcName,
-                        s.ExpectedPvcUid, t.Storage(m.Tier).RetentionPolicy, reason, ct) == PvcCleanupResult.UidMismatch)
-                        return ExecutionStatus.PreconditionFailed;
+                    cursor.MutationStarted = true;
+                    var pvc = await PvcRetentionGuard.DeletePvcIfPolicyAllowsAsync(state.Client, t.Namespace, s.PvcName,
+                        s.ExpectedPvcUid, t.Storage(m.Tier).RetentionPolicy, reason, ct);
+                    cursor.MutationStarted = result == EvictionResult.Evicted || pvc == PvcCleanupResult.Deleted;
+                    if (pvc == PvcCleanupResult.UidMismatch) return ExecutionStatus.PreconditionFailed;
                 }
                 return ExecutionStatus.AwaitingObservation;
             default:

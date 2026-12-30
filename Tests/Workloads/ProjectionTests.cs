@@ -38,7 +38,8 @@ public sealed class ProjectionTests
     public async Task SsaIsStableAndPreservesExternalFields(bool cluster)
     {
         var t = Target(cluster);
-        var projector = new WorkloadProjector(client, t);
+        int writes = 0;
+        var projector = new WorkloadProjector(client, t) { BeforeWrite = () => writes++ };
         t.Metrics.Enabled = true;
         var creds = InternalCredentialBundle.Generate();
         var member = new WorkloadMember(MemberRole.Primary, 0, 1, cluster ? 0 : null);
@@ -60,7 +61,10 @@ public sealed class ProjectionTests
         Assert.Contains(creds.ReplicationPassword, Encoding.UTF8.GetString(secret.Data["core.conf"]));
         var config = await client.GetAsync<V1ConfigMap>(new(t.Namespace, t.Names.Config));
         Assert.DoesNotContain(config.Data.Values, v => v.Contains(creds.ReplicationPassword));
+        Assert.True(writes > 0);
+        writes = 0;
         await Project();
+        Assert.Equal(0, writes);
         var after = await client.GetAsync<V1Pod>(key);
         Assert.Equal("one", after.Metadata.Annotations["gitops.example/revision"]);
         Assert.Equal(before.Metadata.ResourceVersion, after.Metadata.ResourceVersion);

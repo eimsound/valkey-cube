@@ -48,6 +48,7 @@ public sealed class CoordinatorTests
     public async Task ReplicaFallbackReadinessAndAbort()
     {
         var live = await f.Client.GetAsync<ValkeyCluster>(Fixture.Key);
+        live.Spec!.Placement.Failback.MaxLagBytes = 99;
         var lag = Cluster(edit: m => m.With(m.Runtime() with { ReplicationLagBytes = Known(100L) }));
         foreach (var invalid in new[] { lag with { MaxClusterEpoch = Unknown<long>() },lag with { AssignedSlotCount = 1 },
             lag with { ConflictingSlots=[1] },lag with { Migrations=[new("m","move",[], "a","b","running",null,new Dictionary<string,string>())] } })
@@ -61,8 +62,10 @@ public sealed class CoordinatorTests
         Assert.Equal(Succeeded, await Coordinator.AbortBackupBarrierAsync(await f.Snapshot(), "second", ct));
     }
 
-    [Fact]
-    public async Task RestoreAssignsOnlyMissingRangeThenAtomicallyCompletes()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestoreAssignsOnlyMissingRangeThenAtomicallyCompletes(bool loseReply)
     {
         var fixture = new Fixture(new() { Bootstrap = new() { RestoreName = "restore" } });
         var coord = new PeripheralOperationCoordinator(new(fixture.State, wire));
@@ -88,9 +91,20 @@ public sealed class CoordinatorTests
         Assert.Equal(PreconditionFailed, await Verify(missing)); // wire still reports the slots as owned
         Assert.Empty(wire.Sent);
         wire.Nodes = [];
-        Assert.Equal(AwaitingObservation, await Verify(missing));
+        if (loseReply) wire.OnSend = _ => throw new IOException("lost add reply");
+        Assert.Equal(loseReply ? AmbiguousOutcomeAwaitingObservation : AwaitingObservation, await Verify(missing));
+        wire.OnSend = null;
         Assert.Equal("add 0-9", Assert.Single(wire.Sent));
         Assert.Null((await fixture.Snapshot()).CompletedRestoreUid);
+        if (loseReply)
+        {
+            Assert.Equal("Dispatched", (await fixture.Snapshot()).Operation!.Phase);
+            Assert.Equal(ExecutionStatus.Blocked, await Verify(Cluster(edit: m => m.MemberId == 1 ? m with { PodReady = false } : m)));
+            var waiting = (await fixture.Snapshot()).Operation!;
+            Assert.Equal("Preparing", waiting.Phase);
+            Assert.Null(waiting.CurrentStepId);
+            coord = new(new(new(fixture.Client), wire));
+        }
         Assert.Equal(Succeeded, await Verify(full));
         var live = await fixture.Snapshot();
         Assert.Equal("request", live.CompletedRestoreUid);
@@ -152,5 +166,126 @@ public sealed class CoordinatorTests
         finally { resume.SetResult(); }
         Assert.Equal(Succeeded, await action);
         Assert.Equal(ExecutionStatus.Blocked, (await backup).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestartVerifiesPersistedBarrierEvenWhenSourceCannotBeReacquired(bool shifted)
+    {
+        var root = await f.Client.GetAsync<ValkeyCluster>(Fixture.Key);
+        var limit = root.Spec!.Placement.Failback.MaxLagBytes;
+        var before = Cluster(edit: m => m.With(m.Runtime() with { ReplicationLagBytes = Known(limit) }));
+        var token = (await Coordinator.AcquireBackupBarrierAsync(new(root, before), "capture", false, ct)).Barrier!;
+        var source = token.ShardSources[0];
+        var replica = Node(0, 1);
+        Assert.Equal("0", source.ShardId);
+        Assert.Equal(replica.Name, source.MemberName);
+        Assert.Equal(replica.PvcName, source.PvcName);
+        Assert.Equal(replica.PvcUid, source.PvcUid);
+
+        var restarted = new PeripheralOperationCoordinator(new(new(f.Client), wire));
+        var lagging = Cluster(edit: m => m.With(m.Runtime() with { ReplicationLagBytes = Known(limit + 1) }));
+        var after = new ExecutionSnapshot(await f.Client.GetAsync<ValkeyCluster>(Fixture.Key),
+            shifted ? lagging with { MaxClusterEpoch = Known(11L) } : lagging);
+        Assert.Null((await restarted.AcquireBackupBarrierAsync(after, "capture", false, ct)).Barrier);
+        Assert.Equal(PreconditionFailed, await restarted.VerifyAndReleaseBackupBarrierAsync(after, "other", ct));
+        Assert.Equal(shifted ? ExecutionStatus.Failed : Succeeded,
+            await restarted.VerifyAndReleaseBackupBarrierAsync(after, "capture", ct));
+        Assert.Equal(shifted ? "Failed" : "Succeeded", (await f.Snapshot()).Operation!.Phase);
+        Assert.Equal(Succeeded, await restarted.AcquireRestoreBarrierAsync(await f.Snapshot(), "next", ct));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SentinelBackupRejectsUncertainHealthAndSameNameRestart(bool podReplaced)
+    {
+        var before = await f.Client.GetAsync<ValkeySentinel>(Fixture.Key);
+        foreach (var health in new[] { TopologyHealthVerdict.Unknown, TopologyHealthVerdict.RecoveryRequired })
+            Assert.Null((await Coordinator.AcquireBackupBarrierAsync(new(before, Sentinel() with { Health = health }), "id", true, ct)).Barrier);
+        Assert.Equal(Succeeded, (await Coordinator.AcquireBackupBarrierAsync(await f.Snapshot(false), "id", false, ct)).Status);
+        var after = Sentinel(edit: m => m.Runtime().Role != ObservedNodeRole.Primary ? m :
+            podReplaced ? m with { PodUid = "replacement" } : m.With(m.Runtime() with { RunId = "restart" }));
+        Assert.Equal(ExecutionStatus.Failed, await Coordinator.VerifyAndReleaseBackupBarrierAsync(
+            new(await f.Client.GetAsync<ValkeySentinel>(Fixture.Key), after), "id", ct));
+        Assert.Equal("Failed", (await f.Snapshot(false)).Operation!.Phase);
+    }
+
+    [Fact]
+    public async Task RestoreAbortRequiresOwnerAndReleasesBarrier()
+    {
+        Assert.Equal(Succeeded, await Coordinator.AcquireRestoreBarrierAsync(await f.Snapshot(), "request", ct));
+        var live = await f.Snapshot();
+        Assert.Equal(PreconditionFailed, await Coordinator.AbortRestoreBarrierAsync(live, "other", "wrong", ct));
+        Assert.Equal(Succeeded, await Coordinator.AbortRestoreBarrierAsync(live, "request", "cancelled", ct));
+        var after = await f.Snapshot();
+        Assert.Equal("Failed", after.Operation!.Phase);
+        Assert.Equal("cancelled", after.Operation.Message);
+        Assert.Null(after.CompletedRestoreUid);
+        Assert.Equal(Succeeded, (await Coordinator.AcquireBackupBarrierAsync(after, "next", true, ct)).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AclRetriesAfterLoadDisconnectOrFinalStatusConflict(bool drop)
+    {
+        wire.OnSend = async command =>
+        {
+            Assert.Equal("acl", command);
+            if (drop) throw new IOException("lost reply");
+            wire.OnSend = null;
+            await f.PatchClusterStatusAsync();
+        };
+        var result = await Coordinator.ExecuteAclUserSyncAsync(await f.Snapshot(), "rev", f.Credentials, [], [], ct);
+        Assert.Equal(AmbiguousOutcomeAwaitingObservation, result.Status);
+        Assert.Equal(drop ? 1 : 6, wire.Sent.Count);
+        var latest = await f.Client.GetAsync<ValkeyCluster>(Fixture.Key);
+        var active = latest.Status!.Operation!;
+        Assert.Equal("Dispatched", active.Phase);
+        Assert.NotNull(active.DeadlineAt);
+        var drifted = Cluster(edit: m => m.With(m.Runtime() with { AclDrifted = true }));
+        var retry = new ExecutionSnapshot(latest, drifted);
+        var restarted = new PeripheralOperationCoordinator(new(new(f.Client), wire));
+        Assert.Equal(ExecutionStatus.Blocked, (await restarted.ExecuteAclUserSyncAsync(retry, "other", f.Credentials, [], [], ct)).Status);
+        wire.OnSend = null;
+        result = await restarted.ExecuteAclUserSyncAsync(retry, "rev", f.Credentials, [], [], ct);
+        Assert.Equal(Succeeded, result.Status);
+        Assert.Equal(6, result.Applied.Count);
+        Assert.Equal("Succeeded", (await f.Snapshot()).Operation!.Phase);
+        Assert.Equal(Succeeded, await restarted.AcquireRestoreBarrierAsync(await f.Snapshot(), "next", ct));
+    }
+
+    [Fact]
+    public async Task TopologyReleasesAbandonedAclAtDeadline()
+    {
+        wire.OnSend = _ => throw new IOException();
+        var coord = new PeripheralOperationCoordinator(new(f.State, wire, TimeSpan.Zero));
+        await coord.ExecuteAclUserSyncAsync(await f.Snapshot(), "abandoned", f.Credentials, [], [], ct);
+        var latest = await f.Snapshot();
+        Assert.Equal(latest.Operation!.StartedAt!.Value, latest.Operation.DeadlineAt!.Value, TimeSpan.FromSeconds(1));
+        Assert.Equal(Succeeded, await new TransitionExecutor(new(f.Client), wire).VerifyAsync(latest, new(), ct));
+        Assert.Equal("Failed", (await f.Snapshot()).Operation!.Phase);
+        Assert.Equal(Succeeded, await Coordinator.AcquireRestoreBarrierAsync(await f.Snapshot(), "next", ct));
+    }
+
+    [Fact]
+    public async Task ConvergedAclAllowsNewRevisionAndExcludesTerminatingMembersAndOrphans()
+    {
+        wire.OnSend = _ => throw new IOException();
+        await Coordinator.ExecuteAclUserSyncAsync(await f.Snapshot(false), "old", f.Credentials, [], [], ct);
+        wire.OnSend = null;
+        wire.Sent.Clear();
+        var topology = Sentinel(edit: m => m.MemberId == 2 ? m with { PodTerminating = true } : m) with
+        {
+            Orphans = [Node(null, 3)]
+        };
+        var result = await Coordinator.ExecuteAclUserSyncAsync(
+            new(await f.Client.GetAsync<ValkeySentinel>(Fixture.Key), topology), "new", f.Credentials, [],
+            [new() { Username = "removed", AclRules = ["+get"] }], ct);
+        Assert.Equal(Succeeded, result.Status);
+        Assert.Equal([Node(null, 0).Name, Node(null, 1).Name], result.Applied);
+        Assert.Equal(["acl", "kill removed", "acl", "kill removed"], wire.Sent);
     }
 }

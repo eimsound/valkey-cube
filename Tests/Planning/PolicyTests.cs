@@ -288,4 +288,21 @@ public class PolicyTests
         Blocked(Plan(snapshot), AmbiguousTopology);
         Assert.IsType<PlanDecision.NoOp>(Plan(snapshot, new() { Tls = new() { Enabled = false } }));
     }
+
+    [Fact]
+    public void DispatchedProjectionsConvergeOnDeclarativeEvidence()
+    {
+        var snapshot = Cluster();
+        var files = new ProjectFilesStep(null);
+        var policy = new PlanningPolicyContext { DispatchedStep = files };
+        var checkpoint = new ValkeyOperationRecord { Kind = "ConfigSync", Phase = "Dispatched", CurrentStepId = files.StepId };
+        var status = new ValkeyClusterStatus { Operation = checkpoint };
+        Blocked(Plan(snapshot, policy: policy with { ConfigMapMissing = true }, status: status), DispatchedOperationInFlight);
+        foreach (var invalid in new[] { Artifacts with { AclSecretResourceVersion = null }, Artifacts with { Issues = ["invalid"] } })
+            Blocked(Plan(snapshot with { Artifacts = invalid }, policy: policy, status: status), DispatchedOperationInFlight);
+        Assert.IsType<PlanDecision.NoOp>(Plan(snapshot, policy: policy, status: status));
+        var infra = new ProjectInfrastructureStep([0, 1, 2]);
+        checkpoint.CurrentStepId = infra.StepId;
+        Assert.IsType<PlanDecision.NoOp>(Plan(snapshot, policy: policy with { DispatchedStep = infra }, status: status));
+    }
 }

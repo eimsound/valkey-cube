@@ -1,6 +1,7 @@
 using System.Text;
 using ControllerRuntime.Client;
 using k8s.Models;
+using KubeMachinery.Meta;
 using ValkeyCube.Observation;
 using ValkeyCube.Protocol;
 using ValkeyCube.Workloads;
@@ -44,6 +45,8 @@ public interface IValkeyExecutionSession : IDisposable
     Task ClusterForgetAsync(string id);
 }
 
+internal sealed class ExecutionPreflightException(string message, Exception? cause = null) : IOException(message, cause);
+
 public sealed class LiveValkeyExecutionTransport(IReader reader, string clusterDomain = "cluster.local") : IValkeyExecutionTransport
 {
     public async Task<IValkeyExecutionSession> ConnectAsync(WorkloadTarget target, ObservedMember member,
@@ -54,9 +57,18 @@ public sealed class LiveValkeyExecutionTransport(IReader reader, string clusterD
         ValkeyTlsPem? pem = null;
         if (target.Tls.Enabled)
         {
-            var secret = await reader.GetAsync<V1Secret>(new(target.Namespace, target.TlsSecret), ct);
-            string Read(string key) => Encoding.UTF8.GetString(secret.Data[key]);
-            pem = new(Read("ca.crt"), Read("tls.crt"), target.Tls.RequireClientAuth ? Read("tls.key") : null);
+            try
+            {
+                var secret = await reader.GetAsync<V1Secret>(new(target.Namespace, target.TlsSecret), ct);
+                string Read(string key) => secret.Data?.TryGetValue(key, out var value) == true && value is { Length: > 0 }
+                    ? Encoding.UTF8.GetString(value)
+                    : throw new ExecutionPreflightException($"TLS Secret {target.TlsSecret} lacks {key}");
+                pem = new(Read("ca.crt"), Read("tls.crt"), target.Tls.RequireClientAuth ? Read("tls.key") : null);
+            }
+            catch (Exception e) when (KubeErrorHelper.IsNotFound(e) || e is System.Security.Cryptography.CryptographicException)
+            {
+                throw new ExecutionPreflightException($"Missing or invalid TLS Secret {target.TlsSecret}", e);
+            }
         }
         try
         {
@@ -84,6 +96,11 @@ public sealed class LiveValkeyExecutionTransport(IReader reader, string clusterD
             {
                 return await Open(credentials.OperatorSecondaryPassword);
             }
+        }
+        catch (System.Security.Authentication.AuthenticationException e)
+        {
+            pem?.Dispose();
+            throw new ExecutionPreflightException("TLS authentication failed", e);
         }
         catch { pem?.Dispose(); throw; }
     }

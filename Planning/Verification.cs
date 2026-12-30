@@ -14,6 +14,9 @@ internal sealed partial class Planner
     {
         if (checkpoint is not { Phase: ValkeyOperationPhases.Dispatched or ValkeyOperationPhases.Verifying } op)
             return null;
+        // Let the matching barrier policy restrict planning to declarative role labels.
+        if (op is { Kind: "BackupBarrier", RequestUid: { } uid } && policy.ActiveBackupBarrierUid == uid)
+            return null;
         if (health != TopologyHealthVerdict.Unknown &&
             (health != TopologyHealthVerdict.RecoveryRequired || op.Kind == "Recovery" &&
                 policy.DispatchedStep is EvictMemberPodStep or EnsureMemberStep or DeleteReplacedPvcStep) &&
@@ -47,6 +50,10 @@ internal sealed partial class Planner
         if (policy.DispatchedStep is { } step)
         {
             if (op.CurrentStepId != step.StepId) return false;
+            // Infrastructure has no DP4 readiness signal. Its SSA can always be reconciled again.
+            if (step is ProjectInfrastructureStep) return true;
+            if (step is ProjectFilesStep)
+                return !policy.ConfigMapMissing && artifacts.AclSecretResourceVersion != null && artifacts.Issues.Count == 0;
             if (step is EvictMemberPodStep evict)
                 return Get(evict.MemberName) is not { } old || old.PodPresence == ObjectPresence.Missing ||
                     old.PodUid != null && old.PodUid != evict.ExpectedPodUid;

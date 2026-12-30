@@ -222,4 +222,164 @@ public sealed class ExecutorTests
         Assert.Equal(Succeeded, await Run(snapshot, new DeleteReplacedPvcStep(m.PvcName, m.PvcUid!)));
         Assert.Empty(await f.Client.ListAsync<V1PersistentVolumeClaim>());
     }
+
+    [Fact]
+    public async Task NextStepCheckpointConflictIsRetryableAndStopsDispatch()
+    {
+        wire.OnSend = _ => f.PatchClusterStatusAsync();
+        var first = new AclLoadStep(P.Name, P.Name);
+        Assert.Equal(PreconditionFailed, await Run(await f.Snapshot(), first, Promote));
+        Assert.Equal("acl", Assert.Single(wire.Sent));
+        var live = await f.Snapshot();
+        Assert.Equal(first.StepId, live.Operation!.CurrentStepId);
+        Assert.Equal(Succeeded, await Executor.VerifyAsync(live, new(), ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedProjectionCanBeReplannedAfterRestart(bool files)
+    {
+        var live = await f.Snapshot();
+        var names = live.Target.Names;
+        TransitionStep step = files ? new ProjectFilesStep(null) : new ProjectInfrastructureStep([0, 1, 2]);
+        var secret = new V1Secret { Metadata = new() { Name = names.Acl, NamespaceProperty = "ns" } };
+        var service = new V1Service { Metadata = new() { Name = names.Client, NamespaceProperty = "ns" } };
+        // A foreign resource interrupts the projection after its first successful apply.
+        if (files) await f.Client.CreateAsync(secret);
+        else await f.Client.CreateAsync(service);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(live, step));
+        var interrupted = await f.Snapshot();
+        Assert.Equal("Preparing", interrupted.Operation!.Phase);
+        Assert.Equal(step.StepId, interrupted.Operation.CurrentStepId);
+        if (files) await f.Client.DeleteAsync(secret);
+        else await f.Client.DeleteAsync(service);
+        var restarted = new TransitionExecutor(new(f.Client), wire);
+        Assert.Equal(Succeeded, await restarted.ExecuteAsync(interrupted,
+            new("Bootstrap", [step], [], 3, 2, false), f.Credentials, [], ct));
+        Assert.Equal("Succeeded", (await f.Snapshot()).Operation!.Phase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingTlsSecretOrKeyIsPreflightFailure(bool exists)
+    {
+        var live = await f.Snapshot();
+        if (exists) await f.Client.CreateAsync(new V1Secret
+        {
+            Metadata = new() { Name = live.Target.TlsSecret, NamespaceProperty = "ns" },
+            Data = new Dictionary<string, byte[]> { ["ca.crt"] = [1], ["tls.crt"] = [2] }
+        });
+        var executor = new TransitionExecutor(f.State, new LiveValkeyExecutionTransport(f.Client));
+        Assert.Equal(PreconditionFailed, await executor.ExecuteAsync(live,
+            new("RollingUpgrade", [Promote], [], 3, 2, false), f.Credentials, [], ct));
+        Assert.Equal("Failed", (await f.Snapshot()).Operation!.Phase);
+    }
+
+    [Fact]
+    public Task PdbRejectionSurvivesConcurrentStatusPatch() => EvictionBudgetTests.CheckBudgetAsync(true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectionSurvivesConcurrentStatusPatchWithoutReplay(bool server)
+    {
+        wire.OnConnect = f.PatchClusterStatusAsync;
+        wire.Loading = !server;
+        wire.OnSend = _ => throw new Resp3ServerException(new Resp3Value.SimpleError("ERR rejected"));
+        Assert.Equal(server ? ExecutionStatus.Failed : PreconditionFailed, await Run(await f.Snapshot(), Promote));
+        Assert.Equal(server ? 1 : 0, wire.Sent.Count);
+        var root = await f.Client.GetAsync<ValkeyCluster>(Fixture.Key);
+        Assert.Equal("Updating", root.Status!.Phase);
+        Assert.Equal("Failed", root.Status.Operation!.Phase);
+    }
+
+    [Fact]
+    public async Task CancelledPreflightCanStillRecordRejection()
+    {
+        using var cancelled = new CancellationTokenSource();
+        wire.OnConnect = async () =>
+        {
+            await f.PatchClusterStatusAsync();
+            cancelled.Cancel();
+            cancelled.Token.ThrowIfCancellationRequested();
+        };
+        Assert.Equal(PreconditionFailed, await Executor.ExecuteAsync(await f.Snapshot(),
+            new("RollingUpgrade", [Promote], [], 3, 2, false), f.Credentials, [], cancelled.Token));
+        Assert.Empty(wire.Sent);
+        Assert.Equal("Failed", (await f.Snapshot()).Operation!.Phase);
+    }
+
+    [Fact]
+    public async Task RejectionCannotOverwriteDifferentOperation()
+    {
+        wire.Loading = true;
+        wire.OnConnect = async () =>
+        {
+            var other = new OperationStateMachine.Cursor(f.State, await f.Snapshot());
+            await other.SaveAsync(other.Start("BackupBarrier", "different"), ct);
+        };
+        Assert.Equal(PreconditionFailed, await Run(await f.Snapshot(), Promote));
+        Assert.Equal("different", (await f.Snapshot()).Operation!.RequestUid);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LaterRejectionKeepsPartialMutationFenced(bool forget)
+    {
+        wire.OnSend = _ => wire.Sent.Count == 1 ? Task.CompletedTask :
+            throw new Resp3ServerException(new Resp3Value.SimpleError("ERR rejected"));
+        TransitionStep step = forget ? new ClusterForgetStep("old", [P.Name, R.Name]) :
+            new DynamicConfigSetStep(P.Name, P.Name, [new("timeout", "4"), new("maxclients", "1000")], false);
+        Assert.Equal(AmbiguousOutcomeAwaitingObservation, await Run(await f.Snapshot(), step));
+        Assert.Equal(2, wire.Sent.Count);
+        Assert.Equal("Dispatched", (await f.Snapshot()).Operation!.Phase);
+    }
+
+    [Theory]
+    [InlineData("loading")]
+    [InlineData("self")]
+    [InlineData("promoted")]
+    [InlineData("existing")]
+    [InlineData("unattached")]
+    public async Task ReplicaOfRechecksRoleBeforeAttachment(string scenario)
+    {
+        var r = Node(null, 1);
+        var primary = Node(null, 0);
+        wire.Loading = scenario == "loading";
+        if (scenario is "promoted" or "existing" or "unattached") wire.Role = new RoleInfo.Primary(0, []);
+        var topology = Sentinel(edit: m => m.Name == r.Name && scenario is "unattached" or "existing"
+            ? m.With(m.Runtime() with
+            {
+                Role = ObservedNodeRole.Primary,
+                PrimaryEndpoint = null,
+                ReplicationOffset = Known(scenario == "unattached" ? 0L : 100L)
+            }) : m);
+        var snapshot = new ExecutionSnapshot(await f.Client.GetAsync<ValkeySentinel>(Fixture.Key), topology);
+        var step = new ReplicaOfStep(r.Name, r.Runtime().RunId, new(scenario == "self" ? r.PodAddress! : primary.PodAddress!, 6379));
+        Assert.Equal(scenario == "unattached" ? Succeeded : PreconditionFailed, await Run(snapshot, step));
+        Assert.Equal(scenario == "unattached" ? 1 : 0, wire.Sent.Count);
+        Assert.Equal(1, wire.Disposed);
+    }
+
+    [Fact]
+    public async Task RoleOnlyPlanPreservesBackupBarrier()
+    {
+        var before = await f.Snapshot();
+        var member = new WorkloadMember(MemberRole.Primary, 0, 1, 0);
+        await new WorkloadProjector(f.Client, before.Target).ApplyMemberAsync(member, f.Credentials, ct);
+        var coord = new PeripheralOperationCoordinator(Executor);
+        Assert.Equal(Succeeded, (await coord.AcquireBackupBarrierAsync(before, "backup", false, ct)).Status);
+        var observed = Cluster(promotedShard: 0, edit: m => m.Name == P.Name ? m with { CurrentRoleLabel = "primary" } : m);
+        var live = new ExecutionSnapshot(await f.Client.GetAsync<ValkeyCluster>(Fixture.Key), observed);
+        var plan = Execute(live.Plan(Now, new() { ActiveBackupBarrierUid = "backup" }), "ConfigSync");
+        var label = plan.Single<SyncRoleLabelStep>();
+        Assert.Equal(ExecutionStatus.Blocked, await Run(live, label, Promote));
+        Assert.Equal(Succeeded, await Executor.ExecuteAsync(live, plan, f.Credentials, [], ct));
+        Assert.Equal(live.Version, (await f.Snapshot()).Version);
+        Assert.Equal("replica", (await f.Client.GetAsync<V1Pod>(new("ns", P.Name))).Metadata.Labels[WorkloadLabels.Role]);
+        Assert.Equal(ExecutionStatus.Failed, await coord.VerifyAndReleaseBackupBarrierAsync(live, "backup", ct));
+    }
 }
