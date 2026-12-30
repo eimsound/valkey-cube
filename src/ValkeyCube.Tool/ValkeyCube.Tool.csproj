@@ -4,6 +4,7 @@
     <AssemblyName>valkey-tool</AssemblyName>
     <RootNamespace>ValkeyCube.Tool</RootNamespace>
     <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
     <OptimizationPreference>Size</OptimizationPreference>
     <StripSymbols>true</StripSymbols>

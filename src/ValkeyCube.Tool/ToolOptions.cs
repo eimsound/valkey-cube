@@ -133,7 +133,20 @@ internal sealed class ToolOptions
         var hash = Optional(ExpectedManifestSha256Flag);
         if (hash != null && (hash.Length != 64 || !hash.All(char.IsAsciiHexDigit)))
             throw new ArgumentException($"Invalid {ExpectedManifestSha256Flag}");
-        return Complete(new RestoreOptions(S3(), Required(ShardIdFlag), hash, Path.GetFullPath(Required(RdbPathFlag)),
-            Path.GetFullPath(Required(DataDirectoryFlag)), Boolean(AppendOnlyFlag, Required(AppendOnlyFlag))));
+        string spool = Path.GetFullPath(Required(RdbPathFlag));
+        string data = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(DataDirectoryFlag)));
+        if (Path.EndsInDirectorySeparator(spool) || Directory.Exists(spool) || new FileInfo(spool).LinkTarget != null)
+            throw new ArgumentException($"{RdbPathFlag} must name a regular file");
+        if (ContainsPath(data, spool) || ContainsPath(spool, data))
+            throw new ArgumentException($"{RdbPathFlag} and {DataDirectoryFlag} must not overlap");
+        return Complete(new RestoreOptions(S3(), Required(ShardIdFlag), hash, spool, data,
+            Boolean(AppendOnlyFlag, Required(AppendOnlyFlag))));
+    }
+
+    private static bool ContainsPath(string parent, string path)
+    {
+        string relative = Path.GetRelativePath(parent, path);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 }

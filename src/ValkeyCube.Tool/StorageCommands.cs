@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Amazon.Runtime;
 using ValkeyCube.Protocol;
@@ -6,11 +7,17 @@ using static ValkeyCube.Protocol.ValkeyToolContract;
 
 namespace ValkeyCube.Tool;
 
-internal static class StorageCommands
+internal static partial class StorageCommands
 {
     private static AWSCredentials Credentials(string? path)
     {
-        if (path == null) return new EnvironmentVariablesAWSCredentials();
+        if (path == null)
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID")) ||
+                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWS_SECRET_ACCESS_KEY")))
+                throw new ArgumentException($"Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY or provide {S3CredentialsFileFlag}");
+            return new EnvironmentVariablesAWSCredentials();
+        }
 
         Dictionary<string, string> values = new(StringComparer.Ordinal);
         if (Directory.Exists(path))
@@ -111,11 +118,23 @@ internal static class StorageCommands
         var artifact = downloaded.Manifest.Shards.SingleOrDefault(s => s.ShardId == options.ShardId)
             ?? throw new InvalidDataException("Requested shard is missing from the backup");
         string data = options.DataDirectory;
-        if (Directory.Exists(data) && Directory.EnumerateFileSystemEntries(data).Any())
-            return await MatchesAsync(data, options.AppendOnly, artifact, ct);
+        var directory = new DirectoryInfo(data);
+        if (directory.Exists)
+        {
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var entries = directory.EnumerateFileSystemInfos().Take(3).ToArray();
+            if (entries.Length != 0) return await MatchesAsync(data, entries, options.AppendOnly, artifact, ct);
+        }
+        else if (directory.LinkTarget != null || File.Exists(data)) return false;
 
         string spool = options.RdbPath;
         Directory.CreateDirectory(Path.GetDirectoryName(spool)!);
+        var stale = new FileInfo(spool);
+        if (stale.Exists)
+        {
+            if (!IsRegularFile(stale)) throw new ArgumentException($"{RdbPathFlag} must name a regular file");
+            stale.Delete();
+        }
         await store.DownloadAsync(artifact, spool, ct);
         try
         {
@@ -125,20 +144,50 @@ internal static class StorageCommands
         finally { File.Delete(spool); }
     }
 
-    private static async Task<bool> MatchesAsync(string data, bool appendOnly, ShardBackupArtifact artifact, CancellationToken ct)
+    // FileAttributes alone cannot distinguish Linux FIFOs, sockets and devices from regular files.
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct StatxBuffer
+    {
+        [FieldOffset(28)] public ushort Mode;
+    }
+
+    [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int Statx(int dirFd, string path, int flags, uint mask, out StatxBuffer result);
+
+    private static bool IsRegularFile(FileSystemInfo entry)
+    {
+        if ((entry.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+            return false;
+        if (!OperatingSystem.IsLinux()) return true;
+        const int atFdcwd = -100, atSymlinkNoFollow = 0x100, statxType = 1, typeMask = 0xf000, regular = 0x8000;
+        return Statx(atFdcwd, entry.FullName, atSymlinkNoFollow, statxType, out var status) == 0 &&
+            (status.Mode & typeMask) == regular;
+    }
+
+    private static bool HasFile(FileSystemInfo[] entries, string name) =>
+        entries.Any(e => e.Name == name && IsRegularFile(e));
+
+    private static async Task<bool> MatchesAsync(string data, FileSystemInfo[] entries, bool appendOnly,
+        ShardBackupArtifact artifact, CancellationToken ct)
     {
         try
         {
-            string marker = await File.ReadAllTextAsync(Path.Combine(data, RestoreMarkerFileName), ct);
-            if (!marker.Trim().Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
+            if (entries.Length != 2 || !HasFile(entries, RestoreMarkerFileName)) return false;
             string payload = Path.Combine(data, RdbFileName);
             if (appendOnly)
             {
-                string aof = Path.Combine(data, AofDirectoryName);
-                string manifest = await File.ReadAllTextAsync(Path.Combine(aof, AofManifestFileName), ct);
+                var aof = entries.OfType<DirectoryInfo>().SingleOrDefault(e => e.Name == AofDirectoryName);
+                if (aof == null || (aof.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                var files = aof.EnumerateFileSystemInfos().Take(3).ToArray();
+                if (files.Length != 2 || !HasFile(files, AofManifestFileName) || !HasFile(files, AofBaseRdbFileName))
+                    return false;
+                string manifest = await File.ReadAllTextAsync(Path.Combine(aof.FullName, AofManifestFileName), ct);
                 if (manifest != $"file {AofBaseRdbFileName} seq 1 type b\n") return false;
-                payload = Path.Combine(aof, AofBaseRdbFileName);
+                payload = Path.Combine(aof.FullName, AofBaseRdbFileName);
             }
+            else if (!HasFile(entries, RdbFileName)) return false;
+            string marker = await File.ReadAllTextAsync(Path.Combine(data, RestoreMarkerFileName), ct);
+            if (!marker.Trim().Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
             await using var input = File.OpenRead(payload);
             if (input.Length != artifact.Length) return false;
             var digest = await RdbValidator.ValidateAsync(input, artifact.Length, ct);

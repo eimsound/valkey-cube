@@ -62,16 +62,17 @@ public static class ValkeyToolCli
         catch (Exception error)
         {
             // Multipart failure can also carry an abort failure. Report the original cause.
-            var cause = error is AggregateException aggregate ? aggregate.InnerExceptions[0] : error;
+            var cause = error is AggregateException aggregate && aggregate.Flatten().InnerExceptions is { Count: > 0 } causes
+                ? causes[0] : error;
             var code = ct.IsCancellationRequested ? ValkeyToolExitCode.Cancelled : cause switch
             {
                 OperationCanceledException or TimeoutException => ValkeyToolExitCode.Timeout,
-                Resp3ProtocolException or Resp3ServerException or AmbiguousCommandOutcomeException or
-                    AuthenticationException or SocketException or EndOfStreamException or
-                    IOException { InnerException: SocketException } => ValkeyToolExitCode.Protocol,
+                Resp3ProtocolException or Resp3ServerException or AmbiguousCommandOutcomeException => ValkeyToolExitCode.Protocol,
+                AuthenticationException or SocketException or EndOfStreamException or IOException { InnerException: SocketException }
+                    when args is [SubcommandCapture, ..] => ValkeyToolExitCode.Protocol,
                 InvalidDataException or JsonException or OverflowException => ValkeyToolExitCode.Integrity,
                 AmazonServiceException or AmazonClientException or HttpRequestException or IOException or
-                    UnauthorizedAccessException => ValkeyToolExitCode.Storage,
+                    SocketException or AuthenticationException or UnauthorizedAccessException => ValkeyToolExitCode.Storage,
                 ArgumentException or CryptographicException => ValkeyToolExitCode.Usage,
                 _ => ValkeyToolExitCode.Failure
             };

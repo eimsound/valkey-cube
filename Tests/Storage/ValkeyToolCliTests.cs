@@ -3,8 +3,10 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using ValkeyCube.Protocol;
@@ -74,7 +76,8 @@ public sealed class ValkeyToolCliTests : IDisposable
             ExpectedManifestSha256Flag, "bad", RdbPathFlag, Spool, DataDirectoryFlag, Data, AppendOnlyFlag, "true"]);
     }
 
-    private async Task Replicate(ValkeyToolExitCode expected, Func<string, string[]> command, string? password = null)
+    private async Task Replicate(ValkeyToolExitCode expected, Func<string, string[]> command, string? password = null,
+        X509Certificate2? serverCert = null, X509Certificate2? clientCert = null)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -84,7 +87,26 @@ public sealed class ValkeyToolCliTests : IDisposable
         async Task Serve()
         {
             using var client = await listener.AcceptTcpClientAsync(timeout.Token);
-            using var stream = client.GetStream();
+            using var network = client.GetStream();
+            using var ssl = serverCert == null ? null : new SslStream(network);
+            Stream stream = network;
+            if (ssl != null)
+            {
+                await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = serverCert,
+                    ClientCertificateRequired = clientCert != null,
+                    RemoteCertificateValidationCallback = (_, cert, _, _) => Equals(clientCert, cert)
+                }, timeout.Token);
+                if (clientCert != null)
+                {
+                    Assert.True(ssl.IsMutuallyAuthenticated);
+                    var remote = Assert.IsType<X509Certificate2>(ssl.RemoteCertificate);
+                    Assert.Equal(clientCert.Subject, remote.Subject);
+                    Assert.Equal(clientCert.Thumbprint, remote.Thumbprint);
+                }
+                stream = ssl;
+            }
             var pipe = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true));
             var reader = new Resp3Reader(pipe);
             async Task Expect(params string[] args)
@@ -123,6 +145,64 @@ public sealed class ValkeyToolCliTests : IDisposable
         var server = Serve();
         await await Task.WhenAny(server, run);
         await Task.WhenAll(server, run).WaitAsync(timeout.Token);
+    }
+
+    private static X509Certificate2 Certificate(string name, X509Certificate2? issuer = null)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+        var now = DateTimeOffset.UtcNow;
+        if (issuer == null)
+        {
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            return request.CreateSelfSigned(now.AddDays(-1), now.AddDays(2));
+        }
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName(name);
+        request.CertificateExtensions.Add(san.Build());
+        using var leaf = request.Create(issuer, now.AddHours(-1), now.AddDays(1), RandomNumberGenerator.GetBytes(16));
+        return leaf.CopyWithPrivateKey(key);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureTrustsSecondRootAndPresentsConfiguredClientCertificate(bool mutual)
+    {
+        using var oldRoot = Certificate("old");
+        using var root = Certificate("current");
+        using var server = Certificate("valkey.test", root);
+        using var client = mutual ? Certificate("backup.test", root) : null;
+        string ca = Path.Combine(dir, "ca.pem");
+        File.WriteAllText(ca, oldRoot.ExportCertificatePem() + "\n" + root.ExportCertificatePem());
+        List<string> tls = [TlsCaFlag, ca, TlsServerNameFlag, "valkey.test"];
+        if (client != null)
+        {
+            string cert = Path.Combine(dir, "client.pem"), key = Path.Combine(dir, "client.key");
+            File.WriteAllText(cert, client.ExportCertificatePem());
+            using var privateKey = client.GetECDsaPrivateKey()!;
+            File.WriteAllText(key, privateKey.ExportPkcs8PrivateKeyPem());
+            tls.AddRange([TlsCertFlag, cert, TlsKeyFlag, key]);
+        }
+        await Replicate(Success, endpoint => [.. Capture(endpoint), .. tls], serverCert: server, clientCert: client);
+        Assert.Equal(Snapshot(), File.ReadAllBytes(Rdb("s0")));
+    }
+
+    [Fact]
+    public async Task CaptureRejectsInvalidPemAndMismatchedPrivateKey()
+    {
+        string ca = Path.Combine(dir, "ca.pem"), cert = Path.Combine(dir, "client.pem"), key = Path.Combine(dir, "client.key");
+        var capture = Capture("127.0.0.1:1");
+        File.WriteAllText(ca, "invalid PEM");
+        await Run(Usage, [.. capture, TlsCaFlag, ca]);
+        using var root = Certificate("root");
+        using var client = Certificate("backup.test", root);
+        using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        File.WriteAllText(ca, root.ExportCertificatePem());
+        File.WriteAllText(cert, client.ExportCertificatePem());
+        File.WriteAllText(key, otherKey.ExportPkcs8PrivateKeyPem());
+        await Run(Usage, [.. capture, TlsCaFlag, ca, TlsCertFlag, cert, TlsKeyFlag, key]);
+        Assert.False(File.Exists(Rdb("s0")));
     }
 
     [Fact]
@@ -224,7 +304,9 @@ public sealed class ValkeyToolCliTests : IDisposable
         }
     }
 
-    private string[] S3(S3Stub server, bool secretDirectory)
+    private string[] S3(S3Stub server, bool secretDirectory) => S3(server.Endpoint, secretDirectory);
+
+    private string[] S3(string endpoint, bool secretDirectory)
     {
         string path = Path.Combine(dir, "credentials");
         if (secretDirectory)
@@ -235,16 +317,57 @@ public sealed class ValkeyToolCliTests : IDisposable
             File.WriteAllText(Path.Combine(path, S3SessionTokenSecretKey), "session==\n");
         }
         else File.WriteAllText(path, "# credentials\nAWS_ACCESS_KEY_ID=access\n\nsecretAccessKey=secret\nAWS_SESSION_TOKEN=session==\n");
-        return [VersionFlag, "1", S3EndpointFlag, server.Endpoint, S3ForcePathStyleFlag, "true",
+        return [VersionFlag, "1", S3EndpointFlag, endpoint, S3ForcePathStyleFlag, "true",
             S3BucketFlag, "bucket", S3PrefixFlag, "backup", S3CredentialsFileFlag, path];
     }
 
     private string[] Upload(string[] s3) =>
         ["upload", .. s3, ManifestPathFlag, Manifest, ResultPathFlag, Result, MaxConcurrencyFlag, "2", PartSizeFlag, "5242880"];
 
-    private string[] Restore(string[] s3, string hash, bool appendOnly, string shard = "s0") =>
-        ["restore", .. s3, RdbPathFlag, Spool, DataDirectoryFlag, Data, AppendOnlyFlag, appendOnly ? "true" : "false",
+    private string[] Restore(string[] s3, string hash, bool appendOnly, string shard = "s0", string? spool = null, string? data = null) =>
+        ["restore", .. s3, RdbPathFlag, spool ?? Spool, DataDirectoryFlag, data ?? Data, AppendOnlyFlag, appendOnly ? "true" : "false",
             ShardIdFlag, shard, ExpectedManifestSha256Flag, hash];
+
+    [Fact]
+    public async Task RestoreRejectsOverlappingPathsDirectoriesAndSpoolLinksBeforeDownloading()
+    {
+        await using var server = new S3Stub();
+        var s3 = S3(server, false);
+        string other = Directory.CreateDirectory(Path.Combine(dir, "other")).FullName;
+        string link = Path.Combine(dir, "link");
+        File.CreateSymbolicLink(link, Path.Combine(dir, "credentials"));
+        foreach (string spool in new[] { Data, Path.Combine(Data, "spool"), Path.Combine(other, "..", "data", "temp.rdb"), other, link })
+            await Run(Usage, Restore(s3, new string('0', 64), false, spool: spool));
+        await Run(Usage, Restore(s3, new string('0', 64), false, spool: Data, data: Path.Combine(Data, "nested")));
+        Assert.False(Directory.Exists(Data));
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    [Fact]
+    public async Task ConnectionRefusedIsStorageForS3AndProtocolForCapture()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        await Run(ValkeyToolExitCode.Protocol, Capture(socket.LocalEndPoint!.ToString()!));
+        var s3 = S3($"http://{socket.LocalEndPoint}/", false);
+        await Replicate(Success, endpoint => Capture(endpoint));
+        await Run(ValkeyToolExitCode.Storage, Upload(s3));
+        await Run(ValkeyToolExitCode.Storage, Restore(s3, new string('0', 64), false));
+    }
+
+    private static string ToolPath => Environment.GetEnvironmentVariable("VALKEY_TOOL_PATH") ?? Path.Combine(AppContext.BaseDirectory, BinaryName);
+
+    [Fact]
+    public async Task MissingEnvironmentCredentialsReturnUsage()
+    {
+        await using var server = new S3Stub();
+        var start = new ProcessStartInfo(ToolPath);
+        start.Environment.Remove("AWS_ACCESS_KEY_ID");
+        start.Environment.Remove("AWS_SECRET_ACCESS_KEY");
+        string error = await Execute(start, Usage, Restore(S3(server, false)[..^2], new string('0', 64), false));
+        Assert.Contains("AWS_ACCESS_KEY_ID", error);
+        Assert.Contains("AWS_SECRET_ACCESS_KEY", error);
+    }
 
     private ToolUploadSummary CheckSummary(S3Stub server, string output)
     {
@@ -254,6 +377,101 @@ public sealed class ValkeyToolCliTests : IDisposable
         Assert.Equal(new ToolUploadSummary(1, "b", "t", "backup/backup-manifest.json", digest,
             new FileInfo(Rdb("s0")).Length, 1), summary);
         return summary;
+    }
+
+    private async Task<string[]> PrepareRestore(S3Stub server, bool appendOnly)
+    {
+        var s3 = S3(server, false);
+        await Replicate(Success, endpoint => Capture(endpoint));
+        var summary = CheckSummary(server, await Run(Success, Upload(s3)));
+        return Restore(s3, summary.ManifestSha256, appendOnly);
+    }
+
+    [Theory]
+    [InlineData(false, "nodes.conf")]
+    [InlineData(true, "nodes.conf")]
+    [InlineData(true, "appendonlydir/appendonly.aof.1.incr.aof")]
+    public async Task RestoreLeavesLiveDataAndSpoolUntouched(bool appendOnly, string extra)
+    {
+        await using var server = new S3Stub();
+        var restore = await PrepareRestore(server, appendOnly);
+        await Run(Success, restore);
+        File.WriteAllText(Path.Combine(Data, extra), "live");
+        File.WriteAllText(Spool, "stale");
+        server.Reads.Clear();
+        (string, string)[] Contents() => Directory.GetFiles(Data, "*", SearchOption.AllDirectories)
+            .Order().Select(path => (path, Convert.ToHexString(File.ReadAllBytes(path)))).ToArray();
+        var before = Contents();
+        await Run(RestoreConflict, restore);
+        Assert.Equal(before, Contents());
+        Assert.Equal("stale", File.ReadAllText(Spool));
+        Assert.Equal("/bucket/backup/backup-manifest.json", Assert.Single(server.Reads));
+    }
+
+    [Fact]
+    public async Task RestoreReplacesStaleSpoolOnlyForEmptyDataDirectory()
+    {
+        await using var server = new S3Stub();
+        var restore = await PrepareRestore(server, false);
+        Directory.CreateDirectory(Data);
+        Directory.CreateDirectory(Path.GetDirectoryName(Spool)!);
+        File.WriteAllText(Spool, "interrupted");
+        await Run(Success, restore);
+        Assert.False(File.Exists(Spool));
+        Assert.Equal(Snapshot(), File.ReadAllBytes(Path.Combine(Data, RdbFileName)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoreRejectsLinksEvenWhenContentsMatch(bool appendOnly)
+    {
+        await using var server = new S3Stub();
+        var restore = await PrepareRestore(server, appendOnly);
+        string target = Path.Combine(dir, "target");
+        Directory.CreateDirectory(target);
+        Directory.CreateSymbolicLink(Data, target);
+        await Run(RestoreConflict, restore);
+        Assert.Empty(Directory.GetFileSystemEntries(target));
+        Directory.Delete(Data);
+        Directory.Delete(target);
+        await Run(Success, restore);
+        foreach (string path in Directory.GetFiles(Data, "*", SearchOption.AllDirectories))
+        {
+            File.Move(path, target);
+            File.CreateSymbolicLink(path, target);
+            await Run(RestoreConflict, restore);
+            Assert.Equal(target, new FileInfo(path).LinkTarget);
+            File.Delete(path);
+            File.Move(target, path);
+        }
+        foreach (string path in Directory.GetDirectories(Data).Append(Data))
+        {
+            Directory.Move(path, target);
+            Directory.CreateSymbolicLink(path, target);
+            await Run(RestoreConflict, restore);
+            Assert.Equal(target, new DirectoryInfo(path).LinkTarget);
+            Directory.Delete(path);
+            Directory.Move(target, path);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreRejectsSpecialFilesBeforeReadingOrDeletingThem()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await using var server = new S3Stub();
+        var restore = await PrepareRestore(server, false);
+        Directory.CreateDirectory(Path.GetDirectoryName(Spool)!);
+        await Execute("mkfifo", Spool);
+        await Run(Usage, restore);
+        Assert.True(File.Exists(Spool));
+        File.Delete(Spool);
+        await Run(Success, restore);
+        string marker = Path.Combine(Data, RestoreMarkerFileName);
+        File.Delete(marker);
+        await Execute("mkfifo", marker);
+        await Run(RestoreConflict, restore);
     }
 
     [Theory]
@@ -358,17 +576,20 @@ public sealed class ValkeyToolCliTests : IDisposable
         }
     }
 
-    private static async Task<string> Execute(string executable, params string[] args)
+    private static Task<string> Execute(string executable, params string[] args) =>
+        Execute(new ProcessStartInfo(executable), Success, args);
+
+    private static async Task<string> Execute(ProcessStartInfo start, ValkeyToolExitCode expected, string[] args)
     {
-        var start = new ProcessStartInfo(executable) { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.RedirectStandardOutput = start.RedirectStandardError = true;
         foreach (var arg in args) start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
         try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
         catch (TimeoutException) { process.Kill(entireProcessTree: true); throw; }
-        Assert.True(process.ExitCode == 0, $"{executable} exited {process.ExitCode}. {await error}");
-        return (await output).Trim();
+        Assert.True(process.ExitCode == (int)expected, $"{start.FileName} exited {process.ExitCode}. {await error}");
+        return (await (expected == Success ? output : error)).Trim();
     }
 
     private static Task<string> Docker(params string[] args) => Execute("docker", args);
@@ -384,7 +605,7 @@ public sealed class ValkeyToolCliTests : IDisposable
     [DockerFact]
     public async Task CompiledToolRestoresLiveKeysFromDisklessBackup()
     {
-        string tool = Environment.GetEnvironmentVariable("VALKEY_TOOL_PATH") ?? Path.Combine(AppContext.BaseDirectory, BinaryName);
+        string tool = ToolPath;
         await using var server = new S3Stub();
         var s3 = S3(server, true);
         string source = await Docker("run", "-d", "-p", "127.0.0.1::6379", "valkey/valkey:9", "valkey-server",
@@ -399,7 +620,9 @@ public sealed class ValkeyToolCliTests : IDisposable
             await Docker("cp", Rdb("s0"), source + ":/data/check.rdb");
             Assert.Contains("RDB looks OK", await Docker("exec", source, "valkey-check-rdb", "/data/check.rdb"));
             var summary = CheckSummary(server, await Execute(tool, Upload(s3)));
-            await Execute(tool, Restore(s3, summary.ManifestSha256, true));
+            var restore = Restore(s3, summary.ManifestSha256, true);
+            await Execute(tool, restore);
+            await Execute(tool, restore);
 
             // Use the host UID so the image entrypoint leaves restored bind-mount ownership intact.
             string target = await Docker("run", "-d", "-p", "127.0.0.1::6379", "--user", await Execute("id", "-u"),
@@ -411,6 +634,7 @@ public sealed class ValkeyToolCliTests : IDisposable
                 var reply = Assert.IsType<Resp3Value.Array>(await restored.ExecuteAsync(["MGET", "first", "second"]));
                 Assert.Equal(["alpha", "beta"], reply.Items.Select(item =>
                     Encoding.UTF8.GetString(Assert.IsType<Resp3Value.BulkString>(item).Payload.Span)));
+                await Execute(new ProcessStartInfo(tool), RestoreConflict, restore);
             }
             finally { await Docker("rm", "-fv", target); }
         }
