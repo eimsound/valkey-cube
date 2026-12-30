@@ -12,7 +12,7 @@ internal sealed partial class Planner
 {
     private const int SlotCount = 16384;
 
-    // Retiring and non-contiguously numbered shards may only appear in Orphans and the native ledger.
+    // Retiring shards may only appear in Orphans and the native ledger.
     private IReadOnlyList<SlotRange> Slots(ObservedMember member)
     {
         if (Native(member) is { } id && ct!.SlotsByNativeId.TryGetValue(id, out var owned)) return owned;
@@ -42,14 +42,34 @@ internal sealed partial class Planner
     private Blocked? AssignMissingSlots()
     {
         var backup = restoreName == null ? null : policy.ColdRestore!.Manifest.Shards;
-        var covered = new HashSet<int>();
-        foreach (var artifact in backup ?? [])
-            foreach (int slot in Expand(artifact.Slots))
-                if (!covered.Add(slot)) return Ambiguous("Overlapping restore slot ranges");
-
         var primaries = shards.Select(s => Primary(s)).ToArray();
-        var assigned = primaries.SelectMany(m => Expand(Slots(m))).ToHashSet();
+        var assigned = new Dictionary<int, ObservedMember>();
+        foreach (var member in primaries)
+            foreach (int slot in Expand(Slots(member)))
+                if (!assigned.TryAdd(slot, member)) return Ambiguous("Multiple owners for a bootstrap slot");
         if (assigned.Count != ct!.AssignedSlotCount) return Ambiguous("Slots outside bootstrap membership");
+
+        void Assign(ObservedMember target, IEnumerable<int> slots)
+        {
+            foreach (var batch in Compress(slots.Where(slot => !assigned.ContainsKey(slot))).Chunk(32))
+                Add(new ClusterAddSlotsRangeStep(target.Name, target.Live!.NativeId!, batch.ToImmutableArray()), target);
+        }
+
+        // S3 restores data files only. Snapshot restores and retries may already own some manifest slots.
+        var covered = new HashSet<int>();
+        for (int i = 0; i < backup?.Count; i++)
+        {
+            if (backup[i].Slots.Any(r => r.Start < 0 || r.End < r.Start || r.End >= SlotCount))
+                return Ambiguous("Invalid restore slot range");
+            var slots = Expand(backup[i].Slots).Order().ToArray();
+            foreach (int slot in slots)
+            {
+                if (!covered.Add(slot)) return Ambiguous("Overlapping restore slot ranges");
+                if (assigned.TryGetValue(slot, out var owner) && owner != primaries[i])
+                    return Ambiguous("Restored slot belongs to a different primary");
+            }
+            Assign(primaries[i], slots);
+        }
         var available = Enumerable.Range(0, SlotCount).Where(slot => !covered.Contains(slot)).ToArray();
         var targets = primaries;
         if (backup != null)
@@ -63,10 +83,7 @@ internal sealed partial class Planner
         for (int i = 0; i < targets.Length; i++)
         {
             int count = Share(available.Length, targets.Length, i);
-            var missing = available.Skip(start).Take(count).Where(slot => !assigned.Contains(slot));
-            foreach (var batch in Compress(missing).Chunk(32))
-                Add(new ClusterAddSlotsRangeStep(targets[i].Name, targets[i].Live!.NativeId!,
-                    batch.ToImmutableArray()), targets[i]);
+            Assign(targets[i], available.Skip(start).Take(count));
             start += count;
         }
         return null;
@@ -125,12 +142,39 @@ internal sealed partial class Planner
             return new Blocked(MemoryCeilingExceeded, "Unknown or insufficient memory/RSS headroom for the complete drain");
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(policy.MaxSlotsPerBatch);
-        foreach (var (source, target, values) in moves)
+        foreach (var (source, target, values) in OrderVotingChanges(moves, slots, shrinking))
             foreach (var batch in values.Chunk(policy.MaxSlotsPerBatch))
                 foreach (var ranges in Compress(batch).Chunk(32))
                     Add(new ClusterMigrateSlotsStep(source.Name, source.Live!.NativeId!, target.Name,
                         target.Live!.NativeId!, ranges.ToImmutableArray(), Epoch), source, target);
         return Emit(shrinking ? "ShardScaleIn" : "ShardScaleOut");
+    }
+
+    // Activate empty primaries together before bulk transfers. Keep each retiring
+    // primary voting until the last wave, even when its slots go to several targets.
+    private IEnumerable<Move> OrderVotingChanges(List<Move> moves, Dictionary<string, int[]> slots, bool shrinking)
+    {
+        var bulk = new List<Move>();
+        var tail = new List<Move>();
+        var seeded = new HashSet<string>();
+        foreach (var move in moves)
+        {
+            var values = move.Slots;
+            if (!shrinking && slots[move.Target.Name].Length == 0 && seeded.Add(move.Target.Name))
+            {
+                yield return move with { Slots = [values[0]] };
+                values = values[1..];
+            }
+            if (shrinking && !shards.Contains(move.Source.ShardId!.Value) &&
+                values[^1] == slots[move.Source.Name][^1])
+            {
+                tail.Add(move with { Slots = [values[^1]] });
+                values = values[..^1];
+            }
+            if (values.Length > 0) bulk.Add(move with { Slots = values });
+        }
+        foreach (var move in bulk) yield return move;
+        foreach (var move in tail.OrderBy(m => m.Source.ShardId)) yield return move;
     }
 
     private bool MemorySafe(List<Move> moves, Dictionary<string, int[]> owned)

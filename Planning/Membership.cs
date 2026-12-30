@@ -20,8 +20,7 @@ internal sealed partial class Planner
             core.Select(m => Known(m.Zone)).OfType<string>()).Distinct().Order(StringComparer.Ordinal).ToArray();
         if (cluster != null)
         {
-            var ids = core.Select(m => m.ShardId).Concat(records.Where(m => m.Tier == "Core").Select(m => m.ShardId))
-                .OfType<int>().Distinct().Order().Take(cluster.Shards).ToList();
+            var ids = TopologyHealth.ActiveShardIds(core, records, cluster.Shards, m => Slots(m).Count > 0).ToList();
             nextShard = Math.Max(nextShard, all.Concat(retained).Select(m => m.ShardId + 1 ?? 0)
                 .Concat(ids.Select(i => i + 1)).DefaultIfEmpty().Max());
             while (ids.Count < cluster.Shards) ids.Add(nextShard++);
@@ -39,15 +38,17 @@ internal sealed partial class Planner
                 return Ambiguous("Multiple primary claims for one shard");
             elected ??= owners.SingleOrDefault()?.Name;
             bool fresh = Bootstrap || ct != null && owners.Length == 0 && view?.Slots.Count is null or 0 &&
-                (cs?.CurrentShards == null || shard >= cs.CurrentShards);
+                (ct.AssignedSlotCount == SlotCount || cs?.CurrentShards == null || cs.CurrentShards < shards.Length);
             if (!fresh && elected == null) return Ambiguous("No confirmed primary");
             // Only the canonical core Pod received a restored artifact. Never choose an empty peer
             // by zone preference or arrival order while waiting for that Pod.
             if (fresh && (restoreName != null || st != null) && group.Length > 0)
             {
                 var canonical = group.FirstOrDefault(m => m.MemberId == 0);
-                if (canonical == null || elected != null && elected != canonical.Name)
-                    return Wait("Awaiting canonical bootstrap primary");
+                if (canonical == null) return Wait("Awaiting canonical bootstrap primary");
+                if (elected != null && elected != canonical.Name)
+                    return owners.Length > 0 ? Ambiguous("Restored slots held by a noncanonical primary") :
+                        Wait("Awaiting canonical bootstrap primary");
                 elected = canonical.Name;
             }
             if (fresh && elected == null)
@@ -66,7 +67,8 @@ internal sealed partial class Planner
             }
         }
 
-        var pool = all.Where(m => m.Tier == MemberTier.Reader).Take(readers).ToArray();
+        var pool = all.Where(m => m.Tier == MemberTier.Reader &&
+            (ct == null || m.ShardId is int shard && shards.Contains(shard))).Take(readers).ToArray();
         var loads = shards.ToDictionary(s => s, _ => 0);
         for (int i = 0; i < readers; i++)
         {
@@ -74,9 +76,7 @@ internal sealed partial class Planner
             int? shard = null;
             if (ct != null)
             {
-                var least = shards.MinBy(s => loads[s]);
-                shard = m?.ShardId is int existing && loads.TryGetValue(existing, out var n) && n == loads[least]
-                    ? existing : least;
+                shard = m?.ShardId ?? shards.MinBy(s => loads[s]);
                 loads[shard.Value]++;
             }
             Include(MemberRole.Reader, shard, m?.MemberId ?? nextMember++, m);
@@ -130,10 +130,10 @@ internal sealed partial class Planner
             if (restoreName != null && d.Member.Role == MemberRole.Primary)
             {
                 var input = policy.ColdRestore!;
-                var artifact = input.Manifest.Shards.ElementAtOrDefault(d.Member.ShardId ?? 0);
+                var artifact = input.Manifest.Shards.ElementAtOrDefault(d.Member.ShardId is int id ? Array.IndexOf(shards, id) : 0);
                 if (artifact != null)
                     options = new(artifact.ShardId, input.S3, input.IsolatedS3Prefix,
-                        (cluster?.Persistence ?? sentinel!.Persistence).AppendOnly, input.ManifestSha256);
+                        (cluster?.Persistence ?? sentinel!.Persistence).AppendOnly, input.ManifestSha256, input.Spool, input.ToolImage);
             }
             Add(new EnsureMemberStep(d.Member, options), d.Seen == null ? [] : [d.Seen]);
         }

@@ -74,6 +74,7 @@ public sealed record MemberExpectation(string Member, string? NativeId, string? 
 [JsonDerivedType(typeof(ControlledSentinelFailoverStep), "sentinel-failover")]
 [JsonDerivedType(typeof(ClusterMigrateSlotsStep), "migrate")]
 [JsonDerivedType(typeof(ClusterForgetStep), "forget")]
+[JsonDerivedType(typeof(DeleteReplacedPvcStep), "delete-replaced-pvc")]
 [JsonDerivedType(typeof(EvictMemberPodStep), "evict")]
 public abstract record TransitionStep
 {
@@ -124,6 +125,7 @@ public sealed record ClusterMigrateSlotsStep(string SourcePrimaryMember, string 
     string TargetPrimaryMember, string ExpectedTargetNativeId, IReadOnlyList<SlotRange> SlotRanges,
     long? ExpectedEpoch) : TransitionStep;
 public sealed record ClusterForgetStep(string ForgottenNativeId, IReadOnlyList<string> SurvivingRecipientMembers) : TransitionStep;
+public sealed record DeleteReplacedPvcStep(string PvcName, string ExpectedPvcUid) : TransitionStep;
 public sealed record EvictMemberPodStep(string MemberName, string ExpectedPodUid, string PvcName,
     string? ExpectedPvcUid, PvcLifecycleTransition? PvcTransition) : TransitionStep;
 

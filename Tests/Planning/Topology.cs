@@ -78,7 +78,8 @@ internal static class Topology
         }
         var pool = Enumerable.Range(0, readers).Select(i => Build(Node(i % count, i + 2, MemberTier.Reader, promotedShard == i % count ? 1 : 0))).ToArray();
         return new(groups, pool, [], [], new HashSet<string>(), start, start == 0 ? [new(0, 16383)] : [],
-            [], [], Known(10L), ledger, Artifacts, TopologyHealthVerdict.Healthy, []);
+            [], [], Known(10L), ledger, Artifacts,
+            start == 0 ? TopologyHealthVerdict.Unbootstrapped : TopologyHealthVerdict.Healthy, []);
     }
 
     public static ObservedSentinelTopology Sentinel(int primary = 0, Func<ObservedMember, ObservedMember>? edit = null)

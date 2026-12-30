@@ -14,7 +14,9 @@ internal sealed partial class Planner
     {
         if (checkpoint is not { Phase: ValkeyOperationPhases.Dispatched or ValkeyOperationPhases.Verifying } op)
             return null;
-        if (health is not (TopologyHealthVerdict.Unknown or TopologyHealthVerdict.RecoveryRequired) &&
+        if (health != TopologyHealthVerdict.Unknown &&
+            (health != TopologyHealthVerdict.RecoveryRequired || op.Kind == "Recovery" &&
+                policy.DispatchedStep is EvictMemberPodStep or EnsureMemberStep or DeleteReplacedPvcStep) &&
             ct?.ConflictingSlots.Count is null or 0 && Converged(op)) return null;
 
         // CRD timestamps are UTC. Never consult the host's local time zone.
@@ -46,12 +48,21 @@ internal sealed partial class Planner
         {
             if (op.CurrentStepId != step.StepId) return false;
             if (step is EvictMemberPodStep evict)
-                return Get(evict.MemberName) is { } old && (old.PodPresence == ObjectPresence.Missing ||
-                    old.PodUid != null && old.PodUid != evict.ExpectedPodUid);
+                return Get(evict.MemberName) is not { } old || old.PodPresence == ObjectPresence.Missing ||
+                    old.PodUid != null && old.PodUid != evict.ExpectedPodUid;
+            if (step is DeleteReplacedPvcStep delete)
+                return !inventory.Values.Concat(ct?.RetainedPvcs ?? st!.RetainedPvcs)
+                    .Any(m => m.PvcName == delete.PvcName && m.PvcPresence != ObjectPresence.Missing);
             if (step is EnsureMemberStep ensure)
                 return Get(names.Pod(ensure.Member)) is { } created && created.Incarnation == ensure.Member.Incarnation &&
                     created.PodPresence == ObjectPresence.Present && created.PvcBound;
-            if (step.Expectations.Any(e => Get(e.Member) is not { Live: { } l } m || m.PodUid != e.PodUid ||
+            var demoted = step switch
+            {
+                ControlledClusterFailoverStep c => c.CurrentPrimaryMember,
+                ControlledSentinelFailoverStep s => s.CurrentPrimaryMember,
+                _ => null
+            };
+            if (step.Expectations.Where(e => e.Member != demoted).Any(e => Get(e.Member) is not { Live: { } l } m || m.PodUid != e.PodUid ||
                 l.NativeId != e.NativeId || l.RunId != e.RunId)) return false;
             return step switch
             {
@@ -65,7 +76,10 @@ internal sealed partial class Planner
                     Get(s.PrimaryMember)?.PodAddress == endpoint.Host && endpoint.Port == ValkeyConfigRenderer.DataPort,
                 ReplicaOfStep s => Get(s.ReplicaMember)?.Live is { } node && node.PrimaryEndpoint == s.PrimaryEndpoint,
                 DynamicConfigSetStep s => Get(s.TargetMember)?.Live?.DynamicConfigDrift.Count == 0,
-                SentinelSetStep s => Get(s.VoterMember)?.Live?.DynamicConfigDrift.Count == 0,
+                SentinelSetStep s => Get(s.VoterMember)?.Live is { } voter &&
+                    s.Directives.All(d => !voter.DynamicConfigDrift.ContainsKey(d.Key)),
+                SentinelResetStep s => Get(s.VoterMember) is { } v && HealthyVoter(v) &&
+                    !HasGhosts(v, inventory.Values),
                 AclLoadStep s => Get(s.TargetMember)?.Live?.AclDrifted == false,
                 ClusterForgetStep s => s.SurvivingRecipientMembers.All(name =>
                     Get(name)?.Live?.KnownClusterNodeIds.Contains(s.ForgottenNativeId) == false),
@@ -92,7 +106,7 @@ internal sealed partial class Planner
             }
             if (ct != null && op.Kind is "Failback" or "RollingUpgrade" && op.SourceMember != null) return Promoted(target, native, op.SourceMember);
         }
-        return op.Kind == "Failback" && op.SourceMember is { } source &&
+        return op.Kind is "Failback" or "RollingUpgrade" && op.SourceMember is { } source &&
             Known(st?.ConsensusPrimaryMember) is { } current && current != source;
     }
 }

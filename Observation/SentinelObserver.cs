@@ -24,11 +24,11 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         health.Inspect(pass, target, orphans);
         if (core.Length != spec.DataReplicas + 1 || readers.Length != spec.ReadReplicas || voters.Length != spec.SentinelReplicas)
             health.Degrade("Member counts differ from spec");
-        bool prior = TopologyHealth.PriorState(status?.Phase, status?.Members) || status?.CurrentPrimary != null ||
-            status?.ReadySentinels > 0 || status?.ReadyDataNodes > 0 || status?.CompletedRestoreUid != null;
-        var fresh = !prior && !pass.Inventory.HasVolumes && members.Count == 0 && status?.Members?.Count is null or 0;
+        bool prior = !TopologyHealth.InitialPhase(status?.Phase) || status?.CurrentPrimary != null ||
+            status?.ReadySentinels > 0 || status?.CompletedRestoreUid != null;
         if (prior && TopologyHealth.PermanentLoss(core)) health.Recover("All durable data copies lost");
-        var consensus = Consensus(spec, voters, core, members, health);
+        var consensus = Consensus(spec, status, voters, core, members, health, out var insufficientVotes);
+        var fresh = !prior && insufficientVotes;
         if (!fresh && consensus is Observation<string>.Unknown unknown) health.Unknown(unknown.Reason);
         if (consensus is Observation<string>.Known known)
         {
@@ -39,9 +39,11 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         return new(core, readers, voters, orphans.ToImmutableArray(), pass.Inventory.Retained.ToImmutableArray(), consensus, pass.Artifacts, health.Verdict(fresh), health.Reasons);
     }
 
-    private static Observation<string> Consensus(ValkeySentinelSpec spec, IReadOnlyList<ObservedMember> voters,
-        IReadOnlyList<ObservedMember> core, IReadOnlyList<ObservedMember> members, TopologyHealth health)
+    private static Observation<string> Consensus(ValkeySentinelSpec spec, ValkeySentinelStatus? status,
+        IReadOnlyList<ObservedMember> voters,
+        IReadOnlyList<ObservedMember> core, IReadOnlyList<ObservedMember> members, TopologyHealth health, out bool insufficientVotes)
     {
+        insufficientVotes = false;
         var votes = new List<ValkeyEndpoint>();
         var identities = new HashSet<string>();
         var addresses = new HashSet<string>();
@@ -60,11 +62,22 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
             if (vote.ReportedAddress != vote.Master) return new Observation<string>.Unknown("Sentinel address and master disagree");
             votes.Add(vote.Master);
         }
-        if (votes.Count < spec.Quorum) return new Observation<string>.Unknown("Insufficient non-tilted voters");
-        if (votes.Distinct().Count() != 1) return new Observation<string>.Unknown("Sentinels disagree");
-        if (members.Where(m => m.Tier == MemberTier.Core && m.Live?.Role == ObservedNodeRole.Primary).ToArray() is not [var primary] ||
-            !core.Contains(primary) || votes[0] != new ValkeyEndpoint(primary.PodAddress!, ValkeyConfigRenderer.DataPort))
+        if (votes.Distinct().Count() > 1) return new Observation<string>.Unknown("Sentinels disagree");
+        if (votes.Count < spec.Quorum)
+        {
+            insufficientVotes = true;
+            return new Observation<string>.Unknown("Insufficient non-tilted voters");
+        }
+        var primaries = members.Where(m => m.Tier == MemberTier.Core && m.Live?.Role == ObservedNodeRole.Primary).ToArray();
+        if (primaries.Where(m => votes[0].Host == m.PodAddress && votes[0].Port == ValkeyConfigRenderer.DataPort)
+            .ToArray() is not [var primary] || !core.Contains(primary))
             return new Observation<string>.Unknown("No unique data primary matching Sentinel quorum");
+        foreach (var peer in primaries.Where(m => m != primary))
+        {
+            if (!TopologyHealth.UnattachedReplica(peer, status))
+                return new Observation<string>.Unknown("Competing data primaries");
+            health.Degrade($"{peer.Name} awaiting replica attachment");
+        }
         return new Observation<string>.Known(primary.Name);
     }
 }

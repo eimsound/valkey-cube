@@ -23,9 +23,23 @@ internal sealed class TopologyHealth
         return reasons.Count > 0 ? TopologyHealthVerdict.Degraded : TopologyHealthVerdict.Healthy;
     }
 
-    internal static bool PriorState(string? phase, IReadOnlyList<ValkeyMemberRecord>? records) =>
-        phase is not (null or "Pending" or "Bootstrapping") ||
-        records?.Any(r => r.NativeId != null || r.RunId != null || r.Ready == true || r.PvcUid != null) == true;
+    internal static bool InitialPhase(string? phase) => phase is null or "Pending" or "Bootstrapping";
+
+    // Shard IDs are monotonic identities, independent of the current number of shards.
+    internal static int[] ActiveShardIds(IEnumerable<ObservedMember> core, IReadOnlyList<ValkeyMemberRecord> records,
+        int count, Func<ObservedMember, bool> ownsSlots)
+    {
+        var recorded = records.Where(r => r.Tier == "Core").Select(r => r.ShardId).OfType<int>().ToHashSet();
+        var owners = core.Where(ownsSlots).Select(m => m.ShardId).OfType<int>().ToHashSet();
+        return core.Select(m => m.ShardId).OfType<int>().Union(recorded)
+            .OrderByDescending(owners.Contains).ThenByDescending(recorded.Contains).ThenBy(id => id)
+            .Take(count).Order().ToArray();
+    }
+
+    internal static bool UnattachedReplica(ObservedMember member, ValkeySentinelStatus? status) =>
+        member.Live?.ReplicationOffset is Observation<long>.Known { Value: 0 } &&
+        member.Name != status?.CurrentPrimary &&
+        status?.Members?.Any(r => r.Name == member.Name && r.ObservedRole == "Primary") != true;
 
     internal static bool PermanentLoss(IReadOnlyList<ObservedMember> members) => members.Count > 0 &&
         members.All(m => m.Live == null && (m.PvcPhase == "Lost" ||

@@ -93,7 +93,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
                 PodUid = m?.PodUid,
                 NativeId = d.Member.ExpectedNativeId,
                 RunId = m?.Live?.RunId,
-                ObservedRole = m?.Live?.Role.ToString(),
+                ObservedRole = st != null && d.Member.Role == MemberRole.Replica && m?.Live?.Role == ObservedNodeRole.Primary
+                    ? null : m?.Live?.Role.ToString(),
                 Zone = Known(m?.Zone),
                 Ready = m?.PodReady
             };
@@ -107,11 +108,14 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         var maintenance = cluster?.Maintenance ?? sentinel!.Maintenance;
         if (maintenance.Paused) return new Paused(maintenance.Reason ?? "Maintenance paused");
         if (health == TopologyHealthVerdict.Unknown || ct?.ConflictingSlots.Count > 0 ||
-            st != null && !Bootstrap && health != TopologyHealthVerdict.RecoveryRequired && st.Core.Count(m => m.Live?.Role == ObservedNodeRole.Primary) != 1 ||
+            st != null && !Bootstrap && health != TopologyHealthVerdict.RecoveryRequired && !HasConfirmedPrimary() ||
             inventory.Values.Any(m => m.PodPresence == ObjectPresence.Conflicting || m.PvcPresence == ObjectPresence.Conflicting))
             return Ambiguous("Topology or member identity is uncertain");
         if (health == TopologyHealthVerdict.RecoveryRequired)
             return Recover();
+        if ((cluster?.Tls ?? sentinel!.Tls).Enabled &&
+            inventory.Values.Any(m => m.PodReady && m.Live?.TlsRotationStatus == TlsRotationStatus.Unknown))
+            return Ambiguous("Cannot verify certificate rotation on a Ready member");
         if (ct?.Migrations.Count > 0)
             return new Blocked(DispatchedOperationInFlight, "Waiting for active slot migration", TimeSpan.FromSeconds(5));
         if (restoreName != null)
@@ -130,15 +134,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             if (steps.Count > 0) return Emit("ConfigSync");
             return Held();
         }
-        if (ct != null && placement.StrictZoneQuorum && zones.Length > 0)
-        {
-            var current = Bootstrap ? shards.Length : cs?.CurrentShards ?? inventory.Values
-                .Where(m => m.Tier == MemberTier.Core).Select(m => m.ShardId).Distinct().Count();
-            // Slot ownership changes one primary at a time, even when the desired count jumps.
-            for (int p = Math.Min(current, shards.Length); p <= Math.Max(current, shards.Length); p++)
-                if (!ShardAutoscalingPlanner.ZoneSafe(p, zones.Length))
-                    return new Blocked(ZoneQuorumUnsafe, $"Losing a zone leaves no majority at {p} primaries");
-        }
+        if (ct != null && placement.StrictZoneQuorum && zones.Length > 0 &&
+            !ShardAutoscalingPlanner.ZoneSafe(shards.Length, zones.Length))
+            return new Blocked(ZoneQuorumUnsafe, $"Losing a zone leaves no majority at {shards.Length} primaries");
 
         var surplus = inventory.Values.ExceptBy(desired.Select(d => d.Name), m => m.Name)
             .OrderBy(m => m.Live?.Role == ObservedNodeRole.Primary).ThenByDescending(m => m.MemberId)
@@ -162,6 +160,14 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
 
         if (ct != null)
         {
+            if (placement.StrictZoneQuorum && (Bootstrap || growing || shrinking))
+            {
+                var actual = shards.Select(id => Known(Primary(id).Zone)).ToArray();
+                if (actual.Contains(null)) return Wait("Waiting for primary zone evidence");
+                int largest = actual.GroupBy(z => z).Max(g => g.Count());
+                if (shards.Length - largest < shards.Length / 2 + 1)
+                    return new Blocked(ZoneQuorumUnsafe, "Observed target primaries cannot survive a single zone loss");
+            }
             if (!Bootstrap && ct.AssignedSlotCount != SlotCount)
                 return Ambiguous("Incomplete slot coverage outside bootstrap");
             Meet();
@@ -176,7 +182,13 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (Bootstrap)
         {
             Labels();
-            return steps.Count > 0 ? Emit(kind) : new NoOp("Bootstrap converged", CanRetire);
+            if (steps.Count > 0) return Emit(kind);
+            if (ct != null && (ct.AssignedSlotCount != SlotCount || Active.Any(m => m.Live?.ClusterState != "ok")))
+                return Wait("Awaiting full slot coverage and healthy cluster state");
+            if (st != null && (Known(st.ConsensusPrimaryMember) == null ||
+                !Active.Where(m => m.Tier == MemberTier.Sentinel).All(HealthyVoter)))
+                return Wait("Awaiting primary consensus and healthy Sentinel voters");
+            return new NoOp("Bootstrap converged", CanRetire);
         }
         if (ct != null && (growing || shrinking) && Rebalance(shrinking, surplus) is { } scale) return scale;
         if (surplus.Length > 0) return Decommission(surplus, kind);
@@ -184,7 +196,6 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         {
             foreach (var id in ct.StaleClusterNodeIds.Order(StringComparer.Ordinal))
             {
-                // DP4 classifies shard IDs beyond spec.shards as orphans, including active monotonic IDs.
                 if (Active.Any(m => Native(m) == id)) continue;
                 if (ct.SlotsByNativeId.ContainsKey(id)) return Ambiguous("Stale ID may still own slots");
                 Forget(id);
@@ -197,11 +208,19 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         return Failback() ?? new NoOp("Desired topology converged", CanRetire);
     }
 
+    private bool HasConfirmedPrimary()
+    {
+        var leader = Known(st!.ConsensusPrimaryMember);
+        return st.Core.Any(m => m.Name == leader && m.Live?.Role == ObservedNodeRole.Primary) &&
+            st.Core.Where(m => m.Name != leader && m.Live?.Role == ObservedNodeRole.Primary)
+                .All(m => TopologyHealth.UnattachedReplica(m, ss));
+    }
+
     private PlanDecision Recover()
     {
         if (policy.Recovery is not { } r || !inventory.TryGetValue(r.Member, out var old) ||
             old.Incarnation != r.ExpectedIncarnation || (old.PvcUid ?? old.RecordedPvcUid) != r.ExpectedPvcUid ||
-            old.PodUid == null || old.PodTerminating)
+            old.PodUid == null && old.PodPresence != ObjectPresence.Missing || old.PodTerminating)
             return new Blocked(RecoveryRequired, "Explicit volume replacement with matching identities required");
         if (Barrier) return Held();
         if (BuildMembership() is { } blocked) return blocked;
@@ -209,7 +228,13 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (index < 0) return new Blocked(RecoveryRequired, "Replacement is outside desired membership");
         var replacement = desired[index].Member with { Incarnation = checked(old.Incarnation + 1), ExpectedNativeId = null };
         desired[index] = new(old.Name, replacement, null);
-        Evict(old, PvcLifecycleTransition.WhenReplaced);
+        if (old.PodUid != null) Evict(old, PvcLifecycleTransition.WhenReplaced);
+        else
+        {
+            var storage = cluster?.Storage ?? (old.Tier == MemberTier.Sentinel ? sentinel?.SentinelStorage : null) ?? sentinel!.Storage;
+            if (old.PvcPresence == ObjectPresence.Present && storage.RetentionPolicy.WhenReplaced == ValkeyRetentionPolicies.Delete)
+                Add(new DeleteReplacedPvcStep(old.PvcName, r.ExpectedPvcUid), old);
+        }
         Add(new EnsureMemberStep(replacement));
         return Emit("Recovery");
     }
@@ -222,6 +247,14 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
 
     private PlanDecision Decommission(ObservedMember[] surplus, string kind)
     {
+        if (kind == "ShardScaleIn") Add(new ProjectInfrastructureStep(shards.ToImmutableArray()));
+        if (surplus.Any(m => m.Tier == MemberTier.Sentinel))
+        {
+            foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel))
+                if (voter.Live!.DynamicConfigDrift.TryGetValue("quorum", out var quorum))
+                    Add(new SentinelSetStep(voter.Name, voter.Live.NativeId!, sentinel!.PrimaryName,
+                        [KeyValuePair.Create("quorum", quorum.Desired)]), voter);
+        }
         foreach (var m in surplus)
         {
             if (!Ready(m) || ct != null && m.Live!.NativeId == null) return Wait("Verify retiring member identities");

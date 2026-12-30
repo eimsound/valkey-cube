@@ -14,7 +14,7 @@ public static class ShardAutoscalingPlanner
     public static bool ZoneSafe(int primaries, int zones) => zones > 0 &&
         primaries - (primaries + zones - 1) / zones >= primaries / 2 + 1;
 
-    // Recommend a spec target only. Physical migration still requires quorum at every ownership change.
+    // Recommend a spec target only. The physical plan checks observed placement before migration.
     public static ShardRecommendation Evaluate(ValkeyShardAutoscalingSpec spec, int currentShards,
         ValkeyPlacementSpec placement, DateTimeOffset nowUtc, PlanningPolicyContext policy, int? observedZoneCount = null)
     {

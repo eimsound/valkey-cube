@@ -21,18 +21,20 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
         if (readers.Length != spec.ReadReplicas) health.Degrade("Reader count differs from spec");
         var core = members.Where(m => m.Tier == MemberTier.Core).ToLookup(m => m.ShardId);
-        orphans.AddRange(members.Where(m => m.Tier == MemberTier.Core && m.ShardId >= spec.Shards));
         var shards = new List<ObservedClusterShard>();
-        var prior = TopologyHealth.PriorState(status?.Phase, status?.Members) || status?.CurrentShards > 0 ||
-            status?.ReadyShards > 0 || status?.CompletedRestoreUid != null;
+        var prior = !TopologyHealth.InitialPhase(status?.Phase) || status?.CompletedRestoreUid != null ||
+            status?.ReadyShards > 0 || status?.Phase == null && status?.CurrentShards > 0;
         var ownerIds = new HashSet<string>();
         var recordedPrimaries = status?.Members?.Where(m => m.ObservedRole == "Primary" && m.Tier == "Core")
             .Select(m => m.Name).ToHashSet() ?? [];
-        bool OwnsSlots(ObservedMember m) => m.Live?.NativeId is { } id && ledger.Owners.ContainsKey(id);
+        bool OwnsSlots(ObservedMember m) => (m.Live?.NativeId ?? m.RecordedNativeId) is { } id && ledger.Owners.ContainsKey(id);
+        var active = TopologyHealth.ActiveShardIds(core.SelectMany(g => g), status?.Members ?? [], spec.Shards, OwnsSlots);
+        orphans.AddRange(core.Where(g => g.Key is not int id || !active.Contains(id)).SelectMany(g => g));
+        if (active.Length < spec.Shards) health.Degrade("Awaiting shard provisioning");
         bool ClaimsSlots(ObservedMember m) => OwnsSlots(m) || pass.Evidence.GetValueOrDefault(m.Name)?.Cluster?.Nodes
             .Any(n => n.Id == m.Live?.NativeId && n.Slots.Count > 0) == true;
         int lostPrimaries = 0;
-        for (int shard = 0; shard < spec.Shards; shard++)
+        foreach (int shard in active)
         {
             var all = core[shard].ToArray();
             var previous = all.Where(m => recordedPrimaries.Contains(m.Name) ||
@@ -40,7 +42,10 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
             var group = TopologyHealth.Select(all, spec.ReplicasPerShard + 1, orphans, OwnsSlots);
             var primaries = all.Where(m => m.Live?.Role == ObservedNodeRole.Primary).ToArray();
             var claimants = primaries.Where(ClaimsSlots).ToArray();
-            var assigned = claimants.Length > 0 || previous.Length > 0 || status?.CurrentShards > shard;
+            // A larger restore target can have empty primaries even after bootstrap.
+            // Complete coverage proves no slots are missing from these shards.
+            var assigned = claimants.Length > 0 || all.Any(OwnsSlots) ||
+                prior && ledger.Missing.Count > 0 && (previous.Length > 0 || status?.CurrentShards >= active.Length);
             var candidates = assigned ? claimants.Where(OwnsSlots).ToArray() : primaries;
             Observation<string> primary = new Observation<string>.Unknown("No unique primary");
             IReadOnlyList<SlotRange> slots = ImmutableArray<SlotRange>.Empty;
@@ -81,8 +86,9 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var outage = reachable == 0 || reachable * 2 < expected;
         var allocated = ledger.Assigned > 0 || pass.Evidence.Values.Any(v => v.Cluster?.Info.SlotsAssigned > 0);
         var fresh = !prior && !allocated && ledger.Conflicts.Count == 0 && ledger.Migrations.Count == 0 &&
-            orphans.Count == 0 && (!pass.Inventory.HasVolumes || reachable > 0);
-        if (outage && (!fresh || members.Any(m => m.PodAddress != null) || status?.Members?.Count > 0))
+            orphans.Count == 0 && (reachable > 0 || status?.Phase is "Pending" or "Bootstrapping" ||
+                members.Count == 0 || members.Any(m => !m.PodReady));
+        if (outage && !fresh)
             health.Unknown("Insufficient cluster probes");
         if (prior && !allocated) health.Unknown("Previously initialized cluster has no observed slots");
         // Only IDs outside the desired membership are FORGET candidates. A failed

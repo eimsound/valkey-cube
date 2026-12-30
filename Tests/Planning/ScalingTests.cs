@@ -3,6 +3,7 @@ using ValkeyCube.Observation;
 using ValkeyCube.Planning;
 using ValkeyCube.Protocol;
 using ValkeyCube.Workloads;
+using ValkeyCube.Tests.Observation;
 using Xunit;
 using static ValkeyCube.Tests.Planning.Topology;
 using static ValkeyCube.Planning.PlanBlockKind;
@@ -79,14 +80,27 @@ public class ScalingTests
     }
 
     [Fact]
-    public void PhysicalQuorumGateIncludesIntermediateCountsInBothDirections()
+    public void StrictQuorumUsesTargetPlacementAndMinimizesFourVoterWindow()
     {
         Assert.True(ShardAutoscalingPlanner.ZoneSafe(3, 3));
         Assert.False(ShardAutoscalingPlanner.ZoneSafe(4, 3));
         Assert.True(ShardAutoscalingPlanner.ZoneSafe(5, 3));
         Blocked(Plan(Cluster(), new() { Shards = 4 }), ZoneQuorumUnsafe);
-        Blocked(Plan(Cluster(), new() { Shards = 5 }), ZoneQuorumUnsafe);
-        Blocked(Plan(Cluster(5)), ZoneQuorumUnsafe);
+        var spec = new ValkeyClusterSpec { Shards = 5 };
+        var provision = Execute(Plan(Cluster(), spec), "ShardScaleOut");
+        Assert.Equal([3, 3, 4, 4], provision.Steps.OfType<EnsureMemberStep>().Select(s => s.Member.ShardId));
+        var up = Execute(Plan(Cluster(5, allocated: 3), spec), "ShardScaleOut")
+            .Steps.Cast<ClusterMigrateSlotsStep>().ToArray();
+        Assert.Equal(["db-vkc-s3-0", "db-vkc-s4-0"], up.Take(2).Select(s => s.TargetPrimaryMember));
+        var down = Execute(Plan(Cluster(5)), "ShardScaleIn").Steps.Cast<ClusterMigrateSlotsStep>().ToArray();
+        Assert.Equal(["db-vkc-s3-0", "db-vkc-s4-0"], down.TakeLast(2).Select(s => s.SourcePrimaryMember));
+        Assert.All(up.Take(2).Concat(down.TakeLast(2)), step =>
+        {
+            var range = Assert.Single(step.SlotRanges);
+            Assert.Equal(range.Start, range.End);
+        });
+        var skewed = Cluster(5, allocated: 3, edit: m => m.ShardId >= 3 ? m with { Zone = Known("z0") } : m);
+        Blocked(Plan(skewed, spec), ZoneQuorumUnsafe);
         Blocked(Plan(Cluster(), new() { Placement = new() { PreferredZones = ["a", "b"] } }), ZoneQuorumUnsafe);
     }
 
@@ -161,8 +175,9 @@ public class ScalingTests
         var snapshot = Cluster(4, allocated: 3);
         var drained = snapshot.Shards[3].Members;
         var plan = Execute(Plan(snapshot with { Shards = snapshot.Shards.Take(3).ToArray(), Orphans = drained }, Spec(3)), "ShardScaleIn");
-        Assert.Equal(4, plan.Steps.Count);
-        foreach (var (m, pair) in drained.Reverse().Zip(plan.Steps.Chunk(2)))
+        Assert.Equal(5, plan.Steps.Count);
+        Assert.Equal([0, 1, 2], Assert.IsType<ProjectInfrastructureStep>(plan.Steps[0]).ActiveShardIds);
+        foreach (var (m, pair) in drained.Reverse().Zip(plan.Steps.Skip(1).Chunk(2)))
         {
             var forget = Assert.IsType<ClusterForgetStep>(pair[0]);
             Assert.Equal(m.Name, forget.ForgottenNativeId);
@@ -171,5 +186,115 @@ public class ScalingTests
             Assert.Equal(m.PodUid, evict.ExpectedPodUid);
             Assert.Equal(PvcLifecycleTransition.WhenScaled, evict.PvcTransition);
         }
+    }
+
+    [Fact]
+    public void ReadersStayPinnedAndOnlyRetiringShardReadersAreReplaced()
+    {
+        var up = new ValkeyClusterSpec { Shards = 5, ReadReplicas = 6 };
+        var existing = Cluster(readers: 6);
+        var add = Execute(Plan(existing, up), "ShardScaleOut");
+        foreach (var reader in existing.Readers)
+            Assert.Equal(reader.ShardId, Assert.Single(add.DesiredMembers, m => m.Name == reader.Name).ShardId);
+
+        var down = new ValkeyClusterSpec { ReadReplicas = 5 };
+        var snapshot = Cluster(5, readers: 5, allocated: 3);
+        var replace = Execute(Plan(snapshot, down), "ShardScaleIn");
+        var replacements = replace.Steps.OfType<EnsureMemberStep>().Select(s => s.Member).ToArray();
+        Assert.Equal([7, 8], replacements.Select(m => m.MemberId));
+        Assert.Equal([0, 1], replacements.Select(m => m.ShardId));
+        var joined = snapshot with
+        {
+            Readers = [.. snapshot.Readers, .. replacements.Select(m => Node(m.ShardId, m.MemberId, MemberTier.Reader))]
+        };
+        ((HashSet<string>)snapshot.Shards[0].Members[0].Runtime().KnownClusterNodeIds)
+            .UnionWith(joined.Readers.Select(m => m.Name));
+        var retire = Execute(Plan(joined, down), "ShardScaleIn");
+        foreach (var reader in snapshot.Readers.Skip(3))
+        {
+            Assert.DoesNotContain(retire.DesiredMembers, m => m.Name == reader.Name);
+            Assert.Contains(retire.Steps.OfType<ClusterForgetStep>(), s => s.ForgottenNativeId == reader.Name);
+            Assert.Contains(retire.Steps.OfType<EvictMemberPodStep>(), s => s.MemberName == reader.Name &&
+                s.PvcTransition == PvcLifecycleTransition.WhenScaled);
+        }
+    }
+
+    [Fact]
+    public void ClusterCoreReplicasScaleInBothDirections()
+    {
+        var snapshot = Cluster();
+        var spec = new ValkeyClusterSpec { ReplicasPerShard = 2 };
+        var extra = Execute(Plan(snapshot, spec), "ConfigSync").Steps.OfType<EnsureMemberStep>().ToArray();
+        Assert.Equal([0, 1, 2], extra.Select(s => s.Member.ShardId));
+        var joined = snapshot with
+        {
+            Shards = snapshot.Shards.Select((s, i) => s with
+            {
+                Members = [.. s.Members, Node(i, extra[i].Member.MemberId)]
+            }).ToArray()
+        };
+        Assert.Equal(3, Execute(Plan(joined), "ConfigSync").Steps.OfType<EvictMemberPodStep>().Count());
+    }
+
+    [Fact]
+    public void SentinelDataAndVotersGrowAndLowerQuorumBeforeShrinking()
+    {
+        var spec = new ValkeySentinelSpec { DataReplicas = 3, SentinelReplicas = 5, Quorum = 3 };
+        var snapshot = Sentinel();
+        var data = Execute(Plan(snapshot, spec), "ConfigSync").Single<EnsureMemberStep>();
+        Assert.Equal(MemberRole.Replica, data.Member.Role);
+        var expanded = snapshot with { Core = [.. snapshot.Core, Node(null, data.Member.MemberId)] };
+        var voters = Execute(Plan(expanded, spec), "ConfigSync").Steps.OfType<EnsureMemberStep>().ToArray();
+        Assert.Equal(2, voters.Length);
+        var full = expanded with
+        {
+            Voters = [.. snapshot.Voters.Select(m => m.With(m.Runtime() with
+            {
+                DynamicConfigDrift = new Dictionary<string, ConfigDriftEntry> { ["quorum"] = new("3", "2") }
+            })), .. voters.Select(s => Node(null, s.Member.MemberId, MemberTier.Sentinel))]
+        };
+        var down = Execute(Plan(full), "ConfigSync");
+        Assert.Equal(6, down.Steps.Count);
+        Assert.All(down.Steps.Take(3), s =>
+            Assert.Equal(KeyValuePair.Create("quorum", "2"), Assert.Single(Assert.IsType<SentinelSetStep>(s).Directives)));
+        Assert.All(down.Steps.Skip(3), s => Assert.IsType<EvictMemberPodStep>(s));
+    }
+
+    [Fact]
+    public void MonotonicShardRemainsTheMigrationTargetAcrossObservations()
+    {
+        var snapshot = Cluster();
+        var primary = Node(7, 0);
+        var members = new[] { primary, Node(7, 1) };
+        ((HashSet<string>)snapshot.Shards[0].Members[0].Runtime().KnownClusterNodeIds).UnionWith(members.Select(m => m.Name));
+        var joined = snapshot with { Shards = [.. snapshot.Shards, new(7, members, Known(primary.Name), [])] };
+        var migration = Execute(Plan(joined, Spec(4), status: new() { CurrentShards = 3, NextShardId = 8 }), "ShardScaleOut");
+        Assert.All(migration.Steps, s => Assert.Equal(primary.Name, Assert.IsType<ClusterMigrateSlotsStep>(s).TargetPrimaryMember));
+        Assert.Equal(8, migration.NextShardId);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ObserverAndPlannerAttachNewOrRecoveredCoreReplica(int incarnation)
+    {
+        var fixture = new ObservationFixture(false);
+        var target = fixture.Sentinel;
+        target.Spec!.DataReplicas = 3;
+        target.Status = new() { Phase = "Ready", CurrentPrimary = "cache-vks-data-0" };
+        var member = new WorkloadMember(MemberRole.Replica, 6, incarnation);
+        var ip = ObservationFixture.Ip(6);
+        fixture.Add(member, ip);
+        fixture.Nodes[ip] = fixture.Nodes[ip] with { Role = new RoleInfo.Primary(0, []) };
+        async Task<PlanDecision> Decide() =>
+            SentinelPlanner.Plan("cache", target.Spec, target.Status, await fixture.ObserveSentinel(), Now, new());
+        var attach = Execute(await Decide(), "ConfigSync");
+        var step = attach.Single<ReplicaOfStep>();
+        Assert.Equal("cache-vks-data-6", step.ReplicaMember);
+        Assert.Equal(ObservationFixture.Ip(0), step.PrimaryEndpoint!.Host);
+        target.Status.Members = [.. attach.DesiredMembers];
+        Execute(await Decide(), "ConfigSync").Single<ReplicaOfStep>();
+        fixture.Nodes[ip] = fixture.Nodes[ip] with { Role = new RoleInfo.Primary(42, []) };
+        Blocked(await Decide(), AmbiguousTopology);
     }
 }

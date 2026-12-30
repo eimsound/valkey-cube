@@ -7,7 +7,8 @@ public sealed record UtilizationSample(DateTimeOffset At, decimal MemoryPercent,
 public sealed record MemberHealthSample(string Member, DateTimeOffset At, bool Healthy, string? RunId = null);
 public sealed record VolumeReplacement(string Member, int ExpectedIncarnation, string ExpectedPvcUid);
 public sealed record ColdRestoreInput(string RestoreName, BackupManifest Manifest, ValkeyS3DestinationSpec S3,
-    string IsolatedS3Prefix, string ManifestSha256, string? RestoreUid = null);
+    string IsolatedS3Prefix, string ManifestSha256, string? RestoreUid = null,
+    ValkeyBackupSpoolSpec? Spool = null, string? ToolImage = null);
 
 public sealed record PlanningPolicyContext
 {

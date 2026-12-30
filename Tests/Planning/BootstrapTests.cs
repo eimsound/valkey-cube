@@ -3,6 +3,7 @@ using ValkeyCube.Observation;
 using ValkeyCube.Planning;
 using ValkeyCube.Protocol;
 using ValkeyCube.Workloads;
+using ValkeyCube.Tests.Observation;
 using Xunit;
 using static ValkeyCube.Tests.Planning.Topology;
 
@@ -20,7 +21,6 @@ public class BootstrapTests
         }));
         return snapshot with
         {
-            Health = TopologyHealthVerdict.Unbootstrapped,
             Shards = snapshot.Shards.Select(s => s with { PrimaryMember = Unknown<string>() }).ToArray()
         };
     }
@@ -65,29 +65,53 @@ public class BootstrapTests
     }
 
     [Fact]
-    public void SentinelProjectsPrimaryAddressOnlyAfterDataThenStartsVoters()
+    public async Task SentinelProjectsPrimaryAddressOnlyAfterDataThenStartsVoters()
     {
-        var snapshot = Sentinel(edit: m => m.Tier == MemberTier.Sentinel ? m :
-            m.With(m.Runtime() with { Role = ObservedNodeRole.Primary, PrimaryEndpoint = null })) with
-        {
-            Health = TopologyHealthVerdict.Unbootstrapped,
-            Voters = [],
-            ConsensusPrimaryMember = Unknown<string>()
-        };
-        var initial = Execute(Plan(snapshot with { Core = [] }), "Bootstrap");
+        var fixture = new ObservationFixture(false, populate: false);
+        var target = fixture.Sentinel;
+        PlanDecision Decide(ObservedSentinelTopology view) =>
+            SentinelPlanner.Plan("cache", target.Spec!, target.Status, view, Now, new());
+        var initial = Execute(Decide(await fixture.ObserveSentinel()), "Bootstrap");
         Assert.Null(initial.Single<ProjectFilesStep>().InitialSentinelPrimaryIp);
         Assert.Equal(3, initial.Steps.OfType<EnsureMemberStep>().Count());
-        var next = Execute(Plan(snapshot), "Bootstrap");
+        target.Status = new() { Phase = "Bootstrapping", Members = [.. initial.DesiredMembers], ReadyDataNodes = 3 };
+        foreach (var step in initial.Steps.OfType<EnsureMemberStep>())
+            fixture.Add(step.Member, ObservationFixture.Ip(step.Member.MemberId));
+        var data = fixture.Nodes.ToArray();
+        foreach (var (ip, node) in data.Skip(1))
+            fixture.Nodes[ip] = node with { Role = new RoleInfo.Primary(0, []) };
+        var snapshot = await fixture.ObserveSentinel();
+        Assert.Equal(TopologyHealthVerdict.Unbootstrapped, snapshot.Health);
+        var next = Execute(Decide(snapshot), "Bootstrap");
         Assert.Equal(snapshot.Core[0].PodIp, next.Single<ProjectFilesStep>().InitialSentinelPrimaryIp);
         Assert.Equal(2, next.Steps.OfType<ReplicaOfStep>().Count());
         Assert.Equal(3, next.Steps.OfType<EnsureMemberStep>().Count());
-        Assert.All(next.Steps.TakeLast(3), s => Assert.Equal(MemberTier.Sentinel, Assert.IsType<EnsureMemberStep>(s).Member.Tier));
+        target.Status.Members = [.. next.DesiredMembers];
+        foreach (var (ip, node) in data) fixture.Nodes[ip] = node;
+        foreach (var step in next.Steps.OfType<EnsureMemberStep>())
+        {
+            Assert.Equal(MemberTier.Sentinel, step.Member.Tier);
+            fixture.Add(step.Member, ObservationFixture.Ip(3 + step.Member.MemberId));
+        }
+        var voters = fixture.Nodes.Skip(3).ToArray();
+        foreach (var (ip, node) in voters.Skip(1)) fixture.Nodes[ip] = node with { Voter = null };
+        var starting = await fixture.ObserveSentinel();
+        Assert.Equal(TopologyHealthVerdict.Unbootstrapped, starting.Health);
+        Blocked(Decide(starting), PlanBlockKind.AwaitingPodReadiness);
+        foreach (var (ip, node) in voters) fixture.Nodes[ip] = node;
+        var last = voters[^1].Value;
+        fixture.Nodes[voters[^1].Key] = last with { Sentinel = last.Sentinel! with { Tilt = true } };
+        Blocked(Decide(await fixture.ObserveSentinel()), PlanBlockKind.AwaitingPodReadiness);
+        fixture.Nodes[voters[^1].Key] = last;
+        var ready = await fixture.ObserveSentinel();
+        Assert.IsType<Observation<string>.Known>(ready.ConsensusPrimaryMember);
+        Assert.IsType<PlanDecision.NoOp>(Decide(ready));
     }
 
-    private static PlanningPolicyContext Restore(int count = 3)
+    private static PlanningPolicyContext Restore(int count = 3, bool full = false)
     {
         var shards = Enumerable.Range(0, count).Select(i => new ShardBackupArtifact($"source-{i}", "key", 1, "hash",
-            "id", 1, i switch { 0 => [new(0, 5461)], 1 => [new(5462, 10922)], _ => [] })).ToArray();
+            "id", 1, i switch { 0 => [new(0, 5461)], 1 => [new(5462, 10922)], 2 when full => [new(10923, 16383)], _ => [] })).ToArray();
         return new() { ColdRestore = new("restore", new(1, "uid", "source", Now, shards), new() { Bucket = "bucket" }, "prefix", "digest") };
     }
 
@@ -105,7 +129,12 @@ public class BootstrapTests
                 Assert.Equal($"source-{s.Member.ShardId}", s.ColdRestore!.SourceShardId);
             else Assert.Null(s.ColdRestore);
 
-        var next = Execute(Plan(Fresh(count, true), spec, Restore()), "Restore");
+        var snapshot = Fresh(count, true) with
+        {
+            AssignedSlotCount = 10923,
+            SlotsByNativeId = Cluster().SlotsByNativeId.Take(2).ToDictionary()
+        };
+        var next = Execute(Plan(snapshot, spec, Restore()), "Restore");
         var add = next.Steps.OfType<ClusterAddSlotsRangeStep>().ToArray();
         Assert.Equal(Enumerable.Range(10923, 5461), add.SelectMany(s => s.SlotRanges)
             .SelectMany(r => Enumerable.Range(r.Start, r.End - r.Start + 1)));
@@ -113,14 +142,46 @@ public class BootstrapTests
         Assert.Equal(new SlotRange(10923, 16383), Assert.Single(add[0].SlotRanges));
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void S3RestoreAssignsAllManifestSlotsBeforeConvergence(int count)
+    {
+        var spec = new ValkeyClusterSpec { Shards = count, Bootstrap = new() { RestoreName = "restore" } };
+        var input = Restore(full: true);
+        var plan = Execute(Plan(Fresh(count, true), spec, input), "Restore");
+        var assignments = plan.Steps.OfType<ClusterAddSlotsRangeStep>().ToArray();
+        Assert.Equal(3, assignments.Length);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal($"db-vkc-s{i}-0", assignments[i].TargetMember);
+            Assert.Equal(input.ColdRestore!.Manifest.Shards[i].Slots, assignments[i].SlotRanges);
+        }
+        var done = Cluster(count, allocated: 3);
+        Assert.IsType<PlanDecision.NoOp>(Plan(done, spec, input));
+        if (count == 5)
+        {
+            var scale = Execute(Plan(done, spec, status: new() { CompletedRestoreUid = "done", CurrentShards = 5 }), "ShardScaleOut");
+            Assert.Equal(["db-vkc-s3-0", "db-vkc-s4-0"], scale.Steps.Take(2).Cast<ClusterMigrateSlotsStep>().Select(s => s.TargetPrimaryMember));
+        }
+        var unhealthy = Cluster(count, allocated: 3, edit: m => m.With(m.Runtime() with { ClusterState = "fail" }));
+        Blocked(Plan(unhealthy, spec, input), PlanBlockKind.AwaitingPodReadiness);
+        var wrong = Fresh(count, true) with
+        {
+            AssignedSlotCount = 1,
+            SlotsByNativeId = new Dictionary<string, IReadOnlyList<SlotRange>> { ["db-vkc-s1-0"] = [new(0, 0)] }
+        };
+        Blocked(Plan(wrong, spec, input), PlanBlockKind.AmbiguousTopology);
+    }
+
     [Fact]
-    public void RestoreRequiresStagingCapacityAndOneSentinelArtifact()
+    public async Task RestoreRequiresStagingCapacityAndOneSentinelArtifact()
     {
         var bootstrap = new ValkeyBootstrapSpec { RestoreName = "restore" };
         var spec = new ValkeyClusterSpec { Bootstrap = bootstrap };
         Blocked(Plan(Fresh(3, false), spec), PlanBlockKind.AwaitingBootstrapRestore);
         Blocked(Plan(Fresh(3, false), spec, Restore(4)), PlanBlockKind.AwaitingBootstrapRestore);
-        var sentinel = Sentinel() with { Health = TopologyHealthVerdict.Unbootstrapped, Core = [], Voters = [], ConsensusPrimaryMember = Unknown<string>() };
+        var sentinel = await new ObservationFixture(false, populate: false).ObserveSentinel();
         var target = new ValkeySentinelSpec { Bootstrap = bootstrap };
         Blocked(Plan(sentinel, target, Restore()), PlanBlockKind.AwaitingBootstrapRestore);
         var steps = Execute(Plan(sentinel, target, Restore(1)), "Restore").Steps;
@@ -132,9 +193,14 @@ public class BootstrapTests
     public void ColdRestoreOptionsAndDigestAreIsolatedFromCallerMutation()
     {
         var spec = new ValkeyClusterSpec { Bootstrap = new() { RestoreName = "restore" } };
-        var input = Restore();
+        var input = new PlanningPolicyContext
+        {
+            ColdRestore = Restore().ColdRestore! with { Spool = new() { SizeLimit = "50Gi" }, ToolImage = "tool:v2" }
+        };
         var plan = Execute(Plan(Fresh(3, false), spec, input), "Restore");
         var step = plan.Steps.OfType<EnsureMemberStep>().First();
+        Assert.Equal("tool:v2", step.ColdRestore!.ToolImage);
+        Assert.Equal("50Gi", step.ColdRestore.Spool!.SizeLimit);
         var id = step.StepId;
         input.ColdRestore!.S3.Bucket = "other";
         step.ColdRestore!.S3.Bucket = "changed";

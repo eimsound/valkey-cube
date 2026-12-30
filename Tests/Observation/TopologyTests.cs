@@ -526,4 +526,111 @@ public sealed class TopologyTests
             Assert.True(Runtime((await f.ObserveCluster()).Shards[0].Members[0]).AclDrifted);
         }
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Pending")]
+    [InlineData("Bootstrapping")]
+    public async Task PartialReadinessWithoutAllocatedSlotsIsStillBootstrap(string? phase)
+    {
+        var f = new ObservationFixture();
+        f.Cluster.Status = new()
+        {
+            Phase = phase,
+            Members = [new() { Name = "cache-vkc-s0-0", Tier = "Core", ShardId = 0, NativeId = "id0", ObservedRole = "Primary" }]
+        };
+        var first = f.Nodes[Ip(0)];
+        f.Nodes.Clear();
+        f.Nodes[Ip(0)] = first with
+        {
+            Cluster = first.Cluster! with { Nodes = [], Info = first.Cluster.Info with { SlotsAssigned = 0, State = "fail" } }
+        };
+        Assert.Equal(TopologyHealthVerdict.Unbootstrapped, (await f.ObserveCluster()).Health);
+        f.Cluster.Status.Phase = "Ready";
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveCluster()).Health);
+    }
+
+    [Fact]
+    public async Task RestoredClusterCanActivateAdditionalEmptyShards()
+    {
+        var f = new ObservationFixture();
+        f.Cluster.Spec!.Shards = 5;
+        f.Cluster.Status = new() { Phase = "Ready", CurrentShards = 5, CompletedRestoreUid = "done" };
+        foreach (var id in new[] { 6, 8 })
+        {
+            f.Add(new(MemberRole.Primary, id, 1, id / 2), Ip(id));
+            f.Add(new(MemberRole.Replica, id + 1, 1, id / 2), Ip(id + 1));
+            var primary = f.Nodes[Ip(id)];
+            f.Nodes[Ip(id)] = primary with { Cluster = primary.Cluster! with { Nodes = [] } };
+        }
+        var result = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
+        Assert.Equal(16384, result.AssignedSlotCount);
+        Assert.All(result.Shards.Skip(3), s => Assert.IsType<Observation<string>.Known>(s.PrimaryMember));
+    }
+
+    [Fact]
+    public async Task SlotOwningMonotonicShardWinsOverEmptyLowerId()
+    {
+        var f = new ObservationFixture();
+        f.Cluster.Spec!.Shards = 4;
+        f.Cluster.Status = new() { Phase = "Ready", CurrentShards = 4, NextShardId = 8 };
+        f.Add(new(MemberRole.Primary, 6, 1, 7), Ip(6));
+        f.Add(new(MemberRole.Replica, 7, 1, 7), Ip(7));
+        void Set(int id, params ClusterNode[] nodes)
+        {
+            var node = f.Nodes[Ip(id)];
+            f.Nodes[Ip(id)] = node with { Cluster = node.Cluster! with { Nodes = nodes } };
+        }
+        Set(4, Claim(4, new(10923, 14999)));
+        Set(6, Claim(6, new(15000, 16383)));
+        var result = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Healthy, result.Health);
+        Assert.Equal([0, 1, 2, 7], result.Shards.Select(s => s.ShardId));
+        Assert.Empty(result.Orphans);
+        f.Add(new(MemberRole.Primary, 8, 1, 3), Ip(8));
+        Set(8);
+        var surplus = await f.ObserveCluster();
+        Assert.Equal([0, 1, 2, 7], surplus.Shards.Select(s => s.ShardId));
+        Assert.Equal(3, Assert.Single(surplus.Orphans).ShardId);
+    }
+
+    [Fact]
+    public async Task BootstrapNeverMasksConflictingVotesOrLostEstablishedQuorum()
+    {
+        var f = new ObservationFixture(false);
+        f.Sentinel.Spec!.Quorum = 3;
+        f.Sentinel.Status = new() { Phase = "Bootstrapping" };
+        f.Nodes.Remove(Ip(5));
+        var second = f.Nodes[Ip(4)];
+        f.Nodes[Ip(4)] = second with { Voter = Vote(Ip(1)) };
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveSentinel()).Health);
+        f.Nodes[Ip(4)] = second with { NativeId = f.Nodes[Ip(3)].NativeId };
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveSentinel()).Health);
+        f.Nodes[Ip(4)] = second;
+        Assert.Equal(TopologyHealthVerdict.Unbootstrapped, (await f.ObserveSentinel()).Health);
+        f.Sentinel.Status.ReadySentinels = 1;
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveSentinel()).Health);
+    }
+
+    [Fact]
+    public async Task OnlyZeroOffsetUnrecordedCorePrimariesCanJoin()
+    {
+        var f = new ObservationFixture(false);
+        var joining = f.Nodes[Ip(2)] with { Role = new RoleInfo.Primary(0, []) };
+        f.Nodes[Ip(2)] = joining;
+        var record = new ValkeyMemberRecord { Name = "cache-vks-data-2", Tier = "Core", ObservedRole = "Replica" };
+        f.Sentinel.Status = new() { Phase = "Ready", CurrentPrimary = "cache-vks-data-0", Members = [record] };
+        var view = await f.ObserveSentinel();
+        Assert.Equal(TopologyHealthVerdict.Degraded, view.Health);
+        Assert.Equal("cache-vks-data-0", Assert.IsType<Observation<string>.Known>(view.ConsensusPrimaryMember).Value);
+        record.ObservedRole = "Primary";
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveSentinel()).Health);
+        record.ObservedRole = "Replica";
+        f.Sentinel.Status.CurrentPrimary = record.Name;
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveSentinel()).Health);
+        f.Sentinel.Status.CurrentPrimary = "cache-vks-data-0";
+        f.Nodes[Ip(2)] = joining with { Role = new RoleInfo.Primary(1, []) };
+        Assert.Equal(TopologyHealthVerdict.Unknown, (await f.ObserveSentinel()).Health);
+    }
 }

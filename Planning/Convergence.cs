@@ -20,6 +20,14 @@ internal sealed partial class Planner
         NativeId: not null, Vote: { Tilt: false, QuorumAvailable: true } vote
     } && !vote.MasterFlags.Any(f => f is "s_down" or "o_down" or "disconnected");
 
+    private static bool HasGhosts(ObservedMember voter, IEnumerable<ObservedMember> members)
+    {
+        var vote = voter.Live!.Vote!;
+        var addresses = members.Where(m => m.PodPresence == ObjectPresence.Present && !m.PodTerminating)
+            .Select(m => m.PodAddress).ToHashSet();
+        return vote.Replicas.Concat(vote.OtherSentinels).Any(e => !addresses.Contains(e.Host));
+    }
+
     private PlanDecision? Drift()
     {
         bool project = artifacts.AclSecretResourceVersion == null || policy.ConfigMapMissing;
@@ -49,6 +57,14 @@ internal sealed partial class Planner
                 Add(new DynamicConfigSetStep(m.Name, runtime.NativeId ?? runtime.RunId, directives, ct == null), m);
         }
         if (steps.Count > 0) return Emit("ConfigSync");
+
+        // Reset one voter at a time so the others can maintain consensus during rediscovery.
+        foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel && HealthyVoter(m)))
+        {
+            if (!HasGhosts(voter, Active)) continue;
+            Add(new SentinelResetStep(voter.Name, voter.Live!.NativeId!, sentinel!.PrimaryName), voter);
+            return Emit("ConfigSync");
+        }
 
         var interval = TimeSpan.FromSeconds((cluster?.Tls ?? sentinel!.Tls).AutoReloadIntervalSeconds);
         bool expired = interval == TimeSpan.Zero || policy.TlsPendingSince is { } since && now - since >= interval;
@@ -114,7 +130,8 @@ internal sealed partial class Planner
         if (!spec.Enabled) return null;
         var primaries = desired.Where(d => d.Member.Role == MemberRole.Primary).Select(d => d.Seen!).ToArray();
         var counts = zones.ToDictionary(z => z, z => primaries.Count(m => Known(m.Zone) == z));
-        bool imbalanced = ct != null && counts.Count > 1 && counts.Values.Max() - counts.Values.Min() > 1;
+        bool imbalanced = ct != null && counts.Count > 1 && counts.Values.Max() - counts.Values.Min() > placement.SpreadMaxSkew;
+        Blocked? pending = null;
         var candidates = desired.Where(d => d.Member.Role == MemberRole.Replica).Select(d => d.Seen!);
         foreach (var target in candidates)
         {
@@ -131,22 +148,33 @@ internal sealed partial class Planner
                 !counts.TryGetValue(from, out var source) || !counts.TryGetValue(to, out var dest) || source <= dest)) continue;
 
             if (!CaughtUp(target) || target.Live!.LastPrimaryAckSeconds is not Observation<long>.Known { Value: >= 0 } ack ||
-                ack.Value > spec.MaxAckAgeSeconds) return Wait("Failback needs known low lag and recent acknowledgement");
+                ack.Value > spec.MaxAckAgeSeconds)
+            {
+                pending ??= Wait("Failback needs known low lag and recent acknowledgement");
+                continue;
+            }
 
             var samples = policy.HealthHistory.Where(s => s.Member == target.Name && s.At <= now).ToArray();
             bool Good(MemberHealthSample s) => s.Healthy && (s.RunId == null || s.RunId == target.Live.RunId);
             var reset = samples.Where(s => !Good(s)).Max(s => (DateTimeOffset?)s.At);
             var start = samples.Where(s => Good(s) && (!reset.HasValue || s.At > reset)).Min(s => (DateTimeOffset?)s.At);
             var remaining = (start ?? now).AddSeconds(spec.StabilizationSeconds) - now;
-            if (remaining > TimeSpan.Zero) return new Blocked(Stabilizing, "Waiting for continuous target health", remaining);
+            if (remaining > TimeSpan.Zero)
+            {
+                pending ??= new Blocked(Stabilizing, "Waiting for continuous target health", remaining);
+                continue;
+            }
             if (policy.LastFailoverAt is { } last && now < last.AddSeconds(spec.CooldownSeconds))
                 return new Blocked(CooldownActive, "Failover cooldown", last.AddSeconds(spec.CooldownSeconds) - now);
             var flaps = policy.FlapHistory.Where(t => t <= now && t > now.AddSeconds(-spec.FlapWindowSeconds)).Order().ToArray();
             if (flaps.Length >= spec.MaxFlapsInWindow)
                 return new Blocked(FlapCircuitOpen, "Failover budget exhausted",
                     flaps[^spec.MaxFlapsInWindow].AddSeconds(spec.FlapWindowSeconds) - now);
-            return Switch(primary, target, "Failback");
+            var decision = Switch(primary, target, "Failback");
+            if (decision is not Blocked blocked) return decision;
+            pending ??= blocked;
         }
+        if (pending != null) return pending;
         return imbalanced ? new Blocked(ZoneQuorumUnsafe, "No replica can improve primary distribution") : null;
     }
 }
