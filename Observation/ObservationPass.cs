@@ -94,7 +94,8 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
             node.Replication?.SyncInProgress, node.Memory, node.Persistence, node.Credential,
             Drift(node, target), node.AclDigest, desired.AclDrifted(member.Tier == MemberTier.Sentinel, node),
             desired.Rotation(node), node.RemoteCertificate, node.Tls, vote, node.Cluster?.Info.State,
-            (node.Cluster?.Nodes ?? []).Select(n => n.Id).Where(IsClusterId).ToImmutableSortedSet(StringComparer.Ordinal));
+            (node.Cluster?.Nodes ?? []).Select(n => n.Id).Where(IsClusterId).ToImmutableSortedSet(StringComparer.Ordinal))
+        { AclObservedAt = node.AclObservedAt };
     }
 
     internal static bool IsClusterId(string id) => id.Length == 40 && id.All(char.IsAsciiHexDigit);

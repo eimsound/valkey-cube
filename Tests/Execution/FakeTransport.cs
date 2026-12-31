@@ -18,6 +18,9 @@ internal sealed class FakeTransport : IValkeyExecutionTransport
     internal SlotMigration[] Migrations = [];
     internal ClusterNode[]? Nodes;
     internal Func<string, Task>? OnSend;
+    internal long Killed { get; set; }
+    internal AclUserInfo? Lookup { get; set; }
+    internal bool LiveSession { get; set; }
     internal string? Unreachable { get; set; }
 
     public async Task<IValkeyExecutionSession> ConnectAsync(WorkloadTarget target, ObservedMember member,
@@ -67,7 +70,21 @@ internal sealed class FakeTransport : IValkeyExecutionTransport
         public Task SentinelFlushConfigAsync() => Send("flush");
         public Task SentinelResetAsync(string name) => Send("reset " + name);
         public Task AclLoadAsync() => Send("acl");
-        public Task ClientKillUserAsync(string username) => Send("kill " + username);
+        public async Task<long> ClientKillUserAsync(string username)
+        {
+            await Send("kill " + username);
+            return fake.Killed;
+        }
+        public async Task<AclUserInfo?> AclGetUserAsync(string username)
+        {
+            await Send("getuser " + username);
+            return fake.Lookup;
+        }
+        public async Task<bool> ClientHasUserAsync(string username)
+        {
+            await Send("clients " + username);
+            return fake.LiveSession;
+        }
         public Task ClusterFailoverAsync() => Send("failover");
         public Task SentinelFailoverCoordinatedAsync(string name) => Send("coordinated " + name);
         public Task ClusterCancelSlotMigrationsAsync() => Send("cancel");

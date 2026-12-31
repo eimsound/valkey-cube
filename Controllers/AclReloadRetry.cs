@@ -14,8 +14,14 @@ internal sealed class AclReloadRetry
     internal static AclReloadRetry For(IKubeClient client) => Managers.GetValue(client, _ => new());
 
     private readonly record struct Member(string Name, string? PodUid, string RunId, string Digest);
+    // Keep early retries responsive. Long projection delays otherwise keep
+    // every member reloading the same file every ten seconds.
+    private static readonly int[] DelaySeconds = [2, 4, 8, 10, 20];
     private sealed record Attempt(string Request, string? Dispatch, HashSet<Member> Members,
-        string[] Unavailable, int Delay, DateTimeOffset LoadedAt);
+        string[] Unavailable, int Index, DateTimeOffset LoadedAt)
+    {
+        internal int Delay => DelaySeconds[Index];
+    }
     private readonly Dictionary<string, Attempt> attempts = [];
 
     private static Member Identity(ObservedMember m) => new(m.Name, m.PodUid, m.Live!.RunId, m.Live.AclDigest);
@@ -38,12 +44,7 @@ internal sealed class AclReloadRetry
             // A wall-clock correction must not turn a short retry into an
             // unbounded wait or carry the old backoff into the next attempt.
             double elapsed = (now - last.LoadedAt).TotalSeconds;
-            if (elapsed >= last.Delay) return 0;
-            if (elapsed < 0)
-            {
-                attempts.Remove(snapshot.Target.Uid);
-                return 0;
-            }
+            if (elapsed < 0 || elapsed >= last.Delay) return 0;
             foreach (var m in members)
                 if (m.Live == null || !last.Members.Contains(Identity(m))) return 0;
             return (int)Math.Ceiling(last.Delay - elapsed);
@@ -57,14 +58,14 @@ internal sealed class AclReloadRetry
         lock (attempts)
         {
             // Either controller may own the next attempt at the same file.
-            int delay = attempts.TryGetValue(uid, out var last) && last.Request == request &&
+            int index = attempts.TryGetValue(uid, out var last) && last.Request == request &&
                 (dispatch == null || dispatch == request || dispatch == last.Dispatch) &&
                 now >= last.LoadedAt && now - last.LoadedAt <= TimeSpan.FromSeconds(last.Delay + 15) &&
                 loaded.IsSubsetOf(last.Members)
-                ? Math.Min(10, 2 * last.Delay) : 2;
+                ? Math.Min(DelaySeconds.Length - 1, last.Index + 1) : 0;
             if (attempts.Count >= 256 && !attempts.ContainsKey(uid))
                 attempts.Remove(attempts.MinBy(entry => entry.Value.LoadedAt).Key);
-            attempts[uid] = new(request, dispatch, loaded, unavailable ?? [], delay, now);
+            attempts[uid] = new(request, dispatch, loaded, unavailable ?? [], index, now);
         }
     }
 

@@ -32,9 +32,11 @@ internal sealed record AclUserSelection(IReadOnlyDictionary<string, ValkeyUser> 
     internal string Revision(string targetUid, ApplicationUser app)
     {
         var spec = app.Spec;
-        var generation = Winners[spec.Username].Metadata.Generation;
+        // Status is readable without Secret access. Use the API revision, never
+        // an offline verifier for the application password.
+        var source = Observed.First(u => u.Username == spec.Username && u.PasswordAvailable);
         return Hash(FormattableString.Invariant(
-            $"{targetUid}\n{generation}\n{spec.Username}\n{spec.Enabled}\n{spec.DisconnectOnRevoke}\n{string.Join('\n', spec.AclRules)}\n{Hash(app.Password)}"));
+            $"{targetUid}\n{source.UserUid}\n{source.Generation}\n{spec.Username}\n{spec.Enabled}\n{spec.DisconnectOnRevoke}\n{string.Join('\n', spec.AclRules)}\n{source.SecretName}\n{source.SecretResourceVersion}"));
     }
 
     // The checkpoint must survive our own Secret projection and user status writes.

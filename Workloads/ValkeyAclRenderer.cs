@@ -21,7 +21,7 @@ public sealed record InternalCredentialBundle(
     string SentinelPeerPassword, string ExporterPassword, string BackupPassword, string ProbePassword,
     string? OperatorSecondaryPassword = null)
 {
-    private const string SecondaryKey = InternalUsers.Operator + "-secondary";
+    internal const string SecondaryKey = InternalUsers.Operator + "-secondary";
     public override string ToString() => nameof(InternalCredentialBundle);
 
     public static string GeneratePassword() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));

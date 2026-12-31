@@ -39,7 +39,39 @@ public static class ValkeyCommands
         ParseRole(await client.ExecuteAsync(["ROLE"], ct));
 
     public static async Task<long> ClientKillUserAsync(this ValkeyClient client, string username, CancellationToken ct = default) =>
-        ParseLong(await Send(client, ct, "CLIENT", "KILL", "USER", Required(username)));
+        (await client.ExecuteAsync(["CLIENT", "KILL", "USER", Required(username)], ct)).Unwrap()
+            is Resp3Value.Integer { Value: >= 0 } count ? count.Value : throw Invalid("CLIENT KILL count");
+
+    public static async Task<bool> ClientHasUserAsync(this ValkeyClient client, string username, CancellationToken ct = default)
+    {
+        Required(username);
+        var rows = Lines(await Send(client, ct, "CLIENT", "LIST"));
+        // An unfiltered list includes the querying connection. An empty or
+        // unparseable reply cannot prove that all sessions are gone.
+        if (rows.Length == 0) throw Invalid("CLIENT LIST");
+        foreach (var row in rows)
+        {
+            bool identified = false;
+            string? user = null;
+            foreach (var field in row.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (field.IndexOf('=') <= 0) throw Invalid("CLIENT LIST field");
+                if (field.StartsWith("id=", StringComparison.Ordinal))
+                {
+                    if (identified || ParseLong(field["id=".Length..]) < 0) throw Invalid("CLIENT LIST id");
+                    identified = true;
+                }
+                else if (field.StartsWith("user=", StringComparison.Ordinal))
+                {
+                    if (user != null) throw Invalid("duplicate CLIENT LIST user");
+                    user = field["user=".Length..];
+                }
+            }
+            if (!identified || string.IsNullOrEmpty(user) || user.Any(char.IsControl)) throw Invalid("CLIENT LIST row");
+            if (user == username) return true;
+        }
+        return false;
+    }
 
     public static async Task<AclUserInfo?> AclGetUserAsync(this ValkeyClient client, string username, CancellationToken ct = default) =>
         ParseAclUser(await client.ExecuteAsync(["ACL", "GETUSER", Required(username)], ct));

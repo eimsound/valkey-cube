@@ -40,6 +40,9 @@ public sealed class Resp3ServerException(Resp3Value error) : Exception(error.Unw
 })
 {
     public Resp3Value Error { get; } = error;
+
+    public bool IsNoSuchUser(string username) =>
+        Message == "ERR No such user" || Message == $"ERR No such user '{username}'";
 }
 
 public static class Resp3Codec

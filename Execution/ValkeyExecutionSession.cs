@@ -37,7 +37,9 @@ public interface IValkeyExecutionSession : IDisposable
     Task SentinelFlushConfigAsync();
     Task SentinelResetAsync(string name);
     Task AclLoadAsync();
-    Task ClientKillUserAsync(string username);
+    Task<long> ClientKillUserAsync(string username);
+    Task<AclUserInfo?> AclGetUserAsync(string username);
+    Task<bool> ClientHasUserAsync(string username);
     Task ClusterFailoverAsync();
     Task SentinelFailoverCoordinatedAsync(string name);
     Task ClusterCancelSlotMigrationsAsync();
@@ -129,7 +131,9 @@ public sealed class LiveValkeyExecutionTransport(IReader reader, string clusterD
         public Task SentinelFlushConfigAsync() => client.SentinelFlushConfigAsync(ct);
         public Task SentinelResetAsync(string name) => client.SentinelResetAsync(name, ct);
         public Task AclLoadAsync() => client.AclLoadAsync(ct);
-        public Task ClientKillUserAsync(string username) => client.ClientKillUserAsync(username, ct);
+        public Task<long> ClientKillUserAsync(string username) => client.ClientKillUserAsync(username, ct);
+        public Task<AclUserInfo?> AclGetUserAsync(string username) => client.AclGetUserAsync(username, ct);
+        public Task<bool> ClientHasUserAsync(string username) => client.ClientHasUserAsync(username, ct);
         public Task ClusterFailoverAsync() => client.ClusterFailoverAsync(ct);
         public Task SentinelFailoverCoordinatedAsync(string name) => client.SentinelFailoverCoordinatedAsync(name, ct);
         public Task ClusterCancelSlotMigrationsAsync() => client.ClusterCancelSlotMigrationsAsync(ct);
