@@ -17,7 +17,9 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 任选一种方式安装 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。
 
-仓库中的 Helm Chart 和 Kustomize 清单为每个管理器请求 `64Mi` 内存，上限为 `256Mi`。一次 k3s 测试中，管理器内存峰值达到 127.52 MiB，距 preview.4 发布包的 `128Mi` 上限仅剩 0.48 MiB。使用 preview.4 时，可在下方 Helm 命令末尾加上 `--set manager.resources.limits.memory=256Mi`，或先下载 `install.yaml`，将管理器容器的 `resources.limits.memory` 改为 `256Mi` 后再应用。
+从 preview.5 起，Helm Chart、`install.yaml` 和 Kustomize 清单为每个管理器请求 `64Mi` 内存，默认上限为 `256Mi`。preview.4 的上限为 `128Mi`。在一次 k3s 测试中，管理器内存峰值达到 127.52 MiB，距当时的上限仅剩 0.48 MiB。
+
+从 preview.4 升级时，请升级 Helm Chart 或应用新版清单。仅更换镜像会保留原有上限。如果在 Helm 配置或 Kustomize 叠加层中显式设置了 `128Mi` 上限，请移除该设置以采用新的默认值。
 
 ### 使用 Helm 安装
 
@@ -25,22 +27,22 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.4 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.5 -n valkey-cube-system --create-namespace
 ```
 
 如需使用自己的镜像，可以在 values 文件中设置 `manager.image.repository`、`manager.image.tag` 和 `manager.env`，通过 `-f` 指定该文件，也可以在 `helm install` 命令末尾追加以下参数。Helm 会替换整个 `manager.env` 列表，请保留备份和恢复所需的 `VALKEY_TOOL_IMAGE`，并列出其他需要的环境变量。
 
 ```sh
---set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.4' \
---set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.4'
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.5' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.5'
 ```
 
 ### 应用单文件清单
 
-直接应用 [GitHub Release v0.1.0-preview.4](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.4) 中的 `install.yaml`。该版本还提供 Helm Chart 压缩包 `valkey-cube-0.1.0-preview.4.tgz` 和这两个文件的 SHA-256 校验和。
+直接应用 [GitHub Release v0.1.0-preview.5](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.5) 中的 `install.yaml`。该版本还提供 Helm Chart 压缩包 `valkey-cube-0.1.0-preview.5.tgz` 和这两个文件的 SHA-256 校验和。
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.4/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.5/install.yaml
 ```
 
 ### 使用 Kustomize 部署仓库中的清单
@@ -48,7 +50,7 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 安装 Kustomize，在仓库根目录运行以下命令。如果将管理器镜像同步到其他仓库或[自行构建并推送镜像](reference.md)，请将 `IMG` 设为完整的镜像地址。Kustomize 会把这个地址写入 `config/manager/kustomization.yaml`。
 
 ```sh
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.4
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
@@ -57,10 +59,10 @@ kustomize build config/default | kubectl apply -f -
 
 ### 覆盖工具镜像（可选）
 
-备份和恢复默认使用 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.4`。使用 Helm 安装时，请通过上面的 Chart 配置覆盖工具镜像。使用单文件清单或 Kustomize 时，只有在覆盖 `VALKEY_TOOL_IMAGE` 或自行构建并推送两个镜像时才需要设置 `TOOL_IMG`。请将示例中的镜像地址替换为实际地址。
+备份和恢复默认使用 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.5`。使用 Helm 安装时，请通过上面的 Chart 配置覆盖工具镜像。使用单文件清单或 Kustomize 时，只有在覆盖 `VALKEY_TOOL_IMAGE` 或自行构建并推送两个镜像时才需要设置 `TOOL_IMG`。请将示例中的镜像地址替换为实际地址。
 
 ```sh
-export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.4
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.5
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 

@@ -4,7 +4,7 @@
 
 Run `/manager --help` or `/manager -h` in the manager image. Value options accept `--flag value` or `--flag=value`. A bare boolean flag means `true`. Use `=false` to switch it off. Invalid options exit with code 2.
 
-The repository chart sets the manager’s memory request to `64Mi` and limit to `256Mi`. Override them with `manager.resources.requests.memory` and `manager.resources.limits.memory`. Size each replica for peak usage during reconciliation. These settings apply only to the manager container.
+The Helm chart sets the manager’s memory request to `64Mi` and limit to `256Mi`. Override them with `manager.resources.requests.memory` and `manager.resources.limits.memory`. Size each replica for peak usage during reconciliation. These settings apply only to the manager container.
 
 The table lists binary defaults. The [default deployment](getting-started.md) enables leader election, binds metrics to `:8443` and mounts webhook certificates at `/tmp/k8s-webhook-server/serving-certs`.
 
@@ -25,7 +25,7 @@ The table lists binary defaults. The [default deployment](getting-started.md) en
 | `--webhook-cert-key` | `tls.key` | Webhook key file |
 | `--webhook-client-ca-name` | Unset | Verify clients with this CA file in the certificate directory |
 | `--webhook-drain-delay` | `0` | Keep serving during shutdown, for example `500ms`, `5s`, `1m` or `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.4` | Select the backup and restore image |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.5` | Select the backup and restore image |
 | `--backup-job-ttl-seconds` | Unset | Set a nonnegative lifetime for finished backup Jobs |
 
 ## valkey-tool
@@ -83,8 +83,8 @@ Install the .NET 11 SDK, Make and Docker. The build uses `Cubebuilder.KubeMachin
 ```sh
 make build
 make test
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.4
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.4
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.5
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

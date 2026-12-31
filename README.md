@@ -37,13 +37,13 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 Install `kubectl` and cert-manager first. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Choose one method to install the operator and all six CRDs.
 
-The chart and Kustomize manifests in this checkout request `64Mi` of memory per manager and limit it to `256Mi`. The pinned preview.4 artifacts use `128Mi`. To use the higher limit with that chart, add `--set manager.resources.limits.memory=256Mi` to the Helm command below.
+In preview.5, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`.
 
 **Helm (OCI chart)**
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.4 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.5 -n valkey-cube-system --create-namespace
 ```
 
 Use a values file or [`--set-string` overrides](docs/src/getting-started.md#install-with-helm) to change the manager or tool image. Helm replaces the entire `manager.env` list, so include `VALKEY_TOOL_IMAGE` when overriding it.
@@ -51,17 +51,17 @@ Use a values file or [`--set-string` overrides](docs/src/getting-started.md#inst
 **Single-file manifest**
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.4/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.5/install.yaml
 ```
 
-The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.4) also includes `valkey-cube-0.1.0-preview.4.tgz` and SHA-256 checksums for both files.
+The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.5) also includes `valkey-cube-0.1.0-preview.5.tgz` and SHA-256 checksums for both files.
 
 **Kustomize from source**
 
 With the .NET 11 SDK, GNU Make and Kustomize, deploy the [default overlay](config/default/kustomization.yaml) from the repository root.
 
 ```sh
-make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.4
+make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
 ```
 
 If you [build and push your own images](docs/src/reference.md#build-from-source), set `IMG` to the manager image and [override `VALKEY_TOOL_IMAGE`](docs/src/getting-started.md#override-the-tool-image-optional) for backup and restore.
