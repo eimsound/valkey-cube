@@ -22,32 +22,6 @@ internal sealed partial class TopologyReconciler<T>
     private static string? Annotation(IKubernetesObject<V1ObjectMeta> obj, string key) =>
         obj.Metadata.Annotations?.TryGetValue(WorkloadLabels.Prefix + key, out var value) == true ? value : null;
 
-    private const string Retiring = "operator-retirement-started-at-version";
-    private const string RetirementReason = "OperatorCredentialRetirementPending";
-    private const string RetirementMessage = "Waiting for all members to remove the retired operator password";
-
-    private async Task RotateAsync(T resource, V1Secret secret, InternalCredentialBundle credentials, string? token, CancellationToken ct)
-    {
-        // Keep the token outside the projected file manager's SSA field set.
-        var patch = new MergeFromPatch(secret, optimisticLock: true);
-        foreach (var (key, value) in credentials.ToSecretData()) secret.Data[key] = value;
-        secret.Metadata.Annotations ??= new Dictionary<string, string>();
-        if (token != null)
-        {
-            secret.Metadata.Annotations[WorkloadLabels.Prefix + "operator-rotation-token"] = token;
-        }
-        else
-        {
-            secret.Data.Remove(InternalCredentialBundle.SecondaryKey);
-            // Persist progress across controller restarts without retaining the old credential.
-            secret.Metadata.Annotations[WorkloadLabels.Prefix + Retiring] = secret.Metadata.ResourceVersion;
-        }
-        await client.PatchAsync(secret, patch, cancellationToken: ct);
-        if (token != null)
-            recorder?.Event(resource, "Normal", "OperatorCredentialRotationStarted", "Both operator passwords are available");
-        else recorder?.Event(resource, "Normal", RetirementReason, RetirementMessage);
-    }
-
     private async Task<ReconcileResult> CredentialErrorAsync(T resource, string reason, string message, CancellationToken ct)
     {
         recorder?.Event(resource, "Warning", reason, message);

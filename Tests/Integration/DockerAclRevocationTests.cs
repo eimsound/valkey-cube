@@ -17,20 +17,30 @@ public sealed class DockerAclRevocationTests
     {
         await using var f = new DockerRuntime(true);
         await f.Until(async () => (await f.Cluster()).Status?.Phase == "Ready");
-        var previous = (await f.Credentials()).OperatorPrimaryPassword;
-        var root = await f.Cluster();
-        root.Metadata.Annotations = new Dictionary<string, string> { ["valkey-cube.io/rotate-operator-credentials"] = "rotate" };
-        await f.Client.UpdateAsync(root);
-        await f.Until(() => Task.FromResult(f.Events.Contains("OperatorCredentialRotationCompleted")));
-        Assert.Contains("OperatorCredentialRetirementPending", f.Events);
-        var current = (await f.Credentials()).OperatorPrimaryPassword;
         var members = await f.Pods();
         Assert.Equal(6, members.Length);
-        foreach (var pod in members)
+        for (int cycle = 1; cycle <= 3; cycle++)
         {
-            using var client = await Connect(pod, current);
-            var denied = await Assert.ThrowsAsync<Resp3ServerException>(() => Connect(pod, previous));
-            Assert.StartsWith("WRONGPASS", denied.Message);
+            var previous = (await f.Credentials()).OperatorPrimaryPassword;
+            var root = await f.Cluster();
+            root.Metadata.Annotations = new Dictionary<string, string>
+            {
+                ["valkey-cube.io/rotate-operator-credentials"] = $"rotate-{cycle}"
+            };
+            await f.Client.UpdateAsync(root);
+            await f.Until(async () => (await f.Client.ListAsync<Corev1Event>())
+                .Count(e => e.Reason == "OperatorCredentialRotationCompleted") >= cycle);
+            var events = await f.Client.ListAsync<Corev1Event>();
+            Assert.Equal(cycle, events.Count(e => e.Reason == "OperatorCredentialRotationStarted"));
+            Assert.Equal(cycle, events.Count(e => e.Reason == "OperatorCredentialRetirementPending"));
+            Assert.Equal(cycle, events.Count(e => e.Reason == "OperatorCredentialRotationCompleted"));
+            var current = (await f.Credentials()).OperatorPrimaryPassword;
+            foreach (var pod in members)
+            {
+                using var client = await Connect(pod, current);
+                var denied = await Assert.ThrowsAsync<Resp3ServerException>(() => Connect(pod, previous));
+                Assert.StartsWith("WRONGPASS", denied.Message);
+            }
         }
     }
 

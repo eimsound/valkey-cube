@@ -219,8 +219,9 @@ public sealed class ValkeyClusterReconcilerTests
         await f.Turn();
         Assert.Equal(12, f.Wire.Sent.Count(s => s == "acl"));
         Assert.Equal("next", (await f.Acl()).Metadata.Annotations["valkey-cube.io/operator-rotation-token"]);
-        Assert.Contains(f.Events.Events, e => e.Reason == "OperatorCredentialRotationStarted");
-        Assert.Contains(f.Events.Events, e => e.Reason == "OperatorCredentialRotationCompleted");
+        var events = await f.Client.ListAsync<Corev1Event>();
+        Assert.Single(events, e => e.Reason == "OperatorCredentialRotationStarted");
+        Assert.Single(events, e => e.Reason == "OperatorCredentialRotationCompleted");
     }
 
     [Fact]
