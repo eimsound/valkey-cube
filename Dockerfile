@@ -41,6 +41,8 @@ RUN case "${TARGETARCH:-amd64}" in \
 # Runtime stage
 FROM ${BASE_IMAGE} AS runtime
 WORKDIR /
+# The chiseled runtime omits the IANA data used by scheduled backups.
+COPY --from=build /usr/share/zoneinfo/ /usr/share/zoneinfo/
 COPY --from=build /app/publish/ValkeyCube /manager
 
 USER 65532:65532

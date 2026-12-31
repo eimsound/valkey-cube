@@ -147,6 +147,6 @@ public sealed class ValkeyScheduledBackupReconcilerTests
         parent.Spec!.Timezone = "invalid/zone";
         await f.Client.UpdateAsync(parent);
         await f.Run(f.Schedule, "daily");
-        Assert.Equal("InvalidScheduleOrTimezone", (await f.Read<ValkeyScheduledBackup>("daily")).Status!.Conditions![0].Reason);
+        Assert.Equal("UnknownTimezone", (await f.Read<ValkeyScheduledBackup>("daily")).Status!.Conditions![0].Reason);
     }
 }
