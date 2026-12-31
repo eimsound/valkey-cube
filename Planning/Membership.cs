@@ -201,9 +201,9 @@ internal sealed partial class Planner
                     ValkeyConfigRenderer.DataPort, peer.Name), coordinator, peer);
     }
 
-    private void AttachSentinelReplica(ObservedMember replica, ObservedMember primary) =>
-        Add(new ReplicaOfStep(replica.Name, replica.Live!.RunId,
-            new(primary.PodAddress!, ValkeyConfigRenderer.DataPort), RewriteConfig: true), replica, primary);
+    private static ReplicaOfStep SentinelAttachment(ObservedMember replica, ObservedMember primary) =>
+        new(replica.Name, replica.Live!.RunId, new(primary.PodAddress!, ValkeyConfigRenderer.DataPort), RewriteConfig: true)
+        { Expectations = [Expect(replica), Expect(primary)] };
 
     private Blocked? AttachReplicas()
     {
@@ -229,7 +229,7 @@ internal sealed partial class Planner
                 }
                 else if (!TopologyHealth.UnattachedReplica(replica, ss, primary))
                     return Ambiguous("Cannot prove this data member is safe to attach");
-                AttachSentinelReplica(replica, primary);
+                steps.Add(SentinelAttachment(replica, primary));
             }
             else
                 Add(new ClusterReplicateStep(replica.Name, replica.Live.NativeId, primary.Name,

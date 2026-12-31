@@ -128,9 +128,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (BuildMembership() is { } blocked) return blocked;
         if (Barrier)
         {
-            foreach (var step in EndpointProjection.Plan(ct, st))
-                if (inventory[step.Expectations.Single().Member].CurrentRoleLabel != step.RoleLabel)
-                    steps.Add(step);
+            steps.AddRange(EndpointProjection.Plan(ct, st));
             if (steps.Count > 0) return Emit("ConfigSync");
             return Held();
         }
@@ -284,7 +282,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
                 {
                     // A concurrent scale reversal can retire a Pod before its
                     // first attachment. Confirm demotion before eviction.
-                    AttachSentinelReplica(m, Primary(null));
+                    steps.Add(SentinelAttachment(m, Primary(null)));
                     return Emit(kind);
                 }
                 if (ct == null || m.ShardId is not int shard || shards.Contains(shard) || Slots(m).Count > 0)

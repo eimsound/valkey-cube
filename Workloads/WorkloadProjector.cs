@@ -190,25 +190,18 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
     public Task SyncMemberRoleLabelAsync(WorkloadMember member, CancellationToken ct) =>
         SyncLabelsAsync(member, member.Role.ToString().ToLowerInvariant(), false, null, ct);
 
-    internal Task SyncMemberRoleLabelAsync(WorkloadMember member, CancellationToken ct, bool serving, string? expectedPodUid) =>
+    internal Task<bool> TrySyncMemberRoleLabelAsync(WorkloadMember member, CancellationToken ct, bool serving, string? expectedPodUid) =>
         SyncLabelsAsync(member, WorkloadLabels.RoleValue(member, serving), serving, expectedPodUid, ct);
 
-    private async Task SyncLabelsAsync(WorkloadMember member, string role, bool serving, string? expectedPodUid, CancellationToken ct)
+    private async Task<bool> SyncLabelsAsync(WorkloadMember member, string role, bool serving, string? expectedPodUid, CancellationToken ct)
     {
         if (serving) ArgumentException.ThrowIfNullOrEmpty(expectedPodUid);
         var name = target.Names.Pod(member);
-        var pod = await GetOwnedPodAsync(name, ct);
-        if (expectedPodUid != null && expectedPodUid != pod.Metadata.Uid)
-        {
-            // A replacement must never inherit a serving grant. Only a cluster
-            // placement label on an unrouted Pod is independent of that proof.
-            if (member is not { Tier: MemberTier.Core, ShardId: not null } ||
-                pod.Metadata.Labels.TryGetValue(WorkloadLabels.Serving, out var routed) && routed == "true")
-                throw new InvalidOperationException($"Pod {name} changed before endpoint projection");
-            serving = false;
-        }
+        var pod = await client.GetAsync<V1Pod>(new(target.Namespace, name), ct);
+        if (expectedPodUid != null && expectedPodUid != pod.Metadata.Uid) return false;
+        VerifyOwner(pod.Metadata.Labels, "Pod", name);
         if (pod.Metadata.Labels.TryGetValue(WorkloadLabels.Role, out var current) && current == role &&
-            (pod.Metadata.Labels.TryGetValue(WorkloadLabels.Serving, out var enabled) && enabled == "true") == serving) return;
+            (pod.Metadata.Labels.TryGetValue(WorkloadLabels.Serving, out var enabled) && enabled == "true") == serving) return true;
 
         // Transfer only routing labels to their own manager, conditional on the Pod we observed.
         var patch = PodApplyConfiguration.Create(name, target.Namespace)
@@ -221,6 +214,7 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         var manager = target.Names.IsCluster ? FieldManagers.ClusterRoleLabels : FieldManagers.SentinelRoleLabels;
         BeforeWrite?.Invoke();
         await client.ApplyAsync(patch, new() { FieldManager = manager, Force = true }, ct);
+        return true;
     }
 
     private ManagedConfig Render(MemberTier tier, InternalCredentialBundle credentials) =>

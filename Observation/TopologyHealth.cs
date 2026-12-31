@@ -79,14 +79,13 @@ internal sealed class TopologyHealth
         bool formerPrimary = status?.CurrentPrimary == member.Name || previous?.ObservedRole == "Primary";
         // AOF reload can produce offset zero with a populated keyspace. The
         // wire guard always requires a fresh all-database emptiness check.
-        if (live.Replication is { Role: "slave" } or { Role: "master", ConnectedReplicas: > 0 }) return false;
-        if (offset.Value == 0 && live.KeyspaceEmpty != false &&
-            live.Replication is not { Role: "master", PrimaryOffset: not 0 })
+        if (live.Replication != null && (live.Replication is not { Role: "master", ConnectedReplicas: 0 } ||
+            live.Replication.PrimaryOffset != offset.Value)) return false;
+        if (offset.Value == 0 && live.KeyspaceEmpty != false)
             return !formerPrimary || live.KeyspaceEmpty == true && previous?.PvcUid != null &&
                 previous.PvcUid == member.PvcUid && primary != null;
         return offset.Value > 0 && primary?.Live?.Replication is { Role: "master" } leader &&
-            live.Replication is { Role: "master", ConnectedReplicas: 0 } history &&
-            offset.Value == history.PrimaryOffset && leader.ContainsHistoryOf(history);
+            live.Replication is { } history && leader.ContainsHistoryOf(history);
     }
 
     internal static bool HealthyVoter(ObservedMember m) => Ready(m) && m.Live is
@@ -102,11 +101,22 @@ internal sealed class TopologyHealth
     } &&
         m.Live.Persistence is not ({ Loading: true } or { LastSaveStatus: "err" } or { LastAofWriteStatus: "err" });
 
+    internal static bool ReadyPrimary(ObservedMember member) =>
+        Ready(member) && member.Live is
+        {
+            Role: ObservedNodeRole.Primary, PrimaryEndpoint: null,
+            Replication: null or { Role: "master", PrimaryEndpoint: null }
+        };
+
     internal static bool Linked(ObservedNodeRuntime? node, string? address) =>
-        node is { Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
-            PrimaryEndpoint: { Port: ValkeyConfigRenderer.DataPort } endpoint } && endpoint.Host == address &&
-        node.Replication is not { Role: "master" } &&
-        (node.Replication?.PrimaryEndpoint == null || node.Replication.PrimaryEndpoint == endpoint);
+        node is
+        {
+            Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
+            PrimaryEndpoint: { Port: ValkeyConfigRenderer.DataPort } endpoint
+        } && endpoint.Host == address &&
+        (node.Replication == null ||
+            node.Replication is { Role: "slave", PrimaryLinkStatus: "up", SyncInProgress: false } info &&
+            info.PrimaryEndpoint == endpoint);
 
     internal static bool PermanentLoss(IReadOnlyList<ObservedMember> members) => members.Count > 0 &&
         members.All(m => m.Live == null && (m.PvcPhase == "Lost" ||

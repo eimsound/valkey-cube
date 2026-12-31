@@ -17,10 +17,9 @@ internal static class EndpointProjection
         void Project(ObservedMember m, ObservedMember? primary)
         {
             if (m is not { PodPresence: ObjectPresence.Present, PodUid: not null } || m.Tier == MemberTier.Sentinel) return;
-            bool serving = established && primary is { Live.Role: ObservedNodeRole.Primary } &&
-                TopologyHealth.Ready(primary) && TopologyHealth.Ready(m) &&
-                primary.Live.Replication is not { Role: "slave" } &&
-                (cluster == null || primary.Live.ClusterState == "ok" && m.Live!.ClusterState == "ok") &&
+            bool serving = established && primary != null &&
+                TopologyHealth.ReadyPrimary(primary) && TopologyHealth.Ready(m) &&
+                (cluster == null || primary.Live!.ClusterState == "ok" && m.Live!.ClusterState == "ok") &&
                 (primary == m || TopologyHealth.Linked(m.Live, primary.PodAddress));
             var role = m.Tier == MemberTier.Reader ? MemberRole.Reader :
                 primary == m || cluster != null && primary == null && m.CurrentRoleLabel == "primary"

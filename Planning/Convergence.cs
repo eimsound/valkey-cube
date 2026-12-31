@@ -11,9 +11,9 @@ internal sealed partial class Planner
 {
     private bool CaughtUp(ObservedMember m) => Ready(m) &&
         TopologyHealth.Linked(m.Live, Primary(m.ShardId).PodAddress) && m.Live is
-    {
-        ReplicationLagBytes: Observation<long>.Known { Value: >= 0 } lag
-    } && lag.Value <= placement.Failback.MaxLagBytes;
+        {
+            ReplicationLagBytes: Observation<long>.Known { Value: >= 0 } lag
+        } && lag.Value <= placement.Failback.MaxLagBytes;
 
     private static bool HasGhosts(ObservedMember voter, IEnumerable<ObservedMember> members)
     {

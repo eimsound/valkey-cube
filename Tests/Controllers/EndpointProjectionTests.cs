@@ -115,7 +115,9 @@ public class EndpointProjectionTests
         var m = Node(null, 4, MemberTier.Reader) with { Serving = true };
         var reader = m.With(m.Runtime() with
         {
-            PrimaryLinkStatus = link, SyncInProgress = syncing, PrimaryEndpoint = new(Address(null, 0), port)
+            PrimaryLinkStatus = link,
+            SyncInProgress = syncing,
+            PrimaryEndpoint = new(Address(null, 0), port)
         });
         var view = Sentinel() with { Readers = [reader] };
         var label = Assert.Single(EndpointProjection.Plan(null, view), s => s.Member.Tier == MemberTier.Reader);

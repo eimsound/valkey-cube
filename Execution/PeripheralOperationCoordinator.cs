@@ -71,12 +71,18 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
                 var result = await executor.DispatchAsync(cursor, snapshot, next.Plan, credentials, users, ct);
                 return result == ExecutionStatus.Succeeded ? ExecutionStatus.AwaitingObservation : result;
             }
-            if (decision is PlanDecision.Blocked { Kind: PlanBlockKind.AwaitingPodReadiness } &&
+            if (decision is PlanDecision.Blocked { Kind: PlanBlockKind.AwaitingPodReadiness } or PlanDecision.PersistReplicaConfig &&
                 active.Phase is Dispatched or Verifying)
             {
+                if (decision is PlanDecision.PersistReplicaConfig persist)
+                {
+                    var result = await executor.PersistReplicaConfigAsync(cursor, snapshot, persist.Attachment, credentials, ct);
+                    if (result != ExecutionStatus.Succeeded) return result;
+                }
                 var waiting = active.DeepCopy();
                 waiting.Phase = Preparing;
                 waiting.CurrentStepId = null;
+                waiting.TargetMember = null;
                 waiting.DeadlineAt = null;
                 await cursor.SaveAsync(waiting, ct);
                 return ExecutionStatus.Blocked;

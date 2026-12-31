@@ -10,7 +10,7 @@ namespace ValkeyCube.Planning;
 
 internal sealed partial class Planner
 {
-    private Blocked? VerifyDispatched()
+    private PlanDecision? VerifyDispatched()
     {
         if (checkpoint is not { Phase: ValkeyOperationPhases.Dispatched or ValkeyOperationPhases.Verifying } op)
             return null;
@@ -20,15 +20,29 @@ internal sealed partial class Planner
         if (health != TopologyHealthVerdict.Unknown &&
             (health != TopologyHealthVerdict.RecoveryRequired || op.Kind == "Recovery" &&
                 policy.DispatchedStep is EvictMemberPodStep or EnsureMemberStep or DeleteReplacedPvcStep) &&
-            ct?.ConflictingSlots.Count is null or 0 && Converged(op)) return null;
+            ct?.ConflictingSlots.Count is null or 0)
+        {
+            // A link proves REPLICAOF, never CONFIG REWRITE. Rebuild the original step
+            // from current identities so the digest also fences recovery after restart.
+            var target = policy.DispatchedStep is ReplicaOfStep { RewriteConfig: true } pending
+                ? pending.ReplicaMember : op.TargetMember;
+            if (st != null && target != null && inventory.TryGetValue(target, out var replica) && Ready(replica) &&
+                st.AttachmentPrimary is { } leader && TopologyHealth.ReadyPrimary(leader) &&
+                TopologyHealth.Linked(replica.Live, leader.PodAddress))
+            {
+                var attachment = SentinelAttachment(replica, leader);
+                if (attachment.StepId == op.CurrentStepId) return new PersistReplicaConfig(attachment);
+            }
+            if (Converged(op)) return null;
+        }
 
         // CRD timestamps are UTC. Never consult the host's local time zone.
         var deadline = op.DeadlineAt is DateTime at ? new DateTimeOffset(at.Ticks, TimeSpan.Zero) : (DateTimeOffset?)null;
         if (deadline <= now)
-            return new(VerificationTimedOut, "Deadline elapsed without proof of convergence. Do not replay");
+            return new Blocked(VerificationTimedOut, "Deadline elapsed without proof of convergence. Do not replay");
         var retry = TimeSpan.FromSeconds(5);
         if (deadline is { } end && end - now < retry) retry = end - now;
-        return new(DispatchedOperationInFlight, "Awaiting proof of the dispatched action", retry);
+        return new Blocked(DispatchedOperationInFlight, "Awaiting proof of the dispatched action", retry);
     }
 
     private bool Converged(ValkeyOperationRecord op)
@@ -81,7 +95,7 @@ internal sealed partial class Planner
                 ClusterMeetStep s => Get(s.PeerMember)?.Live?.NativeId is { } id &&
                     Get(s.CoordinatorMember)?.Live?.KnownClusterNodeIds.Contains(id) == true,
                 ClusterReplicateStep s => TopologyHealth.Linked(Get(s.ReplicaMember)?.Live, Get(s.PrimaryMember)?.PodAddress),
-                ReplicaOfStep s => s.PrimaryEndpoint is { Port: ValkeyConfigRenderer.DataPort } endpoint &&
+                ReplicaOfStep { RewriteConfig: false } s => s.PrimaryEndpoint is { Port: ValkeyConfigRenderer.DataPort } endpoint &&
                     TopologyHealth.Linked(Get(s.ReplicaMember)?.Live, endpoint.Host),
                 DynamicConfigSetStep s => Get(s.TargetMember)?.Live is { } data &&
                     s.Directives.All(d => !data.DynamicConfigDrift.ContainsKey(d.Key)),

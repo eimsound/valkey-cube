@@ -19,7 +19,8 @@ public class ScaleRepairTests
                 Memory = new(100, 150, max),
                 DynamicConfigDrift = drift ? new Dictionary<string, ConfigDriftEntry>
                 {
-                    ["maxmemory"] = new("200", "1mb"), ["timeout"] = new("1", "0")
+                    ["maxmemory"] = new("200", "1mb"),
+                    ["timeout"] = new("1", "0")
                 } : new Dictionary<string, ConfigDriftEntry>()
             }));
             return snapshot with { Shards = snapshot.Shards.Take(3).ToArray(), Orphans = snapshot.Shards.Last().Members };
@@ -40,7 +41,8 @@ public class ScaleRepairTests
         var step = Assert.IsType<ProjectInfrastructureStep>(plan.Steps[0]);
         var status = new ValkeyClusterStatus
         {
-            ReadReplicas = 0, Operation = new() { Phase = "Verifying", Kind = "ReaderScale", CurrentStepId = step.StepId }
+            ReadReplicas = 0,
+            Operation = new() { Phase = "Verifying", Kind = "ReaderScale", CurrentStepId = step.StepId }
         };
         var after = Cluster();
         PlanDecision Verify(bool? matches) => Plan(after with { Artifacts = Artifacts with { ServiceSelectorsMatch = matches } },

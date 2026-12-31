@@ -106,10 +106,8 @@ public sealed partial class TransitionExecutor
                 var replica = snapshot.Members[member];
                 if (snapshot.Sentinel is not { } topology || s.PrimaryEndpoint is not { Port: ValkeyConfigRenderer.DataPort } upstream ||
                     upstream.Host == replica.PodAddress || await session.LoadingAsync()) return PreconditionFailed;
-                var leaderName = topology.ConsensusPrimaryMember is Observation<string>.Known elected ? elected.Value :
-                    topology.Health == TopologyHealthVerdict.Unbootstrapped ? topology.Core.SingleOrDefault(m => m.MemberId == 0)?.Name : null;
-                if (topology.Core.SingleOrDefault(m => m.Name == leaderName) is not { Live.Role: ObservedNodeRole.Primary } leader ||
-                    leader.PodAddress != upstream.Host || !TopologyHealth.Ready(leader)) return PreconditionFailed;
+                if (topology.AttachmentPrimary is not { } leader || leader.PodAddress != upstream.Host ||
+                    !TopologyHealth.ReadyPrimary(leader)) return PreconditionFailed;
                 async Task<bool> HistoryMatches(string expectedRole, long? expectedOffset)
                 {
                     using var owner = await Open(leader.Name, leader.Live!.RunId);
@@ -125,7 +123,9 @@ public sealed partial class TransitionExecutor
                 {
                     if (standalone.Offset == 0)
                     {
-                        if (!await session.KeyspaceEmptyAsync()) return PreconditionFailed;
+                        using var owner = await Open(leader.Name, leader.Live!.RunId);
+                        if (owner == null || await owner.LoadingAsync() || await owner.RoleAsync() is not RoleInfo.Primary ||
+                            !await session.KeyspaceEmptyAsync()) return PreconditionFailed;
                     }
                     else if (!await HistoryMatches("master", observed.Value)) return PreconditionFailed;
                 }
@@ -170,6 +170,20 @@ public sealed partial class TransitionExecutor
                     !await EpochMatches(s.ExpectedEpoch)) return PreconditionFailed;
                 return await MigrateAsync(cursor, session, s);
         }
+        return Succeeded;
+    }
+
+    internal async Task<ExecutionStatus> PersistReplicaConfigAsync(Cursor cursor, ExecutionSnapshot snapshot,
+        ReplicaOfStep attachment, InternalCredentialBundle credentials, CancellationToken ct)
+    {
+        if (!await cursor.IsCurrentAsync(ct, apiReader)) return PreconditionFailed;
+        var member = snapshot.Members[attachment.ReplicaMember];
+        using var session = await VerifiedSessionAsync(snapshot, member, attachment.ExpectedReplicaRunId, credentials, ct);
+        if (session == null || await session.LoadingAsync() ||
+            await session.RoleAsync() is not RoleInfo.Replica { State: "connected" } replica ||
+            replica.PrimaryEndpoint != attachment.PrimaryEndpoint) return PreconditionFailed;
+        try { await SendAsync(cursor, session.ConfigRewriteAsync); }
+        catch (Resp3ServerException) { return AwaitingObservation; }
         return Succeeded;
     }
 

@@ -73,7 +73,9 @@ public class SentinelAttachmentTests
         {
             0 => m.With(m.Runtime() with
             {
-                Role = ObservedNodeRole.Primary, PrimaryEndpoint = null, Replication = History(Original, 100)
+                Role = ObservedNodeRole.Primary,
+                PrimaryEndpoint = null,
+                Replication = History(Original, 100)
             }),
             1 => m.With(m.Runtime() with { Replication = History(Elected, 100, Original, 101) }),
             _ => m
@@ -111,7 +113,10 @@ public class SentinelAttachmentTests
         var view = Sentinel(1, m => m is { Tier: MemberTier.Core, MemberId: 0 }
             ? m.With(m.Runtime() with
             {
-                Role = ObservedNodeRole.Primary, ReplicationOffset = Known(0L), KeyspaceEmpty = true, PrimaryEndpoint = null
+                Role = ObservedNodeRole.Primary,
+                ReplicationOffset = Known(0L),
+                KeyspaceEmpty = true,
+                PrimaryEndpoint = null
             }) : m);
         var former = view.Core[0];
         var record = new ValkeyMemberRecord { Name = former.Name, ObservedRole = "Primary", PvcUid = "other" };
@@ -129,7 +134,10 @@ public class SentinelAttachmentTests
         var view = Sentinel();
         static ObservedMember Joining(ObservedMember m) => m.With(m.Runtime() with
         {
-            Role = ObservedNodeRole.Primary, PrimaryEndpoint = null, ReplicationOffset = Known(0L), KeyspaceEmpty = true
+            Role = ObservedNodeRole.Primary,
+            PrimaryEndpoint = null,
+            ReplicationOffset = Known(0L),
+            KeyspaceEmpty = true
         });
         view = view with
         {

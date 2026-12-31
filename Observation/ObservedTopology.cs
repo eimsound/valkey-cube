@@ -22,7 +22,7 @@ public enum TopologyHealthVerdict { Unbootstrapped, Healthy, Degraded, Unknown, 
 public sealed record ConfigDriftEntry(string? Actual, string Desired)
 {
     internal bool RaisesByteLimit(long current) =>
-        current > 0 && ObservationPass.TryBytes(Desired, out var requested) && requested > current;
+        current > 0 && ObservationPass.TryBytes(Desired, out var requested) && (requested == 0 || requested > current);
 }
 public sealed record CertificateIdentity(string SerialNumber, string Sha256Fingerprint);
 public sealed record ObservedUser(string Username, string SecretName, string? SecretResourceVersion, bool PasswordAvailable)
@@ -84,4 +84,9 @@ public sealed record ObservedClusterTopology(IReadOnlyList<ObservedClusterShard>
 public sealed record ObservedSentinelTopology(IReadOnlyList<ObservedMember> Core,
     IReadOnlyList<ObservedMember> Readers, IReadOnlyList<ObservedMember> Voters,
     IReadOnlyList<ObservedMember> Orphans, IReadOnlyList<ObservedMember> RetainedPvcs, Observation<string> ConsensusPrimaryMember,
-    ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons);
+    ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons)
+{
+    internal ObservedMember? AttachmentPrimary => ConsensusPrimaryMember is Observation<string>.Known elected
+        ? Core.SingleOrDefault(m => m.Name == elected.Value)
+        : Health == TopologyHealthVerdict.Unbootstrapped ? Core.SingleOrDefault(m => m.MemberId == 0) : null;
+}

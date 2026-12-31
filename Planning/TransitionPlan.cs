@@ -24,6 +24,7 @@ public abstract record PlanDecision
     public sealed record Paused(string Reason) : PlanDecision;
     public sealed record Blocked(PlanBlockKind Kind, string Reason, TimeSpan? RequeueAfter = null) : PlanDecision;
     public sealed record Execute(TransitionPlan Plan) : PlanDecision;
+    internal sealed record PersistReplicaConfig(ReplicaOfStep Attachment) : PlanDecision;
 }
 
 public sealed record TransitionPlan

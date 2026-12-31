@@ -361,7 +361,7 @@ public sealed class ExecutorTests
         var step = new ReplicaOfStep(r.Name, r.Runtime().RunId, new(scenario == "self" ? r.PodAddress! : primary.PodAddress!, 6379));
         Assert.Equal(scenario == "unattached" ? Succeeded : PreconditionFailed, await Run(snapshot, step));
         Assert.Equal(scenario == "unattached" ? 1 : 0, wire.Sent.Count);
-        Assert.Equal(1, wire.Disposed);
+        Assert.Equal(scenario == "unattached" ? 2 : 1, wire.Disposed);
     }
 
     [Fact]
@@ -372,7 +372,9 @@ public sealed class ExecutorTests
         await new WorkloadProjector(f.Client, before.Target).ApplyMemberAsync(member, f.Credentials, ct);
         var coord = new PeripheralOperationCoordinator(Executor);
         Assert.Equal(Succeeded, (await coord.AcquireBackupBarrierAsync(before, "backup", false, ct)).Status);
-        var observed = Cluster(promotedShard: 0, edit: m => m.Name == P.Name ? m with { CurrentRoleLabel = "primary" } : m);
+        var pod = await f.Client.GetAsync<V1Pod>(new("ns", P.Name));
+        var observed = Cluster(promotedShard: 0, edit: m => m.Name == P.Name
+            ? m with { PodUid = pod.Metadata.Uid, CurrentRoleLabel = "primary", Serving = false } : m);
         var live = new ExecutionSnapshot(await f.Client.GetAsync<ValkeyCluster>(Fixture.Key), observed);
         var plan = Execute(live.Plan(Now, new() { ActiveBackupBarrierUid = "backup" }), "ConfigSync");
         var label = plan.Single<SyncRoleLabelStep>();

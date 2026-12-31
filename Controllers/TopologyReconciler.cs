@@ -181,7 +181,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 op is { Kind: "AclSync", RequestUid: not null } && Active(op) && executor.AclExpired(op))
             {
                 if (pass != 0) return After(1);
-                var verified = await executor.VerifyAsync(snapshot, policy, ct);
+                var verified = await executor.ResumeOrVerifyAsync(snapshot, policy, credentials, ct);
                 if (verified is ExecutionStatus.Succeeded or ExecutionStatus.PreconditionFailed)
                 {
                     if (verified == ExecutionStatus.Succeeded && policy.DispatchedStep is ControlledClusterFailoverStep or ControlledSentinelFailoverStep)
