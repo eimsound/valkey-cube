@@ -8,6 +8,10 @@
 
 - When ResourceQuota rejects creation of a Cluster member Pod, ACL sync no longer resets the exponential backoff for retries. User revocation can still proceed.
 
+### Upgrade note
+
+If you manage CRDs separately, update the Cluster and Sentinel CRDs before upgrading the manager so Kubernetes can store `status.topologyRetries`.
+
 ## 0.1.0-preview.3 - 2026-12-31
 
 ### Fixed

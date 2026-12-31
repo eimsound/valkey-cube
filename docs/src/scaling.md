@@ -9,7 +9,7 @@ With Kubernetes server-side apply, each client identifies itself with a `fieldMa
 | GitOps, for example `argocd-controller` | Pod and storage settings, core replica counts, placement, configuration, scaling policies and fixed counts |
 | HorizontalPodAutoscaler, typically `kube-controller-manager` | `spec.readReplicas` through `/scale` |
 | `valkey-shard-autoscaler` | Only `spec.shards` on `ValkeyCluster` |
-| `valkey-operation-executor` | `status.operation` and `status.completedRestoreUid` with resource version checks |
+| `valkey-operation-executor` | `status.operation`, `status.topologyRetries` and `status.completedRestoreUid` with resource version checks |
 | `valkey-cluster-controller` and `valkey-sentinel-controller` | Members, counts, phase, conditions, reader selector and allocation counters in status |
 
 `valkey-cluster-role-labels` and `valkey-sentinel-role-labels` update Pod roles. Leave the generated role labels out of GitOps. The executor serializes topology changes, ACL updates, backup barriers and restores for each target.

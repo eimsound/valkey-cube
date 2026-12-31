@@ -9,7 +9,7 @@
 | GitOps，例如 `argocd-controller` | Pod、存储、核心副本数、调度、配置、扩缩容策略和固定数量 |
 | HorizontalPodAutoscaler，通常为 `kube-controller-manager` | 通过 `/scale` 写入 `spec.readReplicas` |
 | `valkey-shard-autoscaler` | 只写入 `ValkeyCluster` 的 `spec.shards` |
-| `valkey-operation-executor` | 写入 `status.operation` 和 `status.completedRestoreUid`，并校验资源版本 |
+| `valkey-operation-executor` | 写入 `status.operation`、`status.topologyRetries` 和 `status.completedRestoreUid`，并校验资源版本 |
 | `valkey-cluster-controller` 和 `valkey-sentinel-controller` | 状态中的成员、数量、阶段、条件、只读副本选择器和编号计数器 |
 
 `valkey-cluster-role-labels` 和 `valkey-sentinel-role-labels` 负责更新 Pod 角色。GitOps 不应写入这些标签。执行器按实例串行处理拓扑变更、ACL 更新、备份期间的拓扑锁定和恢复操作。
