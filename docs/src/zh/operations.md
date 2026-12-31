@@ -13,9 +13,29 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。两种拓扑都通过 `status.readyReadReplicas` 报告已就绪的只读副本数。
 
-要确认读流量去向，请查看 [`ReadServiceAvailable`](scaling.md) 和读 Service 的 EndpointSlice。由核心副本提供读服务时，只读副本数为零也属正常。切换期间，查看该条件的原因即可了解 Operator 正在等待哪组副本就绪。
+若 `Ready=False` 且 `Progressing` 的原因为 `AwaitingReadEndpoint`，请对照 [`ReadServiceAvailable`](scaling.md)、读 Service 选择器和 EndpointSlice。由核心副本提供读服务时，只读副本数为零也属正常。
+
+```sh
+kubectl get service prod-cluster-vkc-read -o yaml
+kubectl get endpointslices -l kubernetes.io/service-name=prod-cluster-vkc-read -o yaml
+```
+
+Sentinel 使用 `<name>-vks-read`。核对 EndpointSlice 所属 Service 的 UID、Pod 的 UID 和 IP、端口及端点状态。若管理器日志显示列举请求被拒绝，请检查其对 `endpointslices.discovery.k8s.io` 的 `list` 权限。若端点已发布但读取失败，请从客户端所在网络测试连接，并检查代理是否已更新。
 
 若 Sentinel 报告 `AwaitingSentinelQuorum`，请确认除待重置节点外，其余投票节点之间能相互通信。若 `spec.quorum` 要求全部节点投票，即使 `Ready=True`，过期记录也可能触发 `SentinelCleanupDeferred`。干预前请查看 `Degraded` 消息。手动执行 `SENTINEL RESET` 也会清空对等节点列表，可能导致票数暂时不足。
+
+### 检查积压的拒绝登录事件
+
+```sh
+kubectl get vku app-reader -o yaml
+kubectl get events --field-selector involvedObject.kind=ValkeyUser,reason=AclAuthenticationDenied -o yaml
+```
+
+若 ACL 已生效但创建事件失败，已禁用的用户会保持 `Ready=False`，原因为 `AclEventPending`，`status.appliedRevision` 暂不更新。删除用户时，终结器会等待事件送达。此时仍可更新 ACL。重新启用用户或发起删除请求后，待写入的记录仍会保留。若故障持续，反复变更可能导致 `status.pendingDenials` 不断增长，直至接近 API 对象大小上限。
+
+在管理器日志中查找 `Will retry AclAuthenticationDenied`。恢复 API 访问和创建核心 API 事件的权限，减少后续变更，观察积压记录是否逐步清空。请勿手动清除状态或终结器。按 UID 和版本核对[每个成员的确认记录](security.md)。
+
+Kubernetes 仅在有限时间内保留事件。请在集群的事件保留期结束前导出审计记录。已确认送达的事件过期后，控制器不会重新创建。用户状态用于跟踪投递进度，用户删除后状态也随之消失。
 
 ### 拓扑操作失败后何时重试
 

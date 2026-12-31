@@ -14,7 +14,7 @@ public sealed record BackupShardTarget(string ShardId, string EndpointHost, int 
 
 public static class BackupJobBuilder
 {
-    public const string DefaultToolImage = "ghcr.io/eimsound/" + BinaryName + ":0.1.0-preview.7";
+    public const string DefaultToolImage = "ghcr.io/eimsound/" + BinaryName + ":0.1.0-preview.8";
     private const string Manifest = "/spool/" + BackupManifestFileName;
     private const string AuthPath = "/etc/valkey-backup-auth";
     private const string TlsPath = "/etc/valkey-tls";

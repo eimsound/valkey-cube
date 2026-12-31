@@ -17,15 +17,20 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 Choose one method to install all six CRDs, permissions, the manager Deployment and the admission webhook.
 
-In preview.7, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`.
+In preview.8, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`.
+
+### Upgrade from preview.7
+
+Use this order for Helm, `install.yaml` and Kustomize. If you manage CRDs or RBAC separately, stage those updates before changing the Deployment. Webhook rules and the backup and restore tool contract are unchanged. For earlier releases, review the additional steps below first.
+
+1. Apply the preview.8 `ValkeyUser` CRD. Verify that the API serves `status.denialVersion`, `status.denialOnDelete`, `status.deniedMembers` and `status.pendingDenials`. The old schema can discard pending audit records.
+2. Update the manager's role. Grant `list` on `endpointslices.discovery.k8s.io` and verify `create` on core API `events` in every managed namespace. An image-only upgrade misses both the schema and role changes.
+3. Roll out the preview.8 manager and wait for every replica. Check `manager.image.digest`, which takes precedence over the Helm tag. Verify the separate `valkey-tool` image also uses preview.8. Check `--valkey-tool-image` first, then `VALKEY_TOOL_IMAGE` (Helm `manager.env`). Existing Jobs and Pods keep their original images.
+4. Check `Ready`, `Degraded` and [`ReadServiceAvailable`](scaling.md#scale-readers) on each topology. Check that [pending denial Events](operations.md#check-pending-denial-events) drain and your audit collector receives them before they expire.
 
 ### Upgrade from preview.6
 
-CRDs, webhook rules and the backup and restore tool contract are unchanged from preview.6. If you run an earlier version, review the additional steps below before starting.
-
-1. Check replication links and Sentinel quorum. If you manage RBAC separately, verify that the manager can create core API Events in each topology namespace. If the API blocks delivery, the current [operator password rotation](security.md#rotate-the-operator-password) can finish applying the ACL, but the next rotation waits for delivery.
-2. Upgrade the manager to preview.7 and wait for every replica to finish rolling out. Check `manager.image.digest`, which takes precedence over the Helm tag. Verify the separate `valkey-tool` image also uses preview.7. The chart and built-in default select it. Check `--valkey-tool-image` first, then `VALKEY_TOOL_IMAGE` (Helm `manager.env`). Existing Jobs and Pods keep their original images.
-3. Check `Ready` and `Degraded` on each topology. During [reader scaling](scaling.md#scale-readers), check `ReadServiceAvailable` to see whether the observed selector matches a verified replica. When Sentinel requires every voter for quorum, `SentinelCleanupDeferred` can appear alongside `Ready=True`.
+Also check replication links and Sentinel quorum. If the API blocks [operator password rotation Events](security.md#rotate-the-operator-password), the current ACL update can finish but the next rotation waits for delivery. When Sentinel requires every voter for quorum, `SentinelCleanupDeferred` can appear alongside `Ready=True`.
 
 ### Upgrade from preview.5
 
@@ -41,7 +46,7 @@ Managers before preview.6 cannot interpret restore exit code 8. For separate rol
 
 If separately managed CRDs predate preview.4, update them first so Kubernetes can store `status.topologyRetries`. Check [topology settings](topologies.md) and [S3 destinations and Secrets](backup-and-restore.md). Remove stale `128Mi` overrides.
 
-Keep existing webhook rules during the manager rollout above. With Helm, update the Deployment through the installed chart first. Wait for all replicas to serve the backup, scheduled backup and restore routes before upgrading to the preview.7 chart with `webhook.enabled=true` and `certManager.enabled=true`, or applying the full updated `install.yaml` or default Kustomize overlay. Enabling these rules earlier can block creates and updates. Changing images alone leaves the old admission rules in place.
+Keep existing webhook rules during the manager rollout above. With Helm, update the Deployment through the installed chart first. Wait for all replicas to serve the backup, scheduled backup and restore routes before upgrading to the preview.8 chart with `webhook.enabled=true` and `certManager.enabled=true`, or applying the full updated `install.yaml` or default Kustomize overlay. Enabling these rules earlier can block creates and updates. Changing images alone leaves the old admission rules in place.
 
 ### Install with Helm
 
@@ -49,22 +54,22 @@ Install the OCI chart from GHCR. The default chart requires cert-manager for the
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.7 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.8 -n valkey-cube-system --create-namespace
 ```
 
 To use your own images, set `manager.image.repository`, `manager.image.tag` and `manager.env` in a values file passed with `-f`, or append these flags to `helm install`. Helm replaces the entire `manager.env` list. Include `VALKEY_TOOL_IMAGE` for backup and restore along with any other variables you need.
 
 ```sh
---set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.7' \
---set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.7'
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.8' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.8'
 ```
 
 ### Apply the single-file manifest
 
-Apply `install.yaml` from the [v0.1.0-preview.7 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.7). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.7.tgz` and SHA-256 checksums for both files.
+Apply `install.yaml` from the [v0.1.0-preview.8 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.8). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.8.tgz` and SHA-256 checksums for both files.
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.7/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.8/install.yaml
 ```
 
 ### Deploy with Kustomize from the repository
@@ -72,7 +77,7 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 Install Kustomize and run these commands at the repository root. If you mirror the manager image or [build and push your own](reference.md#build-from-source), set `IMG` to its full image name. Kustomize writes it to `config/manager/kustomization.yaml`.
 
 ```sh
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.7
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.8
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
@@ -81,10 +86,10 @@ With the .NET 11 SDK and GNU Make, you can replace the two Kustomize commands wi
 
 ### Override the tool image (optional)
 
-The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.7`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
+The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.8`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
 
 ```sh
-export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.7
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.8
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 

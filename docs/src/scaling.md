@@ -27,15 +27,18 @@ kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reade
 For both Cluster and Sentinel, `Fixed` and `HpaDelegated` use the same read Service handoff.
 
 - When scaling from zero, the Service keeps selecting verified core replicas until at least one Ready reader follows the confirmed primary, has an active link, has finished syncing and already carries the serving labels. The operator checks those labels on a later observation before switching the selector.
-- When scaling to zero, the operator keeps verified readers selectable until a verified core replica is selectable. It switches the Service, observes the core selector again, then withdraws reader labels before retirement. An unreachable reader loses its route immediately and can delay eviction. The Service can return to core replicas while `status.readReplicas` is still positive.
+- When scaling to zero, the operator switches the selector once a verified core replica carries the serving labels. It retains the labels on verified retiring readers until it observes the core selector **and** a published core replica endpoint. Retirement can wait with `AwaitingCoreReplicaEndpoint`. An unreachable reader loses its serving label and can delay eviction. The Service can return to core replicas while `status.readReplicas` is still positive.
 
-Check `status.conditions` for `ReadServiceAvailable`. It reports whether the observed selector matches a verified Ready replica. Kubernetes may still be updating EndpointSlices.
+`ReadServiceAvailable=True` means the current read selector matches at least one verified Ready replica published in an EndpointSlice owned by the current read Service. The slice must expose `valkey` on TCP 6379. The endpoint must match the Pod's namespace, name, UID and IP, have `ready: true` and have neither `terminating: true` nor `serving: false`. Stale Service or Pod UIDs do not count.
+
+Topology `Ready` waits for publication in the intended pool, including at bootstrap. The old pool can still be available during a switch. Selector and EndpointSlice changes happen separately, so a brief gap is possible. Publication does not verify every endpoint or confirm that kube-proxy or other proxies have updated on every node. Allow clients to retry and reconnect.
 
 | Reason | What the operator observed |
 | --- | --- |
-| `ServingCore` or `ServingReaders` | The read selector matches the intended pool. |
-| `AwaitingReader` or `AwaitingCoreReplica` | The previous pool continues serving while the destination becomes selectable. |
-| `SwitchingToReaders` or `SwitchingToCore` | The destination is selectable. The next observation checks the selector change. |
+| `ServingCore` or `ServingReaders` | The intended pool has a verified read endpoint. |
+| `AwaitingReader` or `AwaitingCoreReplica` | The previous pool still has a verified endpoint while the destination becomes selectable. |
+| `SwitchingToReaders` or `SwitchingToCore` | The operator is waiting to observe the intended selector. |
+| `AwaitingReadEndpoint` | The selector matches, but no published endpoint passes the checks yet. |
 | `NoVerifiedReplica` | No verified replica has the required serving labels yet. |
 | `UnsafeTopology` | The operator cannot safely authorize traffic. Conflicting slot claims or loss of Sentinel consensus can leave both Services empty. |
 

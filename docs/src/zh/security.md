@@ -84,7 +84,18 @@ spec:
 | `AclSessionsAbsent` | 删除用户时，`CLIENT KILL USER` 报告用户不存在。Operator 在同一连接上通过 `ACL GETUSER` 和 `CLIENT LIST` 确认账号和会话均已不存在。 |
 | `AclAuthenticationDenied` | 实际 ACL 显示账号已禁用或移除。Operator 据此判断新登录会被拒绝，未使用应用账号尝试登录。 |
 
-每条事件只反映单个成员在确认时的状态。Secret 投射延迟或成员不可达会推迟验证，删除操作可能因此等待。关闭断连功能后，已有会话可能继续使用。
+### 审计用户禁用和删除
+
+按 `ValkeyUser` UID、`userVersion` 和数据成员 `member` 核对 `AclAuthenticationDenied` 事件。每个通过验证的成员各有一条。设置 `disconnectOnRevoke: false` 后仍会记录事件，但已有会话可能继续使用。各成员生效时间可能不同，单条事件只反映该成员在确认时的状态，无法证明其他成员也已拒绝登录或此后 ACL 未发生变化。
+
+- `userVersion` 是控制器首次观测到本代禁用配置或删除请求时的资源版本。写入状态不会改变这个标识。删除已禁用的用户时，即使资源代次未变，也会单独记录。
+- `aclSecretVersion` 标识与实际 ACL 核对过的内部 ACL Secret 版本。`confirmedAt` 是观测该成员的时间。权限可能更早就已撤销，事件也可能稍后才送达。
+
+**预留 Secret 投射和重新加载的时间。** 一次测试将最后一个 Pod 的 Secret 投射推迟到约 86.7 秒。文件更新后，旧凭据仍可登录，直到下一次重新加载。实际延迟因环境而异。成员仍在使用旧 ACL 或不可达时，验证和删除都可能推迟。
+
+请通过 `ValkeyUser` 修改 ACL。直接执行 `ACL SETUSER` 或 `ACL DELUSER` 只会修改内存中的规则，可能导致各成员的权限不一致。`ACL LOAD` 或进程重启可能覆盖这些改动，甚至从旧文件恢复已撤销的权限。若须立即阻止访问，请先隔离相关客户端，再逐个确认权限已撤销。
+
+控制器先将每次确认写入 [`status.pendingDenials`](operations.md)，再通过核心 API 创建有固定名称的 Event。管理器重启或创建响应丢失后，重试仍使用原名称。若事件已存在，即视为送达。`status.deniedMembers` 记录当前 `status.denialVersion` 下已送达事件的成员，`status.denialOnDelete` 区分删除和禁用。断连相关事件仍由常规事件记录器发送，可能被合并。
 
 ## 轮换 Operator 密码
 

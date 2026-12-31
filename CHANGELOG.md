@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.1.0-preview.8 - 2027-01-01
+
+### Upgrade from preview.7
+
+1. Apply the preview.8 `ValkeyUser` CRD first. Verify that its status schema includes `denialVersion`, `denialOnDelete`, `deniedMembers` and `pendingDenials`. The old schema can discard pending audit records.
+2. Update manager RBAC before rollout. Grant `list` on `endpointslices.discovery.k8s.io` and verify `create` on core API `events` in every managed namespace.
+3. Roll out the preview.8 manager and wait for all replicas. Verify the separate `valkey-tool` image also uses preview.8. Check `manager.image.digest`, `--valkey-tool-image` and `VALKEY_TOOL_IMAGE` (Helm `manager.env`). Existing Jobs and Pods keep their images. Webhook rules and the tool contract are unchanged.
+4. Check `Ready`, `Degraded` and `ReadServiceAvailable` on each topology. Verify that `ValkeyUser.status.pendingDenials` drains and collect denial Events before they expire.
+
+### Fixed
+
+- On disable or deletion, each `ValkeyUser` records a named `AclAuthenticationDenied` Event per verified data member and revocation version. It records when the live ACL confirmed denial of new logins, independently of session disconnection. A delayed Secret projection can still allow logins until the member reloads the file. A test delayed projection by about 86.7 seconds on one Pod. Manual in-memory ACL changes can be overwritten by a reload.
+- Pending deliveries survive manager restarts and lost responses. An Event API outage can grow the backlog, delay `appliedRevision` with `AclEventPending` and hold the deletion finalizer even after access is revoked. Export Events for longer retention.
+- Cluster and Sentinel report `Ready` only after an EndpointSlice publishes a ready endpoint for a verified replica in the intended read pool. At zero readers, retirement waits for a published core replica endpoint. `AwaitingReadEndpoint` indicates publication is still pending. Proxies may take longer to route traffic.
+
 ## 0.1.0-preview.7 - 2026-12-31
 
 ### Upgrade from preview.6

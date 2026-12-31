@@ -82,7 +82,18 @@ Check the member and confirmation time on these `ValkeyUser` events.
 | `AclSessionsAbsent` | During deletion, `CLIENT KILL USER` reported a missing user. On the same connection, `ACL GETUSER` and `CLIENT LIST` confirmed the account and its sessions were absent. |
 | `AclAuthenticationDenied` | The observed ACL matched the disabled or removed account state. The operator infers login denial from the ACL without attempting an application login. |
 
-These observations apply to one member at a time. Secret projection delays and unreachable members can postpone verification and keep deletion pending. With disconnection disabled, existing sessions may remain open.
+### Audit a disable or deletion
+
+Look for one `AclAuthenticationDenied` Event per `ValkeyUser` UID, `userVersion` and verified data `member`, even with `disconnectOnRevoke: false`. Existing sessions can remain open in that case. Members can converge at different times. A denial on one member says nothing about the others or about later changes to that member’s ACL.
+
+- `userVersion` is the first resource version the controller observed for this disabled generation or deletion. Status writes keep that identity. Deleting an already disabled user starts a separate record even if the generation stays the same.
+- `aclSecretVersion` identifies the internal ACL Secret checked against the live ACL. `confirmedAt` is the member observation time. The change may have taken effect earlier and the Event may arrive later.
+
+**Allow for Secret projection and reload.** In a test that delayed the last Pod's Secret projection to about 86.7 seconds, the old credentials still worked after the file arrived, until the next reload. Actual delays vary. A stale or unreachable member can hold up verification and deletion.
+
+Use `ValkeyUser` for ACL changes. Direct `ACL SETUSER` or `ACL DELUSER` changes affect memory only and can leave members with different permissions. An `ACL LOAD` or restart can undo them and restore access from a stale file. If access must stop immediately, isolate the affected clients while you verify revocation.
+
+The controller saves each confirmation in [`status.pendingDenials`](operations.md#check-pending-denial-events) before creating a named core API Event. Retries use the same name after a restart or lost response. An existing Event counts as delivered. `status.deniedMembers` tracks delivery for the current `status.denialVersion`, and `status.denialOnDelete` distinguishes deletion from disablement. Session Events use the regular recorder and may be aggregated.
 
 ## Rotate the operator password
 

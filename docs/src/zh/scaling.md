@@ -27,15 +27,18 @@ kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reade
 Cluster 和 Sentinel 在 `Fixed` 和 `HpaDelegated` 两种模式下采用相同的读 Service 切换流程。
 
 - 从零扩容时，读 Service 继续选择已验证的核心副本。至少一个只读副本必须已就绪，正在跟随已确认的主节点，复制链路正常且同步已完成。Operator 在后续观测中确认该 Pod 已带有提供服务所需的标签后，才切换选择器。
-- 缩至零时，Operator 保留仍通过验证的只读副本，直到选择器能匹配已验证的核心副本。Operator 切换 Service，再次确认选择器已指向核心副本，随后撤下只读副本的服务标签并回收 Pod。不可达的只读副本会立即退出服务，但可能延迟驱逐。此时即使 `status.readReplicas` 仍大于零，读 Service 也可能已切回核心副本。
+- 缩至零时，已验证的核心副本带上服务标签后，Operator 就会切换选择器。只有再次确认选择器已指向核心副本，且已有核心副本端点发布后，才会撤下待回收且仍通过验证的只读副本的服务标签。等待期间可能显示 `AwaitingCoreReplicaEndpoint`。不可达的只读副本会失去服务标签，但可能延迟驱逐。即使 `status.readReplicas` 仍大于零，读 Service 也可能已切回核心副本。
 
-查看 `status.conditions` 中的 `ReadServiceAvailable`，确认本轮观测到的选择器是否匹配已验证且就绪的副本。Kubernetes 此时可能还在更新 EndpointSlice。
+`ReadServiceAvailable=True` 表示当前读 Service 选择器至少匹配一个已验证且就绪的副本，且该 Service 拥有的 EndpointSlice 已发布对应端点。EndpointSlice 须提供名为 `valkey` 的 TCP 6379 端口。端点的命名空间、名称、UID 和 IP 须与 Pod 一致，且须满足 `ready: true`，不能标记为 `terminating: true` 或 `serving: false`。仍指向旧 Service 或旧 Pod UID 的记录不计入。
+
+从首次启动开始，拓扑都要等目标副本池发布符合条件的端点后才会报告 `Ready`。切换期间原副本池可能仍可用。选择器和 EndpointSlice 分别更新，读服务可能短暂中断。发布端点无法保证所有端点都可用，也无法证明每个节点的 kube-proxy 或其他代理已完成更新。客户端应能重试并重新连接。
 
 | 原因 | 观测结果 |
 | --- | --- |
-| `ServingCore` 或 `ServingReaders` | 读服务的选择器已匹配目标副本池。 |
-| `AwaitingReader` 或 `AwaitingCoreReplica` | 原副本池继续提供读服务，等待目标副本满足选择条件。 |
-| `SwitchingToReaders` 或 `SwitchingToCore` | 目标副本已满足选择条件，下一轮将确认选择器变更。 |
+| `ServingCore` 或 `ServingReaders` | 目标副本池已有通过验证的读端点。 |
+| `AwaitingReader` 或 `AwaitingCoreReplica` | 原副本池仍有通过验证的端点，正在等待目标副本满足选择条件。 |
+| `SwitchingToReaders` 或 `SwitchingToCore` | 正在等待确认选择器已切换至目标副本池。 |
+| `AwaitingReadEndpoint` | 选择器已匹配，但尚无已发布的端点通过检查。 |
 | `NoVerifiedReplica` | 暂无已验证且带有服务标签的副本。 |
 | `UnsafeTopology` | Operator 无法确认流量安全。槽位归属冲突或 Sentinel 失去共识时，两个 Service 都可能暂时没有端点。 |
 

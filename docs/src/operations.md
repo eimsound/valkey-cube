@@ -13,9 +13,29 @@ Compare `status.observedGeneration` with `metadata.generation`. Read the reasons
 
 For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
 
-For read traffic, check [`ReadServiceAvailable`](scaling.md#scale-readers) and the read Service's EndpointSlices. A reader count of zero is normal when core replicas serve reads. During a handoff, check the condition's reason to see which pool the operator is waiting for.
+If `Ready=False` and `Progressing` reports `AwaitingReadEndpoint`, compare [`ReadServiceAvailable`](scaling.md#scale-readers) with the read Service selector and EndpointSlices. A reader count of zero is normal when core replicas serve reads.
+
+```sh
+kubectl get service prod-cluster-vkc-read -o yaml
+kubectl get endpointslices -l kubernetes.io/service-name=prod-cluster-vkc-read -o yaml
+```
+
+For Sentinel use `<name>-vks-read`. Check the Service owner UID, Pod UID and IP, port and endpoint conditions. If the manager logs a forbidden list request, check its `list` permission on `endpointslices.discovery.k8s.io`. If the endpoint is published but reads fail, test from the client network and check proxy updates.
 
 If Sentinel reports `AwaitingSentinelQuorum`, check that the remaining voters can reach one another without the voter due for reset. If `spec.quorum` requires every voter, stale entries can trigger `SentinelCleanupDeferred` even with `Ready=True`. Check the `Degraded` message before intervening. A manual `SENTINEL RESET` also clears peer discovery and can interrupt quorum.
+
+### Check pending denial Events
+
+```sh
+kubectl get vku app-reader -o yaml
+kubectl get events --field-selector involvedObject.kind=ValkeyUser,reason=AclAuthenticationDenied -o yaml
+```
+
+If ACLs have converged but Event creation fails, a disabled user stays at `Ready=False` with reason `AclEventPending`. The controller waits for delivery before advancing `status.appliedRevision` or removing a deleting user’s finalizer. ACL changes can still proceed. Pending records survive re-enablement and deletion requests, so repeated changes during a prolonged outage can grow `status.pendingDenials` toward the API object size limit.
+
+Check manager logs for `Will retry AclAuthenticationDenied`. Restore API access and permission to create core Events, limit further changes and watch the backlog drain. Leave status and finalizers intact. Compare [member confirmations](security.md#verify-revocation) by UID and version.
+
+Kubernetes retains Events for a limited time. Export them before the cluster's retention period expires. The controller does not recreate acknowledged Events after expiry. User status tracks delivery and disappears on deletion.
 
 ### When a topology step fails
 
