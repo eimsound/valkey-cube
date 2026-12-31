@@ -17,6 +17,8 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 任选一种方式安装 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。
 
+仓库中的 Helm Chart 和 Kustomize 清单为每个管理器请求 `64Mi` 内存，上限为 `256Mi`。一次 k3s 测试中，管理器内存峰值达到 127.52 MiB，距 preview.4 发布包的 `128Mi` 上限仅剩 0.48 MiB。使用 preview.4 时，可在下方 Helm 命令末尾加上 `--set manager.resources.limits.memory=256Mi`，或先下载 `install.yaml`，将管理器容器的 `resources.limits.memory` 改为 `256Mi` 后再应用。
+
 ### 使用 Helm 安装
 
 从 GHCR 安装 OCI 格式的 Helm Chart。默认配置需要 cert-manager 为 Webhook 签发证书。

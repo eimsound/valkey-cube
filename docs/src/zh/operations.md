@@ -104,4 +104,6 @@ kubectl get vkc prod-cluster -w
 
 在 `spec.storage.retentionPolicy` 中，`whenScaled` 控制缩容时的卷处理，`whenDeleted` 控制删除拓扑时的卷处理，`whenReplaced` 控制替换卷时如何处理旧卷。三项均默认为 `Retain`，也可设为 `Delete`。投票节点可单独设置 `spec.sentinelStorage.retentionPolicy`。操作进行期间，Webhook 会拒绝将保留策略改为 `Delete`。设置 `whenDeleted: Retain` 时，Operator 不会在 PVC 上设置级联删除的所有者引用。
 
-`ValkeyBackup.spec.ttlSeconds` 指定备份完成后多久删除记录，默认不设置，最小值为 3600 秒。`artifactRetentionPolicy` 默认为 `Retain`。选用 `Delete` 时，删除备份记录也会触发对应 S3 前缀下的对象或快照删除。清理定时备份记录时也适用此策略。管理器的 `--backup-job-ttl-seconds` 单独控制已结束 Job 的保留时间。
+`ValkeyBackup.spec.ttlSeconds` 指定备份完成后多久删除记录，默认不设置，最小值为 3600 秒。`artifactRetentionPolicy` 默认为 `Retain`。选用 `Delete` 时，删除备份记录也会触发对应 S3 前缀下的对象或快照删除。清理定时备份记录时也适用此策略。
+
+管理器默认不为备份 Job 设置 TTL。使用 `EphemeralPvc` 时，每个保留的备份 Pod 仍会占用暂存磁盘。若要清理已结束的 Job 和 Pod，同时保留备份记录和 S3 对象，可在管理器参数中追加 `--backup-job-ttl-seconds=3600`。此例预留一小时供控制器验证结果和运维人员查看日志。TTL 过短可能导致 Job 在验证前就被删除。通过 Helm 设置 `manager.args` 时，请一并保留原有参数。

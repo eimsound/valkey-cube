@@ -14,6 +14,8 @@ kubectl create secret generic backup-s3-creds --from-file=accessKeyId --from-fil
 
 备份 Job 的所有分片共用一个暂存卷。容量须能容纳全部 RDB 文件和清单。`spec.destination.spool` 默认为 `storageType: EmptyDir` 和 `sizeLimit: 20Gi`。需要临时 `ReadWriteOncePod` 卷时，选择 `EphemeralPvc` 并指定 `storageClassName`。`maxBytes` 限制单个分片的采集大小，默认取 `sizeLimit` 换算后的字节数。显式设置时最小为 1048576 字节。
 
+使用 `EphemeralPvc` 时，`ReadWriteOncePod`（RWOP）PVC 归 Pod 所有。备份结束后，只要 Job 和 Pod 仍保留，暂存卷就会继续占用磁盘空间。估算容量时须计入所有保留的 Pod，包括失败的任务。Pod 删除后，Kubernetes 会回收 PVC，是否删除底层磁盘取决于卷的回收策略。可通过[设置 `--backup-job-ttl-seconds`](operations.md)控制占用时长。
+
 ## 创建 RDB 备份
 
 将以下资源保存为 `backup.yaml`。备份的 `spec` 创建后不能修改，每次运行须使用新名称。

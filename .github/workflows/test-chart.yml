@@ -23,6 +23,9 @@ jobs:
       - name: Lint chart
         run: helm lint dist/chart --strict
 
+      - name: Check manager resources in Helm and Kustomize
+        run: /usr/bin/python3 Tests/test_manager_resources.py
+
       - name: Render default installation
         run: |
           helm template valkey-cube dist/chart --namespace valkey-cube-system > default.yaml

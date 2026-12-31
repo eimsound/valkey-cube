@@ -4,6 +4,8 @@
 
 在管理器镜像内运行 `/manager --help` 或 `/manager -h`。带值参数支持 `--flag value` 和 `--flag=value` 两种写法。单独写布尔开关表示 `true`，关闭时使用 `=false`。参数无效时退出码为 2。
 
+仓库中的 Helm Chart 默认给管理器请求 `64Mi` 内存，上限为 `256Mi`。可根据每个副本在协调期间的内存峰值调整 `manager.resources.requests.memory` 和 `manager.resources.limits.memory`。这两项仅作用于管理器容器。
+
 下表列出程序默认值。[默认部署](getting-started.md)会启用选主，将指标接口绑定到 `:8443`，并把 Webhook 证书挂载到 `/tmp/k8s-webhook-server/serving-certs`。
 
 | 参数 | 默认值 | 用途 |

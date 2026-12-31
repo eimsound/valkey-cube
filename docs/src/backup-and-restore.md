@@ -14,6 +14,8 @@ Set `spec.destination.s3.bucket` and `credentialsSecretName`. The default region
 
 The backup Job shares one spool across all captures. Budget for the sum of all RDB sizes plus the manifest. `spec.destination.spool` defaults to `storageType: EmptyDir` and `sizeLimit: 20Gi`. Choose `EphemeralPvc` with `storageClassName` for a temporary `ReadWriteOncePod` claim. `maxBytes` limits each capture and defaults to the byte value of `sizeLimit`. An explicit limit must be at least 1048576 bytes.
 
+With `EphemeralPvc`, the Pod owns the `ReadWriteOncePod` (RWOP) claim. While the completed Job and its Pod remain, the spool still occupies disk space. Budget for every retained Pod, including failed runs. When Kubernetes deletes the Pod, it garbage-collects the claim. The volume’s reclaim policy determines whether the underlying disk is deleted. Use [`--backup-job-ttl-seconds`](operations.md#retain-volumes-and-backups) to limit how long Kubernetes keeps finished Jobs.
+
 ## Capture an RDB backup
 
 Save the following resource as `backup.yaml`. The backup spec is immutable. Give each run a new name.

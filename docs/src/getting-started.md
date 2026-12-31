@@ -17,6 +17,8 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 Choose one method to install all six CRDs, permissions, the manager Deployment and the admission webhook.
 
+The chart and Kustomize manifests in this checkout request `64Mi` of memory per manager and set a `256Mi` limit. A k3s run peaked at 127.52 MiB, leaving only 0.48 MiB under the `128Mi` limit in the preview.4 artifacts. To use the higher limit with preview.4, add `--set manager.resources.limits.memory=256Mi` to the Helm command or change the manager container’s `resources.limits.memory` in a local copy of `install.yaml` before applying it.
+
 ### Install with Helm
 
 Install the OCI chart from GHCR. The default chart requires cert-manager for the webhook.

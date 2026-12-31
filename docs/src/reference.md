@@ -4,6 +4,8 @@
 
 Run `/manager --help` or `/manager -h` in the manager image. Value options accept `--flag value` or `--flag=value`. A bare boolean flag means `true`. Use `=false` to switch it off. Invalid options exit with code 2.
 
+The repository chart sets the manager’s memory request to `64Mi` and limit to `256Mi`. Override them with `manager.resources.requests.memory` and `manager.resources.limits.memory`. Size each replica for peak usage during reconciliation. These settings apply only to the manager container.
+
 The table lists binary defaults. The [default deployment](getting-started.md) enables leader election, binds metrics to `:8443` and mounts webhook certificates at `/tmp/k8s-webhook-server/serving-certs`.
 
 | Option | Default | Effect |
