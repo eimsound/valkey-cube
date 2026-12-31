@@ -19,7 +19,8 @@ public sealed class BackupRestoreTemplateTests
     private const string Manifest = "/spool/" + BackupManifestFileName;
     private static readonly string Version = ContractVersion.ToString(CultureInfo.InvariantCulture);
     private static readonly BackupShardTarget First = new("7", "cache-7", 6379, [new(0, 9), new(50, 99)], "peer.example");
-    private static readonly BackupShardTarget Second = new("2", "cache-2", 6379, []);
+    private static readonly BackupShardTarget Second = new("2", "cache-2", 6379, [new(10, 49), new(100, 16383)]);
+    private static readonly BackupShardTarget SingleShard = First with { Slots = [new(0, 16383)] };
     private static readonly string[] S3Args = [S3BucketFlag, "bucket", S3EndpointFlag, "https://storage.example",
         S3RegionFlag, "region", S3PrefixFlag, Prefix, S3ForcePathStyleFlag, "true", S3CredentialsFileFlag, "/etc/valkey-s3"];
 
@@ -122,10 +123,11 @@ public sealed class BackupRestoreTemplateTests
             UsernameFlag, InternalUsers.Backup, PasswordFileFlag, "/etc/valkey-backup-auth/" + InternalUsers.Backup,
             ValkeyVersionFlag, "9.2.2", MaxBytesFlag, "21474836480", ShardIdFlag, "7",
             SlotsFlag, "0-9,50-99", RdbPathFlag, "/spool/7.rdb", ManifestPathFlag, Manifest,
-            BackupUidFlag, "backup-uid", TargetUidFlag, target.Uid, TlsCaFlag, "/etc/valkey-tls/ca.crt",
+            BackupUidFlag, "backup-uid", TargetUidFlag, target.Uid, SourceTopologyFlag, ClusterTopology,
+            ExpectedShardCountFlag, "2", TlsCaFlag, "/etc/valkey-tls/ca.crt",
             TlsServerNameFlag, "peer.example", TlsCertFlag, "/etc/valkey-tls/tls.crt", TlsKeyFlag, "/etc/valkey-tls/tls.key"],
             pod.InitContainers[0].Args);
-        Assert.DoesNotContain(SlotsFlag, pod.InitContainers[1].Args);
+        Assert.Contains("10-49,100-16383", pod.InitContainers[1].Args);
         Assert.Contains("cache-2", pod.InitContainers[1].Args);
 
         var verify = pod.InitContainers.Last();
@@ -146,6 +148,19 @@ public sealed class BackupRestoreTemplateTests
         AssertS3(pod, upload);
     }
 
+    [Fact]
+    public void SentinelCaptureDeclaresOneShardWithoutSlots()
+    {
+        var target = Target(false);
+        var backup = Backup();
+        backup.Spec!.TargetRef.Kind = ValkeyTargetKinds.ValkeySentinel;
+        var job = BackupJobBuilder.Build(target, backup, [Second with { Slots = [] }], "9.2.2", Prefix);
+        var args = job.Spec!.Template!.Spec!.InitContainers![0].Args!;
+        Assert.Equal(SentinelTopology, args[args.IndexOf(SourceTopologyFlag) + 1]);
+        Assert.Equal("1", args[args.IndexOf(ExpectedShardCountFlag) + 1]);
+        Assert.DoesNotContain(SlotsFlag, args);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -157,7 +172,7 @@ public sealed class BackupRestoreTemplateTests
         var backup = Backup();
         backup.Spec!.Destination.S3 = new() { Bucket = "bucket" };
         backup.Spec.Destination.Spool = new() { StorageType = "EphemeralPvc", StorageClassName = "fast", SizeLimit = "10G", MaxBytes = 1234567 };
-        var job = BackupJobBuilder.Build(target, backup, [Second], "9.2.2", Prefix, "custom:1");
+        var job = BackupJobBuilder.Build(target, backup, [SingleShard], "9.2.2", Prefix, "custom:1");
         var pod = job.Spec!.Template!.Spec!;
         var claim = pod.Volumes!.Single(v => v.Name == "spool").Ephemeral!.VolumeClaimTemplate!.Spec!;
         Assert.Equal("fast", claim.StorageClassName);
@@ -195,7 +210,7 @@ public sealed class BackupRestoreTemplateTests
     {
         var backup = Backup();
         backup.Spec!.Destination.Spool = new() { SizeLimit = quantity };
-        var request = BackupJobBuilder.Build(Target(), backup, [First], "9.2.2", Prefix);
+        var request = BackupJobBuilder.Build(Target(), backup, [SingleShard], "9.2.2", Prefix);
         var pod = KubeJsonSerializer.Deserialize<V1Job>(KubeJsonSerializer.Serialize(request))!.Spec.Template.Spec;
         var args = pod.InitContainers[0].Args;
         Assert.Equal(expected.ToString(CultureInfo.InvariantCulture), args[args.IndexOf(MaxBytesFlag) + 1]);
@@ -211,14 +226,15 @@ public sealed class BackupRestoreTemplateTests
         Assert.Throws<OverflowException>(() => BackupJobBuilder.ParseKubernetesQuantityBytes("8Ei"));
         Assert.Throws<FormatException>(() => BackupJobBuilder.ParseKubernetesQuantityBytes("3GiB"));
         Assert.Throws<ArgumentException>(() => Build());
-        Assert.Throws<ArgumentException>(() => Build(First, First));
-        Assert.Throws<ArgumentException>(() => Build(First with { ShardId = "../foo" }));
-        Assert.Throws<ArgumentException>(() => Build(First with { ShardId = "" }));
-        backup.Spec!.Destination.S3!.CredentialsSecretName = target.Names.Acl;
         Assert.Throws<ArgumentException>(() => Build(First));
+        Assert.Throws<ArgumentException>(() => Build(First, Second with { ShardId = First.ShardId }));
+        Assert.Throws<ArgumentException>(() => Build(SingleShard with { ShardId = "../foo" }));
+        Assert.Throws<ArgumentException>(() => Build(SingleShard with { ShardId = "" }));
+        backup.Spec!.Destination.S3!.CredentialsSecretName = target.Names.Acl;
+        Assert.Throws<ArgumentException>(() => Build(SingleShard));
         backup.Spec.Destination.S3 = S3();
         backup.Status = new() { TargetUid = "stale" };
-        Assert.Throws<ArgumentException>(() => Build(First));
+        Assert.Throws<ArgumentException>(() => Build(SingleShard));
     }
 
     [Fact]
@@ -226,7 +242,7 @@ public sealed class BackupRestoreTemplateTests
     {
         var backup = Backup();
         var name = backup.Metadata.Name = "long." + new string('a', 248);
-        var job = BackupJobBuilder.Build(Target(), backup, [First], "9.2.2", Prefix);
+        var job = BackupJobBuilder.Build(Target(), backup, [SingleShard], "9.2.2", Prefix);
         Assert.Equal(WorkloadNaming.BackupJob(name, backup.Metadata.Uid), job.Name);
         Assert.Matches("^[a-z0-9-]{1,63}$", job.Name);
         Assert.NotEqual(job.Name, WorkloadNaming.BackupJob(name, "other-uid"));

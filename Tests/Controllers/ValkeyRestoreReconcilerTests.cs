@@ -44,6 +44,7 @@ public sealed class ValkeyRestoreReconcilerTests
             {
                 Phase = "Succeeded",
                 TargetUid = f.SourceTarget,
+                ShardCount = 3,
                 ManifestSha256 = Digest,
                 ManifestPath = "daily/backup/backup-manifest.json"
             };
@@ -137,6 +138,59 @@ public sealed class ValkeyRestoreReconcilerTests
         await f.Run(f.Restore, "restore", 3);
         Assert.Equal("InvalidManifestSource", (await f.Read<ValkeyRestore>("restore")).Status!.Conditions![0].Reason);
         Assert.Null(f.Prefix);
+    }
+
+    [Theory]
+    [InlineData(true, 3)]
+    [InlineData(true, 2)]
+    [InlineData(false, 3)]
+    public async Task MissingWholeShardFailsBeforeLockOrDataCreation(bool external, int declaredCount)
+    {
+        using var f = new PeripheralFixture(Destination());
+        await Create(f, external);
+        await f.F.Start();
+        f.ModifyManifest = m => m with { ExpectedShardCount = declaredCount, Shards = [m.Shards[0], m.Shards[2]] };
+        await AssertRejected(f);
+    }
+
+    [Fact]
+    public async Task ReferencedBackupCountMustMatchEvenWithFullSlotCoverage()
+    {
+        using var f = new PeripheralFixture(Destination());
+        await Create(f, false);
+        await f.F.Start();
+        f.ModifyManifest = m => m with
+        {
+            ExpectedShardCount = 2,
+            Shards = [m.Shards[0], m.Shards[1] with { Slots = [new(5462, 16383)] }]
+        };
+        await AssertRejected(f);
+    }
+
+    [Fact]
+    public async Task ExternalSentinelCannotStandInForCluster()
+    {
+        using var f = new PeripheralFixture(Destination());
+        await Create(f, true);
+        await f.F.Start();
+        f.ModifyManifest = m => m with
+        {
+            SourceTopology = ValkeyToolContract.SentinelTopology, ExpectedShardCount = 1,
+            Shards = [m.Shards[0] with { Slots = [] }]
+        };
+        await AssertRejected(f);
+    }
+
+    private static async Task AssertRejected(PeripheralFixture f)
+    {
+        await f.Run(f.Restore, "restore", 4);
+        var status = (await f.Read<ValkeyRestore>("restore")).Status!;
+        Assert.Equal("Failed", status.Phase);
+        Assert.Equal("InvalidManifest", status.Conditions![0].Reason);
+        Assert.Null(status.VerifiedManifestSha256);
+        Assert.Null((await f.F.Cluster()).Status?.Operation);
+        Assert.Empty(await f.Client.ListAsync<V1Pod>());
+        Assert.Empty(await f.Client.ListAsync<V1PersistentVolumeClaim>());
     }
 
     [Theory]

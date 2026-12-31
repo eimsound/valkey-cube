@@ -83,29 +83,12 @@ public sealed class S3ArtifactStore : IDisposable
 
     private void ValidateManifest(BackupManifest manifest)
     {
-        if (manifest.ContractVersion != ValkeyToolContract.ContractVersion || manifest.Shards.Count == 0 ||
-            string.IsNullOrWhiteSpace(manifest.BackupUid) || string.IsNullOrWhiteSpace(manifest.TargetUid))
-            throw new InvalidDataException("Invalid backup manifest");
-        HashSet<string> ids = [];
+        if (!manifest.HasCompleteCoverage()) throw new InvalidDataException("Invalid or incomplete backup manifest");
         HashSet<string> keys = [];
-        bool[] assigned = new bool[16384];
         foreach (var shard in manifest.Shards)
-        {
-            if (shard is null || string.IsNullOrWhiteSpace(shard.ShardId) || !ids.Add(shard.ShardId) ||
-                !keys.Add(ArtifactKey(shard)) || shard.Offset < 0 || shard.ReplicationId.Length != 40 ||
+            if (!keys.Add(ArtifactKey(shard)) || shard.Offset < 0 || shard.ReplicationId.Length != 40 ||
                 !shard.ReplicationId.All(char.IsAsciiHexDigit))
                 throw new InvalidDataException("Invalid or duplicate shard");
-            foreach (var range in shard.Slots)
-            {
-                if (range.Start < 0 || range.End >= assigned.Length || range.Start > range.End)
-                    throw new InvalidDataException("Invalid slot range");
-                for (int slot = range.Start; slot <= range.End; slot++)
-                {
-                    if (assigned[slot]) throw new InvalidDataException("Overlapping slot ranges");
-                    assigned[slot] = true;
-                }
-            }
-        }
     }
 
     public async Task<UploadedBackupResult> UploadBackupAsync(BackupManifest manifest,

@@ -43,9 +43,11 @@ public sealed class ValkeyToolCliTests : IDisposable
         return stdout.ToString().Trim();
     }
 
-    private string[] Capture(string endpoint, string shard = "s0", string limit = "1048576") =>
+    private string[] Capture(string endpoint, string shard = "s0", string limit = "1048576",
+        string topology = SentinelTopology, string expected = "1") =>
         ["capture", VersionFlag, "1", EndpointFlag, endpoint, ShardIdFlag, shard, MaxBytesFlag, limit,
-            RdbPathFlag, Rdb(shard), ManifestPathFlag, Manifest, BackupUidFlag, "b", TargetUidFlag, "t"];
+            RdbPathFlag, Rdb(shard), ManifestPathFlag, Manifest, BackupUidFlag, "b", TargetUidFlag, "t",
+            SourceTopologyFlag, topology, ExpectedShardCountFlag, expected];
 
     [Fact]
     public async Task HelpVersionAndInvalidArguments()
@@ -65,6 +67,8 @@ public sealed class ValkeyToolCliTests : IDisposable
             [SlotsFlag, "16384"], [SlotsFlag, "4-1"], [SlotsFlag, "3,"], [SlotsFlag, "-1"], [S3BucketFlag, "bucket"]
         }) await Run(Usage, [.. args, .. extra]);
         await Run(Usage, args[..^2]);
+        await Run(Usage, args[..^4]);
+        await Run(Usage, Capture("localhost:6379", expected: "0"));
         await Run(Usage, Capture("localhost:6379", limit: "0"));
         await Run(Usage, Capture("::1:6379"));
         await Run(Usage, Capture("example.com:65536"));
@@ -207,16 +211,21 @@ public sealed class ValkeyToolCliTests : IDisposable
     [Fact]
     public async Task CaptureUpsertsShardsAndRejectsConflictsBeforeWriting()
     {
+        string[] ClusterCapture(string host, string shard = "s0") =>
+            Capture(host, shard, topology: ClusterTopology, expected: "2");
         string password = Path.Combine(dir, "auth");
         File.WriteAllText(password, " pass  \r\n");
-        await Replicate(Success, host => [.. Capture(host), SlotsFlag, "10923,0-5460", UsernameFlag, "backup",
+        await Replicate(Success, host => [.. ClusterCapture(host), SlotsFlag, "10923-16383,0-5460", UsernameFlag, "backup",
             PasswordFileFlag, password], " pass  ");
-        await Replicate(Success, host => [.. Capture(host, "s1"), SlotsFlag, "5461-10922"]);
-        await Replicate(Success, host => [.. Capture(host), SlotsFlag, "10924,0-5460", ObjectKeyFlag, "s0.rdb"]);
+        await Replicate(Success, host => [.. ClusterCapture(host, "s1"), SlotsFlag, "5461-10922"]);
+        await Replicate(Success, host => [.. ClusterCapture(host), SlotsFlag, "10923-16383,0-5460", ObjectKeyFlag, "s0.rdb"]);
         var json = File.ReadAllText(Manifest);
         var manifest = JsonSerializer.Deserialize(json, ProtocolJsonContext.Default.BackupManifest)!;
+        Assert.Equal(ClusterTopology, manifest.SourceTopology);
+        Assert.Equal(2, manifest.ExpectedShardCount);
+        Assert.True(manifest.HasCompleteCoverage());
         Assert.Equal(["s0", "s1"], manifest.Shards.Select(s => s.ShardId));
-        Assert.Equal([new SlotRange(0, 5460), new SlotRange(10924, 10924)], manifest.Shards[0].Slots);
+        Assert.Equal([new SlotRange(0, 5460), new SlotRange(10923, 16383)], manifest.Shards[0].Slots);
         Assert.Equal(new SlotRange(5461, 10922), Assert.Single(manifest.Shards[1].Slots));
         foreach (var shard in manifest.Shards)
         {
@@ -224,12 +233,40 @@ public sealed class ValkeyToolCliTests : IDisposable
             Assert.Equal(42, shard.Offset);
             Assert.Equal(Snapshot(), File.ReadAllBytes(Path.Combine(dir, shard.ObjectKey)));
         }
-        var next = Capture("127.0.0.1:1", "s2");
-        await Run(Integrity, [.. next, SlotsFlag, "5460"]);
-        next[^1] = "wrong";
-        await Run(Integrity, next);
+        const string endpoint = "127.0.0.1:1";
+        await Run(Integrity, [.. ClusterCapture(endpoint, "s1"), SlotsFlag, "5460-10922"]);
+        await Run(Integrity, [.. ClusterCapture(endpoint, "s1"), SlotsFlag, "5462-10922"]);
+        await Run(Integrity, ClusterCapture(endpoint, "s2"));
+        await Run(Integrity, Capture(endpoint));
+        await Run(Integrity, Capture(endpoint, topology: ClusterTopology, expected: "3"));
         Assert.Equal(json, File.ReadAllText(Manifest));
         Assert.False(File.Exists(Rdb("s2")));
+    }
+
+    [Fact]
+    public async Task PartialCaptureCannotPublishOrRestoreEvenWhenRequestedShardExists()
+    {
+        await using var server = new S3Stub();
+        var s3 = S3(server, false);
+        await Replicate(Success, host => [.. Capture(host, topology: ClusterTopology, expected: "2"), SlotsFlag, "0-8191"]);
+        await Run(Integrity, Upload(s3));
+        Assert.Empty(server.Objects);
+
+        var json = File.ReadAllBytes(Manifest);
+        const string key = "/bucket/backup/" + BackupManifestFileName;
+        server.Objects[key] = json;
+        await Run(Integrity, Restore(s3, Convert.ToHexStringLower(SHA256.HashData(json)), false));
+        Assert.Equal(key, Assert.Single(server.Reads));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Spool)));
+        Assert.False(Directory.Exists(Data));
+
+        server.Objects.Clear();
+        await Replicate(Success, host => [.. Capture(host, "s1", topology: ClusterTopology, expected: "2"), SlotsFlag, "8192-16383"]);
+        var output = await Run(Success, Upload(s3));
+        var summary = JsonSerializer.Deserialize(output, ProtocolJsonContext.Default.ToolUploadSummary)!;
+        Assert.Equal(2, summary.ShardCount);
+        await Run(Success, Restore(s3, summary.ManifestSha256, false));
+        Assert.Equal(Snapshot(), File.ReadAllBytes(Path.Combine(Data, RdbFileName)));
     }
 
     [Fact]
@@ -477,7 +514,7 @@ public sealed class ValkeyToolCliTests : IDisposable
         bad[^1] ^= 1;
         File.WriteAllBytes(Rdb("s0"), bad);
         var shard = new ShardBackupArtifact("s0", "s0.rdb", bad.Length, Convert.ToHexStringLower(SHA256.HashData(bad)), Id, 1, []);
-        BackupManifest manifest = new(1, "b", "t", DateTimeOffset.UtcNow, [shard]);
+        BackupManifest manifest = new(ContractVersion, "b", "t", DateTimeOffset.UtcNow, SentinelTopology, 1, [shard]);
         File.WriteAllText(Manifest, JsonSerializer.Serialize(manifest, ProtocolJsonContext.Default.BackupManifest));
         var args = Upload(s3);
         if (OperatingSystem.IsLinux()) args[Array.IndexOf(args, ResultPathFlag) + 1] = "/dev/null";
@@ -498,7 +535,7 @@ public sealed class ValkeyToolCliTests : IDisposable
         foreach (string key in new[] { "../outside", "/absolute", "sub/../outside", "linked" })
         {
             var shard = new ShardBackupArtifact("s0", key, 6, new string('a', 64), Id, 1, []);
-            BackupManifest manifest = new(1, "b", "t", DateTimeOffset.UtcNow, [shard]);
+            BackupManifest manifest = new(ContractVersion, "b", "t", DateTimeOffset.UtcNow, SentinelTopology, 1, [shard]);
             File.WriteAllText(Manifest, JsonSerializer.Serialize(manifest, ProtocolJsonContext.Default.BackupManifest));
             await Run(Integrity, Upload(s3));
         }

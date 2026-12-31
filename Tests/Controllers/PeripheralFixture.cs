@@ -22,6 +22,7 @@ internal sealed class PeripheralFixture : IBackupArtifactStore, IDisposable
     internal readonly IReconciler Backup, User, Restore, Schedule;
     internal readonly List<string> Deleted = [];
     internal string? Prefix, Expected;
+    internal Func<BackupManifest, BackupManifest>? ModifyManifest;
     internal string SourceUid = "backup";
     internal string SourceTarget = "target";
     internal static readonly string Digest = new('a', 64);
@@ -78,7 +79,9 @@ internal sealed class PeripheralFixture : IBackupArtifactStore, IDisposable
         SlotRange[] ranges = [new(0, 5461), new(5462, 10922), new(10923, 16383)];
         var shards = ranges.Select((range, i) => new ShardBackupArtifact(i.ToString(), $"{i}.rdb", 100, Digest,
             new string('b', 40), 0, [range])).ToArray();
-        return Task.FromResult(new DownloadedManifestResult(new(1, SourceUid, SourceTarget, Clock.GetUtcNow(), shards), Digest));
+        var manifest = new BackupManifest(ValkeyToolContract.ContractVersion, SourceUid, SourceTarget, Clock.GetUtcNow(),
+            ValkeyToolContract.ClusterTopology, 3, shards);
+        return Task.FromResult(new DownloadedManifestResult(ModifyManifest?.Invoke(manifest) ?? manifest, Digest));
     }
 
     public Task DeleteBackupPrefixAsync(string ns, ValkeyS3DestinationSpec s3, string isolatedPrefix, CancellationToken ct)

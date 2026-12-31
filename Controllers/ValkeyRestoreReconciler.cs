@@ -104,6 +104,7 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         string? prefix;
         string? expected = spec.ExpectedManifestSha256;
         string? sourceTarget = null;
+        int? sourceShardCount = null;
         if (spec.BackupName != null)
         {
             var backup = await reader.ReadAsync<ValkeyBackup>(new(ns, spec.BackupName), ct);
@@ -117,7 +118,10 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
                 backup.Spec.Destination.S3 is not { } source || string.IsNullOrWhiteSpace(backup.Status.ManifestSha256))
                 return await Publish("Failed", "InvalidSourceBackup");
             s3 = source;
+            if (backup.Spec.TargetRef.Kind != workload.Names.Kind)
+                return await Publish("Failed", "InvalidSourceBackup");
             sourceTarget = backup.Status.TargetUid;
+            sourceShardCount = backup.Status.ShardCount;
             if (expected != null && !expected.Equals(backup.Status.ManifestSha256, StringComparison.OrdinalIgnoreCase))
                 return await Publish("Failed", "ManifestDigestMismatch");
             expected ??= backup.Status.ManifestSha256;
@@ -160,9 +164,10 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         if (expected != null && !expected.Equals(downloaded.ManifestSha256, StringComparison.OrdinalIgnoreCase) ||
             status.VerifiedManifestSha256 != null && status.VerifiedManifestSha256 != downloaded.ManifestSha256)
             return await Publish("Failed", "ManifestDigestMismatch");
-        if (manifest.ContractVersion != ValkeyToolContract.ContractVersion || manifest.Shards.Count < 1 ||
-            manifest.Shards.Count > (workload.Cluster?.Shards ?? 1) ||
-            status.SourceBackupUid != null && manifest.BackupUid != status.SourceBackupUid ||
+        if (!manifest.HasCompleteCoverage() || manifest.SourceTopology != workload.Names.BackupTopology ||
+            manifest.ExpectedShardCount > (workload.Cluster?.Shards ?? 1) ||
+            status.SourceBackupUid != null && (manifest.BackupUid != status.SourceBackupUid ||
+                manifest.ExpectedShardCount != sourceShardCount) ||
             sourceTarget != null && manifest.TargetUid != sourceTarget)
             return await Publish("Failed", "InvalidManifest");
         status.VerifiedManifestSha256 = downloaded.ManifestSha256;
@@ -216,7 +221,7 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
 
         var core = snapshot.Members.Values.Where(m => m.Tier == MemberTier.Core && m.PodReady && !m.PodTerminating).ToArray();
         staging |= core.Where(m => m.MemberId == 0).Select(m => m.ShardId).Distinct().Count() < (workload.Cluster?.Shards ?? 1);
-        var phase = staging ? "Staging" : snapshot.Cluster?.AssignedSlotCount == 16384 ||
+        var phase = staging ? "Staging" : snapshot.Cluster?.AssignedSlotCount == ValkeyToolContract.ClusterSlotCount ||
             snapshot.Sentinel?.ConsensusPrimaryMember is Observation<string>.Known ? "Verifying" : "Reassembling";
         return await Publish(phase, phase);
     }

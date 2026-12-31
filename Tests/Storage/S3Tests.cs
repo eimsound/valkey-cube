@@ -156,12 +156,14 @@ public sealed class S3Tests : IAsyncDisposable
     }
 
     private Task<UploadedBackupResult> Commit(ShardBackupArtifact artifact) => store.UploadBackupAsync(
-        new(1, "backup", "target", DateTimeOffset.UtcNow, [artifact]), new Dictionary<string, string> { ["shard"] = Source });
+        new(ValkeyToolContract.ContractVersion, "backup", "target", DateTimeOffset.UtcNow,
+            ValkeyToolContract.ClusterTopology, 1, [artifact]), new Dictionary<string, string> { ["shard"] = Source });
 
     [Fact]
     public async Task InvalidManifestCannotPublish()
     {
         var artifact = Artifact(256);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Commit(artifact with { Slots = [new(0, 16382)] }));
         await Assert.ThrowsAsync<InvalidDataException>(() => Commit(artifact with { Slots = [new(0, 10), new(10, 20)] }));
         await Assert.ThrowsAsync<InvalidDataException>(() => Commit(artifact with { ObjectKey = "backup-manifest.json" }));
         await Assert.ThrowsAsync<InvalidDataException>(() => Commit(artifact with { Slots = [new(100, 16384)] }));
@@ -192,7 +194,8 @@ public sealed class S3Tests : IAsyncDisposable
     {
         var first = Artifact(100) with { Slots = [new(0, 99)] };
         var second = first with { ShardId = "second", ObjectKey = "second.rdb", Slots = [new(100, 16383)] };
-        BackupManifest manifest = new(1, "backup", "target", DateTimeOffset.UtcNow, [first, second]);
+        BackupManifest manifest = new(ValkeyToolContract.ContractVersion, "backup", "target", DateTimeOffset.UtcNow,
+            ValkeyToolContract.ClusterTopology, 2, [first, second]);
         Dictionary<string, string> files = new() { ["shard"] = Source };
         await Assert.ThrowsAsync<ArgumentNullException>(() => store.UploadBackupAsync(manifest, null!));
         await Assert.ThrowsAsync<ArgumentException>(() => store.UploadBackupAsync(manifest, files));

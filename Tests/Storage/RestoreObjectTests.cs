@@ -26,7 +26,7 @@ public sealed class RestoreObjectTests : IDisposable
         var shard = new ShardBackupArtifact("0", "0.rdb", rdb.Length, Convert.ToHexStringLower(SHA256.HashData(rdb)),
             new string('a', 40), 0, []);
         server.Objects[Manifest] = JsonSerializer.SerializeToUtf8Bytes(
-            new(ContractVersion, "backup", "target", DateTimeOffset.UtcNow, [shard]), ProtocolJsonContext.Default.BackupManifest);
+            new(ContractVersion, "backup", "target", DateTimeOffset.UtcNow, SentinelTopology, 1, [shard]), ProtocolJsonContext.Default.BackupManifest);
         return rdb;
     }
 

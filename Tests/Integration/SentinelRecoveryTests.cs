@@ -65,7 +65,8 @@ public sealed class SentinelRecoveryTests
             var current = await f.F.Sentinel();
             return new(current, await new SentinelObserver(f.Client, probe).ObserveAsync(current));
         }
-        var input = new ColdRestoreInput("cold", new(1, "backup", "source", f.Clock.GetUtcNow(),
+        var input = new ColdRestoreInput("cold", new(ValkeyToolContract.ContractVersion, "backup", "source",
+            f.Clock.GetUtcNow(), ValkeyToolContract.SentinelTopology, 1,
             [new("0", "0.rdb", 100, PeripheralFixture.Digest, new string('a', 40), 100, [])]),
             new() { Bucket = "bucket" }, "prefix", PeripheralFixture.Digest, "restored");
         Assert.Equal(ExecutionStatus.Succeeded, await f.Coordinator.AcquireRestoreBarrierAsync(await Observe(), "restored", default));

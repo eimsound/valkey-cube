@@ -82,7 +82,8 @@ public sealed class CoordinatorTests
         });
         full = Observed(true);
         var shards = full.Shards.Select(s => new ShardBackupArtifact(s.ShardId.ToString(), "key", 1, "hash", "id", 1, s.Slots)).ToArray();
-        ColdRestoreInput input = new("restore", new(1, "backup", "source", Now, shards), new() { Bucket = "bucket" }, "prefix", "digest", "request");
+        ColdRestoreInput input = new("restore", new(ValkeyToolContract.ContractVersion, "backup", "source", Now,
+            ValkeyToolContract.ClusterTopology, 3, shards), new() { Bucket = "bucket" }, "prefix", "digest", "request");
         var ledger = full.SlotsByNativeId.ToDictionary();
         ledger[Node(0, 0).Name] = [new(10, 5461)];
         var missing = full with
@@ -142,7 +143,8 @@ public sealed class CoordinatorTests
         var fixture = new Fixture(sentinel: new() { Bootstrap = new() { RestoreName = "restore" } });
         var coord = new PeripheralOperationCoordinator(new(fixture.State, wire));
         Assert.Equal(Succeeded, await coord.AcquireRestoreBarrierAsync(await fixture.Snapshot(false), "request", ct));
-        ColdRestoreInput input = new("restore", new(1, "backup", "source", Now, [new("0", "key", 1, "hash", "id", 1, [])]),
+        ColdRestoreInput input = new("restore", new(ValkeyToolContract.ContractVersion, "backup", "source", Now,
+            ValkeyToolContract.SentinelTopology, 1, [new("0", "key", 1, "hash", "id", 1, [])]),
             new() { Bucket = "bucket" }, "prefix", "digest", "request");
         var root = await fixture.Client.GetAsync<ValkeySentinel>(Fixture.Key);
         Assert.Equal(ExecutionStatus.Blocked, await coord.VerifyColdRestoreDiffAndCompleteAsync(

@@ -30,7 +30,8 @@ public class ReplicaPersistenceTests
             ? throw new Resp3ServerException(new Resp3Value.SimpleError("ERR rewrite failed")) : Task.CompletedTask
     };
 
-    private static ColdRestoreInput RestoreInput() => new("restore", new(1, "backup", "source", Now, [new("0", "key", 1, "hash", "id", 1, [])]),
+    private static ColdRestoreInput RestoreInput() => new("restore", new(ValkeyToolContract.ContractVersion, "backup", "source", Now,
+            ValkeyToolContract.SentinelTopology, 1, [new("0", "key", 1, "hash", "id", 1, [])]),
         new() { Bucket = "bucket" }, "prefix", "digest", "request");
 
     [Theory]

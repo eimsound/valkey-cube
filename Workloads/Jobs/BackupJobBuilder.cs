@@ -31,8 +31,8 @@ public static class BackupJobBuilder
         podLabels.Remove(WorkloadLabels.TargetUid);
         if (backup.Spec!.Method != ValkeyBackupMethods.Rdb || backup.Spec.Destination.S3 is not { } s3)
             throw new ArgumentException("RDB backup requires an S3 destination", nameof(backup));
-        if (shards.Count == 0 || shards.DistinctBy(s => s.ShardId).Count() != shards.Count)
-            throw new ArgumentException("Expected a nonempty list of unique shards", nameof(shards));
+        if (!BackupCoverage.IsComplete(target.Names.BackupTopology, shards.Count, shards.Select(s => (s.ShardId, s.Slots))))
+            throw new ArgumentException("Invalid backup shard coverage", nameof(shards));
         var spool = backup.Spec.Destination.Spool ?? new();
         var maxBytes = spool.MaxBytes ?? ParseKubernetesQuantityBytes(spool.SizeLimit);
         var metadata = backup.Metadata;
@@ -56,7 +56,7 @@ public static class BackupJobBuilder
             volumes.Add(new() { Name = "tls", Secret = new() { SecretName = target.TlsSecret, DefaultMode = SecretMode, Items = items } });
         }
 
-        var init = shards.Select(shard => Capture(target, shard, metadata.Uid, valkeyVersion, maxBytes, toolImage)).ToList();
+        var init = shards.Select(shard => Capture(target, shard, shards.Count, metadata.Uid, valkeyVersion, maxBytes, toolImage)).ToList();
         init.Add(new()
         {
             Name = "verify-rdb",
@@ -117,7 +117,7 @@ public static class BackupJobBuilder
 
     private static string RdbPath(BackupShardTarget shard) => $"/spool/{shard.ShardId}.rdb";
 
-    private static ContainerApplyConfiguration Capture(WorkloadTarget target, BackupShardTarget shard, string backupUid,
+    private static ContainerApplyConfiguration Capture(WorkloadTarget target, BackupShardTarget shard, int shardCount, string backupUid,
         string valkeyVersion, long maxBytes, string? toolImage)
     {
         var host = shard.EndpointHost;
@@ -130,7 +130,8 @@ public static class BackupJobBuilder
         ];
         if (shard.Slots.Count > 0)
             args.AddRange([SlotsFlag, string.Join(',', shard.Slots.Select(r => FormattableString.Invariant($"{r.Start}-{r.End}")))]);
-        args.AddRange([RdbPathFlag, RdbPath(shard), ManifestPathFlag, Manifest, BackupUidFlag, backupUid, TargetUidFlag, target.Uid]);
+        args.AddRange([RdbPathFlag, RdbPath(shard), ManifestPathFlag, Manifest, BackupUidFlag, backupUid, TargetUidFlag, target.Uid,
+            SourceTopologyFlag, target.Names.BackupTopology, ExpectedShardCountFlag, shardCount.ToString(CultureInfo.InvariantCulture)]);
         List<VolumeMountApplyConfiguration> mounts = [
             new() { Name = "spool", MountPath = "/spool" },
             new() { Name = "capture-tmp", MountPath = "/tmp" },

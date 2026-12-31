@@ -10,7 +10,7 @@ namespace ValkeyCube.Planning;
 
 internal sealed partial class Planner
 {
-    private const int SlotCount = 16384;
+    private const int SlotCount = ValkeyToolContract.ClusterSlotCount;
 
     // Retiring shards may only appear in Orphans and the native ledger.
     private IReadOnlyList<SlotRange> Slots(ObservedMember member)
@@ -55,35 +55,26 @@ internal sealed partial class Planner
                 Add(new ClusterAddSlotsRangeStep(target.Name, target.Live!.NativeId!, batch.ToImmutableArray()), target);
         }
 
-        // S3 restores data files only. Snapshot restores and retries may already own some manifest slots.
-        var covered = new HashSet<int>();
-        for (int i = 0; i < backup?.Count; i++)
-        {
-            if (backup[i].Slots.Any(r => r.Start < 0 || r.End < r.Start || r.End >= SlotCount))
-                return Ambiguous("Invalid restore slot range");
-            var slots = Expand(backup[i].Slots).Order().ToArray();
-            foreach (int slot in slots)
-            {
-                if (!covered.Add(slot)) return Ambiguous("Overlapping restore slot ranges");
-                if (assigned.TryGetValue(slot, out var owner) && owner != primaries[i])
-                    return Ambiguous("Restored slot belongs to a different primary");
-            }
-            Assign(primaries[i], slots);
-        }
-        var available = Enumerable.Range(0, SlotCount).Where(slot => !covered.Contains(slot)).ToArray();
-        var targets = primaries;
         if (backup != null)
         {
-            var empty = primaries.Where((_, i) => i >= backup.Count || backup[i].Slots.Count == 0).ToArray();
-            if (backup.Count < shards.Length) targets = primaries.Skip(backup.Count).ToArray();
-            else if (empty.Length > 0) targets = empty;
+            // The verified manifest owns every slot. Extra primaries stay empty until scale-out.
+            for (int i = 0; i < backup.Count; i++)
+            {
+                var slots = Expand(backup[i].Slots).Order().ToArray();
+                foreach (int slot in slots)
+                    if (assigned.TryGetValue(slot, out var owner) && owner != primaries[i])
+                        return Ambiguous("Restored slot belongs to a different primary");
+                Assign(primaries[i], slots);
+            }
+            return null;
         }
-        // Partition the original difference, then subtract completed assignments. Retries keep the same boundaries.
+
+        // Partition before subtracting completed assignments so retries keep the same boundaries.
         int start = 0;
-        for (int i = 0; i < targets.Length; i++)
+        for (int i = 0; i < primaries.Length; i++)
         {
-            int count = Share(available.Length, targets.Length, i);
-            Assign(targets[i], available.Skip(start).Take(count));
+            int count = Share(SlotCount, primaries.Length, i);
+            Assign(primaries[i], Enumerable.Range(start, count));
             start += count;
         }
         return null;

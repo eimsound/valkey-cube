@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Protocol;
 
 namespace ValkeyCube.Workloads;
 
@@ -25,6 +26,7 @@ public sealed class WorkloadNaming
     public string Kind { get; }
     public string Name { get; }
     public bool IsCluster => Kind == ValkeyTargetKinds.ValkeyCluster;
+    internal string BackupTopology => IsCluster ? ValkeyToolContract.ClusterTopology : ValkeyToolContract.SentinelTopology;
     private string Prefix => IsCluster ? $"{Name}-vkc-" : $"{Name}-vks-";
 
     public WorkloadNaming(string kind, string name)

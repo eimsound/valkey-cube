@@ -82,11 +82,9 @@ internal static partial class StorageCommands
     public static async Task UploadAsync(UploadOptions options, TextWriter stdout, CancellationToken ct)
     {
         var manifest = await ValkeyToolCli.ReadManifestAsync(options.ManifestPath, ct);
+        if (!manifest.HasCompleteCoverage()) throw new InvalidDataException("Invalid or incomplete backup manifest");
         string directory = Path.GetDirectoryName(options.ManifestPath)!;
-        Dictionary<string, string> files = new(StringComparer.Ordinal);
-        foreach (var shard in manifest.Shards)
-            if (!files.TryAdd(shard.ShardId, ResolveObject(directory, shard.ObjectKey)))
-                throw new InvalidDataException("Duplicate shard ID");
+        var files = manifest.Shards.ToDictionary(s => s.ShardId, s => ResolveObject(directory, s.ObjectKey), StringComparer.Ordinal);
 
         using var store = OpenStore(options.S3, options.PartSize, options.MaxConcurrency);
         var uploaded = await store.UploadBackupAsync(manifest, files, ct);

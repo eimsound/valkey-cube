@@ -38,11 +38,12 @@ public sealed partial class PeripheralOperationCoordinator
         }
         if (snapshot.Cluster is not
             {
-                AssignedSlotCount: 16384, UnassignedSlotRanges.Count: 0, ConflictingSlots.Count: 0, Migrations.Count: 0,
+                AssignedSlotCount: ValkeyToolContract.ClusterSlotCount, UnassignedSlotRanges.Count: 0, ConflictingSlots.Count: 0, Migrations.Count: 0,
                 MaxClusterEpoch: Observation<long>.Known epoch
             } c) return null;
+        if (!BackupCoverage.IsComplete(ValkeyToolContract.ClusterTopology, c.Shards.Count,
+            c.Shards.Select(s => (s.ShardId.ToString(CultureInfo.InvariantCulture), s.Slots)))) return null;
         var fingerprint = new StringBuilder().Append(epoch.Value);
-        var covered = new bool[16384];
         foreach (var shard in c.Shards.OrderBy(s => s.ShardId))
         {
             if (shard.PrimaryMember is not Observation<string>.Known leader ||
@@ -50,17 +51,9 @@ public sealed partial class PeripheralOperationCoordinator
                 !shard.Slots.SequenceEqual(c.SlotsByNativeId.GetValueOrDefault(native, []))) return null;
             fingerprint.Append('|').Append(shard.ShardId).Append(':').Append(native);
             foreach (var range in shard.Slots)
-            {
-                if (range.Start < 0 || range.End >= covered.Length || range.Start > range.End) return null;
-                for (int i = range.Start; i <= range.End; i++)
-                {
-                    if (covered[i]) return null;
-                    covered[i] = true;
-                }
                 fingerprint.Append('/').Append(range.Start).Append('-').Append(range.End);
-            }
         }
-        return covered.All(v => v) ? Hash(fingerprint.ToString()) : null;
+        return Hash(fingerprint.ToString());
     }
 
     private IReadOnlyList<BackupShardSource>? Sources(ExecutionSnapshot snapshot, bool fallback)

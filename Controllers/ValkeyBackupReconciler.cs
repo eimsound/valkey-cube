@@ -247,9 +247,15 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
                     summary.ContractVersion != ValkeyToolContract.ContractVersion)) return await Fail("InvalidUploadSummary");
                 var verified = await artifacts.DownloadManifestAsync(ns, s3!, prefix, summary?.ManifestSha256, ct);
                 var manifest = verified.Manifest;
-                if (manifest.BackupUid != uid || manifest.TargetUid != target.Uid || manifest.Shards.Count != barrier.Sources.Count ||
-                    manifest.ContractVersion != ValkeyToolContract.ContractVersion ||
-                    summary != null && !verified.ManifestSha256.Equals(summary.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+                if (!manifest.HasCompleteCoverage() || manifest.SourceTopology != workload.Names.BackupTopology ||
+                    manifest.BackupUid != uid || manifest.TargetUid != target.Uid ||
+                    manifest.ExpectedShardCount != barrier.ShardSources.Count ||
+                    summary != null && (summary.ShardCount != manifest.ExpectedShardCount ||
+                        !verified.ManifestSha256.Equals(summary.ManifestSha256, StringComparison.OrdinalIgnoreCase)))
+                    return await Fail("InvalidManifest");
+                var artifactsById = manifest.Shards.ToDictionary(s => s.ShardId, StringComparer.Ordinal);
+                if (barrier.ShardSources.Any(s => !artifactsById.TryGetValue(s.ShardId, out var artifact) ||
+                    !artifact.Slots.SequenceEqual(s.Target.Slots)))
                     return await Fail("InvalidManifest");
                 status.ManifestPath = path;
                 status.ManifestSha256 = verified.ManifestSha256;

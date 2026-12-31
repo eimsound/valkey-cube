@@ -129,8 +129,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
                 string.IsNullOrWhiteSpace(input.ManifestSha256) || string.IsNullOrWhiteSpace(input.IsolatedS3Prefix) ||
                 string.IsNullOrWhiteSpace(input.S3.Bucket))
                 return new Blocked(AwaitingBootstrapRestore, "Awaiting verified restore artifacts");
-            if (input.Manifest.Shards.Count < 1 || input.Manifest.Shards.Count > (cluster?.Shards ?? 1))
-                return new Blocked(AwaitingBootstrapRestore, "Target cannot hold the backup shards");
+            if (!input.Manifest.HasCompleteCoverage() || input.Manifest.SourceTopology != names.BackupTopology ||
+                input.Manifest.ExpectedShardCount > (cluster?.Shards ?? 1))
+                return new Blocked(AwaitingBootstrapRestore, "Invalid or incompatible backup shard coverage");
         }
         if (BuildMembership() is { } blocked) return blocked;
         if (Barrier)

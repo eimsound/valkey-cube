@@ -62,6 +62,7 @@ public sealed class ValkeyBackupReconcilerTests
     [InlineData("epoch", false)]
     [InlineData("job", false)]
     [InlineData("manifest", false)]
+    [InlineData("wrongShard", false)]
     [InlineData("cancel", false)]
     public async Task RdbBarrierAndArtifactLifecycle(string outcome, bool delete)
     {
@@ -119,6 +120,8 @@ public sealed class ValkeyBackupReconcilerTests
         await f.Client.Status().UpdateAsync(job);
         if (outcome == "epoch") f.F.Wire.Epoch++;
         if (outcome == "manifest") f.SourceUid = "another";
+        if (outcome == "wrongShard")
+            f.ModifyManifest = m => m with { Shards = [m.Shards[0], m.Shards[1], m.Shards[2] with { ShardId = "7" }] };
         var result = await f.Run(f.Backup, "backup");
         var done = await f.Read<ValkeyBackup>("backup");
         Assert.Equal(outcome == "success" ? "Succeeded" : "Failed", done.Status!.Phase);

@@ -23,7 +23,8 @@ public static class ValkeyToolCli
                       {SubcommandCapture} {EndpointFlag} host:port {MaxBytesFlag} bytes {ShardIdFlag} id {RdbPathFlag} path
                         [{UsernameFlag} name {PasswordFileFlag} path] [{TlsCaFlag} bundle [{TlsCertFlag} cert {TlsKeyFlag} key] [{TlsServerNameFlag} name]]
                         [{ValkeyVersionFlag} version] [{IdleTimeoutSecondsFlag} seconds] [{TotalTimeoutSecondsFlag} seconds]
-                        [{SlotsFlag} ranges] [{ObjectKeyFlag} filename] [{ManifestPathFlag} path {BackupUidFlag} uid {TargetUidFlag} uid]
+                        [{SlotsFlag} ranges] [{ObjectKeyFlag} filename] [{ManifestPathFlag} path {BackupUidFlag} uid {TargetUidFlag} uid
+                        {SourceTopologyFlag} {ClusterTopology}|{SentinelTopology} {ExpectedShardCountFlag} count]
                       {SubcommandUpload} {ManifestPathFlag} path [{PartSizeFlag} bytes] [{MaxConcurrencyFlag} count] [{ResultPathFlag} path]
                       {SubcommandRestore} {ShardIdFlag} id {RdbPathFlag} spool {DataDirectoryFlag} path {AppendOnlyFlag} true|false [{ExpectedManifestSha256Flag} hash]
                     S3 options for upload and restore:
@@ -79,11 +80,7 @@ public static class ValkeyToolCli
     internal static async Task<BackupManifest> ReadManifestAsync(string path, CancellationToken ct)
     {
         await using var input = File.OpenRead(path);
-        var manifest = await JsonSerializer.DeserializeAsync(input, ProtocolJsonContext.Default.BackupManifest, ct);
-        if (manifest == null || manifest.ContractVersion != ContractVersion ||
-            string.IsNullOrWhiteSpace(manifest.BackupUid) || string.IsNullOrWhiteSpace(manifest.TargetUid) ||
-            manifest.Shards.Any(s => s == null))
-            throw new InvalidDataException("Invalid backup manifest");
-        return manifest;
+        return await JsonSerializer.DeserializeAsync(input, ProtocolJsonContext.Default.BackupManifest, ct)
+            ?? throw new InvalidDataException("Missing backup manifest");
     }
 }

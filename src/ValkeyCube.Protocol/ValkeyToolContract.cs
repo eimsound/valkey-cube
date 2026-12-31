@@ -39,6 +39,11 @@ public static class ValkeyToolContract
     public const string ManifestPathFlag = "--manifest-path";
     public const string BackupUidFlag = "--backup-uid";
     public const string TargetUidFlag = "--target-uid";
+    public const string SourceTopologyFlag = "--source-topology";
+    public const string ExpectedShardCountFlag = "--expected-shard-count";
+    public const string ClusterTopology = "Cluster";
+    public const string SentinelTopology = "Sentinel";
+    public const int ClusterSlotCount = 16384;
     public const string ShardIdFlag = "--shard-id";
     public const string SlotsFlag = "--slots";
     public const string ObjectKeyFlag = "--object-key";
@@ -75,7 +80,59 @@ public enum ValkeyToolExitCode
 }
 
 public sealed record BackupManifest(int ContractVersion, string BackupUid, string TargetUid,
-    DateTimeOffset CreatedAt, IReadOnlyList<ShardBackupArtifact> Shards);
+    DateTimeOffset CreatedAt, string SourceTopology, int ExpectedShardCount, IReadOnlyList<ShardBackupArtifact> Shards)
+{
+    private bool ValidHeader() => ContractVersion == ValkeyToolContract.ContractVersion &&
+        !string.IsNullOrWhiteSpace(BackupUid) && !string.IsNullOrWhiteSpace(TargetUid) &&
+        Shards is not null && Shards.All(s => s is not null);
+
+    public bool HasCompleteCoverage() => ValidHeader() &&
+        BackupCoverage.IsComplete(SourceTopology, ExpectedShardCount, Shards.Select(s => (s.ShardId, s.Slots)));
+
+    public bool CanCapture(string shardId, IReadOnlyList<SlotRange> slots)
+    {
+        if (!ValidHeader() || Shards.Count(s => s.ShardId == shardId) > 1) return false;
+        var retained = Shards.Where(s => s.ShardId != shardId).Select(s => (s.ShardId, s.Slots));
+        return BackupCoverage.Valid(SourceTopology, ExpectedShardCount, retained.Append((shardId, slots)), capturing: true);
+    }
+}
+
+public static class BackupCoverage
+{
+    public static bool IsComplete(string topology, int expectedShardCount,
+        IEnumerable<(string ShardId, IReadOnlyList<SlotRange> Slots)> shards) =>
+        Valid(topology, expectedShardCount, shards, capturing: false);
+
+    internal static bool Valid(string topology, int expectedShardCount,
+        IEnumerable<(string ShardId, IReadOnlyList<SlotRange> Slots)> shards, bool capturing)
+    {
+        if (expectedShardCount < 1 || topology is not (ValkeyToolContract.ClusterTopology or ValkeyToolContract.SentinelTopology))
+            return false;
+        bool cluster = topology == ValkeyToolContract.ClusterTopology;
+        if (!cluster && expectedShardCount != 1) return false;
+
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        var covered = new bool[ValkeyToolContract.ClusterSlotCount];
+        foreach (var (id, slots) in shards)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id) || slots is null || !cluster && slots.Count != 0)
+                return false;
+            foreach (var range in slots)
+            {
+                if (range.Start < 0 || range.End >= covered.Length || range.Start > range.End) return false;
+                for (int slot = range.Start; slot <= range.End; slot++)
+                {
+                    if (covered[slot]) return false;
+                    covered[slot] = true;
+                }
+            }
+        }
+
+        // Only a sequential capture in progress may have missing shards and slots.
+        if (ids.Count != expectedShardCount) return capturing && ids.Count < expectedShardCount;
+        return !cluster || covered.All(v => v);
+    }
+}
 
 public sealed record ShardBackupArtifact(string ShardId, string ObjectKey, long Length, string Sha256,
     string ReplicationId, long Offset, IReadOnlyList<SlotRange> Slots);

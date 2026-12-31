@@ -60,36 +60,21 @@ internal static class CaptureCommand
 
     private static async Task<BackupManifest> PrepareManifestAsync(ManifestOptions target, CaptureOptions options, CancellationToken ct)
     {
-        if (!File.Exists(target.Path))
-            return new(ContractVersion, target.BackupUid, target.TargetUid, DateTimeOffset.UtcNow, []);
-        var manifest = await ValkeyToolCli.ReadManifestAsync(target.Path, ct);
-        if (manifest.BackupUid != target.BackupUid || manifest.TargetUid != target.TargetUid)
-            throw new InvalidDataException("Backup or target UID mismatch");
+        var manifest = File.Exists(target.Path)
+            ? await ValkeyToolCli.ReadManifestAsync(target.Path, ct)
+            : new BackupManifest(ContractVersion, target.BackupUid, target.TargetUid, DateTimeOffset.UtcNow,
+                target.SourceTopology, target.ExpectedShardCount, []);
+        if (manifest.BackupUid != target.BackupUid || manifest.TargetUid != target.TargetUid ||
+            manifest.SourceTopology != target.SourceTopology || manifest.ExpectedShardCount != target.ExpectedShardCount ||
+            !manifest.CanCapture(options.ShardId, options.Slots))
+            throw new InvalidDataException("Inconsistent backup identity or shard coverage");
 
         HashSet<string> keys = [options.ObjectKey];
-        HashSet<string> ids = [];
-        var assigned = new bool[16384];
-        void Assign(IReadOnlyList<SlotRange> slots)
-        {
-            foreach (var range in slots)
-            {
-                if (range.Start < 0 || range.End >= assigned.Length || range.Start > range.End)
-                    throw new InvalidDataException("Invalid manifest slot range");
-                for (int slot = range.Start; slot <= range.End; slot++)
-                {
-                    if (assigned[slot]) throw new InvalidDataException("Overlapping shard slots");
-                    assigned[slot] = true;
-                }
-            }
-        }
-        Assign(options.Slots);
         foreach (var shard in manifest.Shards)
         {
-            if (!ids.Add(shard.ShardId)) throw new InvalidDataException("Duplicate shard ID");
             if (shard.ShardId == options.ShardId) continue;
             if (!keys.Add(shard.ObjectKey) || Path.Combine(Path.GetDirectoryName(target.Path)!, shard.ObjectKey) == options.RdbPath)
                 throw new InvalidDataException("Shard payload path already in use");
-            Assign(shard.Slots);
         }
         return manifest with { Shards = manifest.Shards.Where(s => s.ShardId != options.ShardId).ToArray() };
     }

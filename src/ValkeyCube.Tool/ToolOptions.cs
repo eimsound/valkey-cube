@@ -5,7 +5,8 @@ using static ValkeyCube.Protocol.ValkeyToolContract;
 
 namespace ValkeyCube.Tool;
 
-internal sealed record ManifestOptions(string Path, string BackupUid, string TargetUid);
+internal sealed record ManifestOptions(string Path, string BackupUid, string TargetUid,
+    string SourceTopology, int ExpectedShardCount);
 internal sealed record AuthOptions(string Username, string PasswordFile);
 internal sealed record TlsOptions(string Ca, string? Certificate, string? Key, string ServerName);
 internal sealed record CaptureOptions(ValkeyEndpoint Endpoint, AuthOptions? Auth, TlsOptions? Tls,
@@ -77,8 +78,8 @@ internal sealed class ToolOptions
         {
             var pair = part.Split('-');
             if (pair.Length > 2) throw new ArgumentException($"Invalid {SlotsFlag}");
-            int start = (int)Number(SlotsFlag, pair[0], 0, 16383);
-            ranges.Add(new(start, (int)Number(SlotsFlag, pair[^1], start, 16383)));
+            int start = (int)Number(SlotsFlag, pair[0], 0, ClusterSlotCount - 1);
+            ranges.Add(new(start, (int)Number(SlotsFlag, pair[^1], start, ClusterSlotCount - 1)));
         }
         ranges.Sort((a, b) => a.Start.CompareTo(b.Start));
         for (int i = 1; i < ranges.Count; i++)
@@ -106,7 +107,9 @@ internal sealed class ToolOptions
             throw new ArgumentException($"Invalid {ObjectKeyFlag}");
         string path = Path.GetFullPath(Required(RdbPathFlag));
         var manifest = Optional(ManifestPathFlag) is { } file
-            ? new ManifestOptions(Path.GetFullPath(file), Required(BackupUidFlag), Required(TargetUidFlag)) : null;
+            ? new ManifestOptions(Path.GetFullPath(file), Required(BackupUidFlag), Required(TargetUidFlag),
+                Required(SourceTopologyFlag), (int)Number(ExpectedShardCountFlag, Required(ExpectedShardCountFlag), 1, int.MaxValue))
+            : null;
         if (manifest?.Path == path) throw new ArgumentException($"Require distinct {ManifestPathFlag} and {RdbPathFlag}");
         return Complete(new CaptureOptions(endpoint, auth, tls, transfer, shard, ParseSlots(Optional(SlotsFlag)),
             objectKey, path, manifest));

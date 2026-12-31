@@ -126,17 +126,25 @@ public class BootstrapTests
         Assert.IsType<PlanDecision.NoOp>(Plan(Sentinel(primary: 1), status: status));
     }
 
-    private static PlanningPolicyContext Restore(int count = 3, bool full = false)
+    private static PlanningPolicyContext Restore(int count = 3, bool full = true)
     {
         var shards = Enumerable.Range(0, count).Select(i => new ShardBackupArtifact($"source-{i}", "key", 1, "hash",
-            "id", 1, i switch { 0 => [new(0, 5461)], 1 => [new(5462, 10922)], 2 when full => [new(10923, 16383)], _ => [] })).ToArray();
-        return new() { ColdRestore = new("restore", new(1, "uid", "source", Now, shards), new() { Bucket = "bucket" }, "prefix", "digest") };
+            "id", 1, count == 1 ? [] : i switch
+            {
+                0 => [new(0, 5461)],
+                1 => [new(5462, 10922)],
+                2 when full => [new(10923, 16383)],
+                _ => []
+            })).ToArray();
+        var manifest = new BackupManifest(ValkeyToolContract.ContractVersion, "uid", "source", Now,
+            count == 1 ? ValkeyToolContract.SentinelTopology : ValkeyToolContract.ClusterTopology, count, shards);
+        return new() { ColdRestore = new("restore", manifest, new() { Bucket = "bucket" }, "prefix", "digest") };
     }
 
     [Theory]
     [InlineData(3)]
     [InlineData(4)]
-    public void RestoreMapsOnlyOriginalPrimariesAndPartitionsExactDifference(int count)
+    public void RestoreMapsOnlyOriginalPrimariesAndRetriesTheirMissingSlots(int count)
     {
         var spec = new ValkeyClusterSpec { Shards = count, Placement = new() { StrictZoneQuorum = false }, Bootstrap = new() { RestoreName = "restore" } };
         var first = Execute(Plan(Fresh(count, false), spec, Restore()), "Restore");
@@ -156,7 +164,7 @@ public class BootstrapTests
         var add = next.Steps.OfType<ClusterAddSlotsRangeStep>().ToArray();
         Assert.Equal(Enumerable.Range(10923, 5461), add.SelectMany(s => s.SlotRanges)
             .SelectMany(r => Enumerable.Range(r.Start, r.End - r.Start + 1)));
-        Assert.Equal($"db-vkc-s{count - 1}-0", Assert.Single(add).TargetMember);
+        Assert.Equal("db-vkc-s2-0", Assert.Single(add).TargetMember);
         Assert.Equal(new SlotRange(10923, 16383), Assert.Single(add[0].SlotRanges));
     }
 
@@ -166,7 +174,7 @@ public class BootstrapTests
     public void S3RestoreAssignsAllManifestSlotsBeforeConvergence(int count)
     {
         var spec = new ValkeyClusterSpec { Shards = count, Bootstrap = new() { RestoreName = "restore" } };
-        var input = Restore(full: true);
+        var input = Restore();
         var plan = Execute(Plan(Fresh(count, true), spec, input), "Restore");
         var assignments = plan.Steps.OfType<ClusterAddSlotsRangeStep>().ToArray();
         Assert.Equal(3, assignments.Length);
@@ -199,6 +207,8 @@ public class BootstrapTests
         var spec = new ValkeyClusterSpec { Bootstrap = bootstrap };
         Blocked(Plan(Fresh(3, false), spec), PlanBlockKind.AwaitingBootstrapRestore);
         Blocked(Plan(Fresh(3, false), spec, Restore(4)), PlanBlockKind.AwaitingBootstrapRestore);
+        Blocked(Plan(Fresh(3, false), spec, Restore(full: false)), PlanBlockKind.AwaitingBootstrapRestore);
+        Blocked(Plan(Fresh(3, false), spec, Restore(1)), PlanBlockKind.AwaitingBootstrapRestore);
         var sentinel = await new ObservationFixture(false, populate: false).ObserveSentinel();
         var target = new ValkeySentinelSpec { Bootstrap = bootstrap };
         Blocked(Plan(sentinel, target, Restore()), PlanBlockKind.AwaitingBootstrapRestore);
