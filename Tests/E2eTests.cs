@@ -12,7 +12,9 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-*/using System.Diagnostics;
+*/
+
+using System.Diagnostics;
 using Xunit;
 
 namespace ValkeyCube.Tests;
@@ -20,25 +22,35 @@ namespace ValkeyCube.Tests;
 public sealed class E2eTests
 {
     [E2eFact]
-    public async Task KindCluster_IsReachableForEndToEndTesting()
+    public async Task ValkeyCluster_ReachesReadyWithAllThreeShards()
     {
-        if (!string.Equals(Environment.GetEnvironmentVariable("CUBEBUILDER_E2E"), "true", StringComparison.OrdinalIgnoreCase))
+        var cluster = Environment.GetEnvironmentVariable("KIND_CLUSTER");
+        var config = Environment.GetEnvironmentVariable("KUBECONFIG");
+        Assert.False(string.IsNullOrEmpty(cluster));
+        Assert.False(string.IsNullOrEmpty(config));
+
+        async Task<string> Kubectl(params string[] args)
         {
-            return;
+            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("KUBECTL") ?? "kubectl")
+            {
+                ArgumentList = { "--kubeconfig", config, "--context", $"kind-{cluster}", "-n", "valkey-cube-system" },
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (var arg in args) start.ArgumentList.Add(arg);
+
+            using var process = Process.Start(start);
+            Assert.NotNull(process);
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.True(process.ExitCode == 0, $"kubectl {args[0]} exited {process.ExitCode}\n{await error}");
+            return await output;
         }
 
-        var kubectl = Environment.GetEnvironmentVariable("KUBECTL") ?? "kubectl";
-        var kindCluster = Environment.GetEnvironmentVariable("KIND_CLUSTER") ?? "valkey-cube-test-e2e";
-        var psi = new ProcessStartInfo(kubectl)
-        {
-            ArgumentList = { "--context", $"kind-{kindCluster}", "cluster-info" },
-            UseShellExecute = false
-        };
-
-        using var process = Process.Start(psi);
-        Assert.NotNull(process);
-        await process!.WaitForExitAsync();
-        Assert.Equal(0, process.ExitCode);
+        const string resource = "valkeycluster/smoke";
+        await Kubectl("wait", resource, "--for=condition=Ready", "--timeout=5m");
+        Assert.Equal("Ready 3", await Kubectl("get", resource, "-o", "jsonpath={.status.phase} {.status.readyShards}"));
     }
 
     private sealed class E2eFactAttribute : FactAttribute
@@ -47,7 +59,7 @@ public sealed class E2eTests
         {
             if (!string.Equals(Environment.GetEnvironmentVariable("CUBEBUILDER_E2E"), "true", StringComparison.OrdinalIgnoreCase))
             {
-                Skip = "Set CUBEBUILDER_E2E=true to run Kind E2E tests.";
+                Skip = "Run make test-e2e to provision the isolated Kind cluster.";
             }
         }
     }

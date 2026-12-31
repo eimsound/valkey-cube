@@ -21,7 +21,6 @@ CONTROLLER_GEN := $(LOCALBIN)/controller-gen
 CONTROLLER_GEN_VERSION ?= 0.1.0-preview.1
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 KIND ?= kind
-KIND_CLUSTER ?= valkey-cube-test-e2e
 
 .DEFAULT_GOAL := all
 .PHONY: all
@@ -78,12 +77,7 @@ test: manifests generate ## Run unit tests.
 
 .PHONY: test-e2e
 test-e2e: manifests generate ## Run end-to-end tests against an isolated Kind cluster.
-	@clusters="$$($(KIND) get clusters)"; \
-	if ! grep -Fxq -- "$(KIND_CLUSTER)" <<< "$$clusters"; then \
-		$(KIND) create cluster --name "$(KIND_CLUSTER)"; \
-		trap '$(KIND) delete cluster --name "$(KIND_CLUSTER)"' EXIT; \
-	fi; \
-	CUBEBUILDER_E2E=true KUBECTL="$(KUBECTL)" KIND_CLUSTER="$(KIND_CLUSTER)" $(DOTNET) test ValkeyCube.slnx --filter "FullyQualifiedName~E2eTests"
+	KIND="$(KIND)" KUBECTL="$(KUBECTL)" DOTNET="$(DOTNET)" bash hack/test-e2e.sh
 
 ##@ Build
 
