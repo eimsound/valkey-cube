@@ -64,7 +64,19 @@ spec:
 
 `aclRules` 包含 1 至 64 条规则，每项只能有一个标记，不能包含空白、控制字符、引号、圆括号或反斜杠。Webhook 会拒绝内联密码、密码哈希、未限定子命令的 `+client` 以及 `+@all`、`+@admin`、`+@dangerous`、`+config`、`+cluster` 等授权。Operator 先写入 `resetkeys resetchannels -@all`，再添加用户规则，最后写入 `-@admin -@dangerous`。
 
-应用 ACL 适用于数据 Pod，包括只读副本。Sentinel 投票节点使用独立凭据。更改 Secret 或规则后，检查 `status.appliedRevision`、`status.appliedMembers` 和 `status.failedMembers`。`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。禁用或删除用户时，如果启用了断连，Operator 会先执行 `ACL LOAD`，再执行 `CLIENT KILL USER` 断开该用户的连接。
+应用 ACL 适用于数据 Pod，包括只读副本。Sentinel 投票节点使用独立凭据。更改 Secret 或规则后，检查 `status.appliedRevision`、`status.appliedMembers` 和 `status.failedMembers`。修订标识取决于 Secret 的资源版本，即使密码未变，标识也可能改变。
+
+### 验证权限撤销
+
+`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。禁用或删除用户时，Operator 会重新加载过期的 ACL。若未设置 `disconnectOnRevoke: false`，还会执行 `CLIENT KILL USER`。请查看以下 `ValkeyUser` 事件中的成员名和确认时间。
+
+| 事件 | 确认内容 |
+| --- | --- |
+| `AclSessionsKilled` | Valkey 返回的断连数大于零。旧 ACL 仍生效时，客户端可能重新连接。 |
+| `AclSessionsAbsent` | 删除用户时，`CLIENT KILL USER` 报告用户不存在。Operator 在同一连接上通过 `ACL GETUSER` 和 `CLIENT LIST` 确认账号和会话均已不存在。 |
+| `AclAuthenticationDenied` | 实际 ACL 显示账号已禁用或移除。Operator 据此判断新登录会被拒绝，未使用应用账号尝试登录。 |
+
+每条事件只反映单个成员在确认时的状态。Secret 投射延迟或成员不可达会推迟验证，删除操作可能因此等待。关闭断连功能后，已有会话可能继续使用。
 
 ## 轮换 Operator 密码
 
@@ -75,4 +87,4 @@ kubectl annotate vkc prod-cluster valkey-cube.io/rotate-operator-credentials=rot
 kubectl describe vkc prod-cluster
 ```
 
-控制器等待其他操作结束后生成新密码，暂时保留旧密码作为备用凭据。重新加载 ACL 后，控制器在所有目标成员上验证新密码，验证通过后才移除旧密码。请查看 `OperatorCredentialRotationStarted` 和 `OperatorCredentialRotationCompleted` 事件，并检查 `Ready` 条件。
+控制器等待其他操作结束后开始轮换。发出 `OperatorCredentialRotationStarted` 时，Secret 中同时保留新旧密码。所有目标成员接受新密码后，控制器从 Secret 移除旧密码并发出 `OperatorCredentialRetirementPending`。请等待 `OperatorCredentialRotationCompleted` 事件并检查 `Ready` 条件。只有在每个成员上用新密码认证成功且确认 ACL 只保留新密码后，轮换才算完成。该事件无法证明已有会话均已断开。

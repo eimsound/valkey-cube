@@ -40,6 +40,8 @@ Operator 优先把新只读副本分配给只读副本最少的分片。`readRep
 | `failoverTimeoutMilliseconds` | 60000 | 5000 至 600000 |
 | `parallelSyncs` | 1 | 1 至 16 |
 
+如果数据 Pod 以独立主节点的身份重新上线，Operator 会先检查键空间是否为空或复制历史是否兼容。无法确认安全时，Operator 会暂缓将该节点重新接入复制组。
+
 将投票节点增加到 5 个时，须在同一次更新中将 `quorum` 设为至少 3。Sentinel 的核心副本使用 `replica-priority 100`，只读副本使用 `replica-priority 0`，不参与主节点选举。
 
 ## Pod 与 Service
@@ -52,17 +54,17 @@ Operator 优先把新只读副本分配给只读副本最少的分片。`readRep
 | 只读 Pod | `<name>-vkc-r<id>` | `<name>-vks-read-<id>` |
 | 投票 Pod | 无 | `<name>-vks-sent-<id>` |
 | 数据节点无头 Service | `<name>-vkc-peers`，端口 6379 和 16379 | `<name>-vks-peers`，端口 6379 |
-| 客户端入口，端口 6379 | `<name>-vkc-client` 选择所有数据 Pod | `<name>-vks-primary` 只选择主节点 |
+| 客户端入口，端口 6379 | `<name>-vkc-client` 选择通过验证的数据 Pod | `<name>-vks-primary` 只选择主节点 |
 | 读请求，端口 6379 | `<name>-vkc-read` | `<name>-vks-read` |
 | 投票节点，端口 26379 | 无 | `<name>-vks-sent-hl` 用于无头服务解析，`<name>-vks-sentinel` 用于发现主节点 |
 
-`spec.readReplicas` 大于零时，读 Service 选择 `valkey-cube.io/tier=reader`，为零时选择 `valkey-cube.io/role=replica`。Cluster 客户端仍需按键所属的分片路由读请求。详见[只读副本扩缩容](scaling.md)。
+Operator 根据已验证的角色和复制链路更新客户端和读 Service 的端点。若无法确认主节点或副本到主节点的复制链路，即使处于维护期，Operator 也会撤下相关端点。Service 可能暂时没有可用端点。`spec.readReplicas` 大于零时，读 Service 选择专用只读副本，降至零后改选核心副本。Cluster 客户端仍需按键所属的分片路由读请求。详见[只读副本扩缩容](scaling.md)。
 
 ## 调度与存储
 
-`spec.placement.topologyKey` 默认为 `topology.kubernetes.io/zone`。在 `preferredZones` 中填写互不重复的可用区标签值。调度器优先选择这些可用区。设置 `strictZoneQuorum: true` 且指定多个可用区时，拓扑分布约束使用 `DoNotSchedule`，其他情况使用 `ScheduleAnyway`。`spreadMaxSkew` 默认为 1。Cluster 还会检查[主节点的实际分布](scaling.md)。
+`spec.placement.topologyKey` 默认为 `topology.kubernetes.io/zone`。`preferredZones` 中的值不能重复或为空白。启用 `strictZoneQuorum: true` 时，请省略该字段或列出至少三个可用区，显式填写空列表会被拒绝。对于 Cluster，准入检查还要求主节点均匀分布时，失去任一指定可用区后仍能保留多数主节点。设置 `strictZoneQuorum: true` 且指定多个可用区时，拓扑分布约束使用 `DoNotSchedule`，其他情况使用 `ScheduleAnyway`。`spreadMaxSkew` 默认为 1。Cluster 还会检查[主节点的实际分布](scaling.md)。
 
-在 `spec.placement` 中用 `nodeSelector`、`tolerations` 和 `priorityClassName` 控制调度。`spec.pod` 支持 `image`、`imagePullPolicy`、`imagePullSecrets`、`resources.requests`、`resources.limits`、`podLabels` 和 `podAnnotations`。拉取策略默认为 `IfNotPresent`。`valkey-cube.io/` 前缀的标签由 Operator 管理。
+在 `spec.placement` 中用 `nodeSelector`、`tolerations` 和 `priorityClassName` 控制调度。`spec.pod` 支持 `image`、`imagePullPolicy`、`imagePullSecrets`、`resources.requests`、`resources.limits`、`podLabels` 和 `podAnnotations`。拉取策略默认为 `IfNotPresent`。准入 Webhook 会拒绝在 `metadata.labels`、`spec.pod.podLabels`、`spec.sentinelPod.podLabels` 和 `spec.metrics.serviceMonitor.additionalLabels` 中使用 `valkey-cube.io/` 前缀的自定义标签。
 
 每个成员的卷申领名为 `<pod>-pvc-<incarnation>`。用 `spec.storage.storageClassName` 指定存储类。`size` 默认为 `10Gi`，`accessMode` 默认为 `ReadWriteOncePod`，也可设为 `ReadWriteOnce`。减少成员数量前先检查[保留策略](operations.md)。
 
@@ -83,9 +85,11 @@ spec:
 
 ## 配置管理
 
-`spec.persistence.appendOnly` 控制是否写入 AOF 文件，默认为 `true`。`appendFsync` 可选 `always`、`everysec` 或 `"no"`，默认 `everysec`。`saveSchedules` 的每一项包含秒数和变更次数，均为正整数，中间用一个空格分隔，例如 `"900 1"`。Operator 会先清空 RDB 保存计划再添加条目。列表为空或省略时，Valkey 会关闭 RDB 定时保存。
+`spec.persistence.appendOnly` 控制是否写入 AOF 文件，默认为 `true`，创建后不可更改。数据节点的实际 AOF 设置与声明不一致时，Operator 会报告 `Ready=False`，保留运行中的设置。若要切换模式，请按所需设置[恢复到新拓扑](backup-and-restore.md)。
 
-Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。除 `maxclients` 外，删除覆盖值后会恢复表中的默认值。`slowlog` 与 `commandlog` 互为别名的参数只需设置其中一个。
+`appendFsync` 可选 `always`、`everysec` 或 `"no"`，默认 `everysec`。`saveSchedules` 的每一项包含秒数和变更次数，均为正整数，中间用一个空格分隔，例如 `"900 1"`。Operator 会先清空 RDB 保存计划再添加条目。列表为空或省略时，Valkey 会关闭 RDB 定时保存。
+
+Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。除 `maxclients` 外，删除覆盖值后会恢复表中的默认值。准入检查忽略参数名的大小写，拒绝重复配置。下表中互为别名的参数每组只能选一个。
 
 只有显式设置 `spec.config.maxclients` 时，Operator 才管理连接数上限。若进程可打开的文件数上限（`nofile`）较低，Valkey 可能在启动时下调连接数上限。省略该字段可保留运行时的值。若需指定上限，请在每个数据 Pod 中检查 `CONFIG GET maxclients` 的结果和文件描述符上限，再在 `spec.config` 下填写带引号的值，例如 `maxclients: "512"`。请为内部文件和套接字留出余量，值过高可能导致 `CONFIG SET` 失败。
 
@@ -118,10 +122,8 @@ Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数
 | `zset-max-listpack-entries` | `128` |
 | `zset-max-listpack-value` | `64` |
 | `notify-keyspace-events` | `""` |
-| `slowlog-log-slower-than` | `10000` |
-| `slowlog-max-len` | `128` |
-| `commandlog-execution-slower-than` | `10000` |
-| `commandlog-slow-execution-max-len` | `128` |
+| `commandlog-execution-slower-than` 或 `slowlog-log-slower-than` | `10000` |
+| `commandlog-slow-execution-max-len` 或 `slowlog-max-len` | `128` |
 | `repl-backlog-size` | `10mb` |
 | `repl-backlog-ttl` | `3600` |
 | `repl-diskless-sync` | `yes` |

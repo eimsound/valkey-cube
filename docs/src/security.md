@@ -62,7 +62,19 @@ Usernames contain 1 to 64 ASCII letters, digits, dots, underscores or hyphens. T
 
 Supply 1 to 64 ACL tokens. Each token must exclude whitespace, control characters, quotes, parentheses and backslashes. The webhook rejects inline passwords and hashes, unrestricted `+client` and grants such as `+@all`, `+@admin`, `+@dangerous`, `+config` and `+cluster`. The operator starts with `resetkeys resetchannels -@all`, adds your rules and ends with `-@admin -@dangerous`.
 
-Application ACLs apply to data Pods, including readers. Sentinel voters use separate credentials. Check `status.appliedRevision`, `status.appliedMembers` and `status.failedMembers` after changing the Secret or rules. Both `enabled` and `disconnectOnRevoke` default to `true`. When you disable or delete a user, the operator runs `ACL LOAD` then `CLIENT KILL USER` for that user if disconnection is enabled.
+Application ACLs apply to data Pods, including readers. Sentinel voters use separate credentials. Check `status.appliedRevision`, `status.appliedMembers` and `status.failedMembers` after changing the Secret or rules. The revision uses the Secret’s resource version and can change even when the password stays the same.
+
+### Verify revocation
+
+Both `enabled` and `disconnectOnRevoke` default to `true`. On disable or deletion, the operator reloads stale ACLs. It also requests `CLIENT KILL USER` unless you set `disconnectOnRevoke: false`. Check the member and confirmation time on these `ValkeyUser` events.
+
+| Event | Evidence |
+| --- | --- |
+| `AclSessionsKilled` | Valkey reported a positive disconnect count. A client may reconnect while the old ACL is still active. |
+| `AclSessionsAbsent` | During deletion, `CLIENT KILL USER` reported a missing user. On the same connection, `ACL GETUSER` and `CLIENT LIST` confirmed the account and its sessions were absent. |
+| `AclAuthenticationDenied` | The observed ACL matched the disabled or removed account state. The operator infers login denial from the ACL without attempting an application login. |
+
+These observations apply to one member at a time. Secret projection delays and unreachable members can postpone verification and keep deletion pending. With disconnection disabled, existing sessions may remain open.
 
 ## Rotate the operator password
 
@@ -73,4 +85,4 @@ kubectl annotate vkc prod-cluster valkey-cube.io/rotate-operator-credentials=rot
 kubectl describe vkc prod-cluster
 ```
 
-The controller waits for other operations to finish. It generates a password and keeps the previous password as a secondary credential. It reloads ACLs and verifies the new login on all desired members before retiring the old password. Look for `OperatorCredentialRotationStarted` and `OperatorCredentialRotationCompleted` events and check the `Ready` condition.
+The controller waits for other operations to finish. At `OperatorCredentialRotationStarted` it keeps both passwords until all desired members accept the new one. At `OperatorCredentialRetirementPending` it removes the old password from the Secret. Wait for `OperatorCredentialRotationCompleted` and check `Ready`. Completion requires successful authentication with the new password and a matching single-password ACL on every member. It does not establish that existing sessions have ended.

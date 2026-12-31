@@ -4,13 +4,17 @@
 
 ## 准备 S3 和临时存储
 
-先创建存储桶，再用保存访问密钥 ID 和密钥的文件创建专用 Secret。使用临时凭据时，加上 `--from-file=sessionToken`。控制器拒绝包含 `users.acl` 或 `tls.key` 的 Secret。
+先创建存储桶和专用 Secret。`accessKeyId` 和 `secretAccessKey` 为必填项，值不能为空或只含空白字符。除可选的 `sessionToken` 外，不允许添加其他键。所有值都须使用 UTF-8 编码。不要复用目标的 ACL 或 TLS Secret。使用临时凭据时，加上 `--from-file=sessionToken`。
 
 ```sh
 kubectl create secret generic backup-s3-creds --from-file=accessKeyId --from-file=secretAccessKey
 ```
 
-设置 `spec.destination.s3.bucket` 和 `credentialsSecretName`。默认区域为 `us-east-1`。对兼容 S3 的服务，将 `endpoint` 设为完整的 HTTP 或 HTTPS 地址，不要包含凭据、查询参数或片段。服务要求将存储桶放在 URL 路径中时，设置 `forcePathStyle: true`，默认值为 `false`。
+设置 `spec.destination.s3.bucket` 和 `credentialsSecretName`。默认区域为 `us-east-1`。服务要求将存储桶放在 URL 路径中时，设置 `forcePathStyle: true`，默认值为 `false`。
+
+使用默认地址时请省略 `endpoint`。自定义地址须为包含主机名或 IP 的完整 HTTP 或 HTTPS URL，不能含有空白字符、用户信息、查询参数或片段。创建或更新资源时，准入 Webhook 会检查备份目标、定时备份模板和外部恢复源中的地址。控制器在协调时也会检查这些地址。
+
+采集数据或下载恢复清单前，控制器会检查引用的 Secret。若尚未取得拓扑锁且 Secret 不存在，请求会以 `AwaitingS3Credentials` 状态等待。若内容无效，请求会失败，原因为 `InvalidS3Credentials`。这些检查无法确认存储桶访问权限。
 
 备份 Job 的所有分片共用一个暂存卷。容量须能容纳全部 RDB 文件和清单。`spec.destination.spool` 默认为 `storageType: EmptyDir` 和 `sizeLimit: 20Gi`。需要临时 `ReadWriteOncePod` 卷时，选择 `EphemeralPvc` 并指定 `storageClassName`。`maxBytes` 限制单个分片的采集大小，默认取 `sizeLimit` 换算后的字节数。显式设置时最小为 1048576 字节。
 

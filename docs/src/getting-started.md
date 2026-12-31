@@ -19,7 +19,13 @@ Choose one method to install all six CRDs, permissions, the manager Deployment a
 
 In preview.5, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`. In one k3s run, the manager peaked at 127.52 MiB, just 0.48 MiB below that limit.
 
-When upgrading from preview.4, upgrade the chart or apply the updated manifests. Changing the image alone leaves the old limit in place. If your Helm values or Kustomize overlay explicitly set a `128Mi` limit, remove that override to use the new default.
+### Upgrade from preview.4
+
+The CRD schemas are unchanged from preview.4. If your separately managed CRDs are older, apply the current ones first so Kubernetes can store `status.topologyRetries`. Check existing [topology settings](topologies.md) and [S3 destinations and Secrets](backup-and-restore.md) before upgrading.
+
+1. Keep the existing webhook configuration. With Helm, use the installed chart version to update the manager image, `VALKEY_TOOL_IMAGE` and memory limit first. With manifests, update the manager Deployment first. Remove any stale `128Mi` override when switching to the new defaults.
+2. Wait for the rollout to finish and verify that all manager replicas serve webhooks. Older replicas lack the new routes for `ValkeyBackup`, `ValkeyScheduledBackup` and `ValkeyRestore`. With `failurePolicy: Fail`, requests to a missing route block creates and updates.
+3. Upgrade to the preview.5 chart with `webhook.enabled=true` and `certManager.enabled=true`, or apply the full updated `install.yaml` or default Kustomize overlay. This updates the `ValidatingWebhookConfiguration`. Changing images alone leaves the old admission rules in place.
 
 ### Install with Helm
 

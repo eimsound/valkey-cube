@@ -74,7 +74,9 @@ valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
 [--s3-credentials-file file-or-directory]
 ```
 
-备份目录前缀不能为空。区域默认为 `us-east-1`，路径式访问默认为 `false`。凭据路径可指向包含 [S3 Secret 键](backup-and-restore.md)的目录或 `key=value` 文件。未提供路径时，设置环境变量 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY`，可选填 `AWS_SESSION_TOKEN`。
+备份目录前缀不能为空。区域默认为 `us-east-1`，路径式访问默认为 `false`。可省略 `--s3-endpoint`，或指定包含主机名或 IP 的完整 HTTP 或 HTTPS URL。地址不能含有空白字符、用户信息、查询参数或片段。
+
+`--s3-credentials-file` 可指向 UTF-8 编码的 `key=value` 文件或目录。目录中只允许存放以 [S3 Secret 键](backup-and-restore.md)命名的 UTF-8 文件，包括必填的 `accessKeyId` 和 `secretAccessKey` 及可选的 `sessionToken`。`key=value` 文件还接受别名 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 和可选的 `AWS_SESSION_TOKEN`。工具会拒绝未知键和重复键，包括用别名重复指定同一项的情况。未提供路径时，请设置上述 AWS 环境变量。
 
 ## 从源码构建
 

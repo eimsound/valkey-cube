@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.1.0-preview.5 - 2026-12-31
+
+### Upgrade from preview.4
+
+1. Check existing settings below. CRD schemas are unchanged from preview.4. For older schemas, apply current CRDs first to preserve `status.topologyRetries`.
+2. Roll out the preview.5 manager and matching `valkey-tool` with existing webhook rules. Wait for every manager replica to serve the new routes. Enabling them earlier can block creates and updates.
+3. Upgrade the Helm chart with `webhook.enabled=true` and `certManager.enabled=true`, or apply the updated `install.yaml` or default Kustomize manifests. Image changes alone miss the new rules and manager memory limit (`256Mi`, up from `128Mi`, with a `64Mi` request). Remove stale overrides.
+
+### Compatibility
+
+- Cluster and Sentinel webhooks reject changes to `spec.persistence.appendOnly`. Live AOF drift blocks readiness without an online toggle. Remove `valkey-cube.io/` labels from user settings and duplicate `spec.config` directives, including case variants and `slowlog`/`commandlog` aliases.
+- Use distinct, nonblank `preferredZones`. With `strictZoneQuorum: true`, omit the list or specify at least three zones. Cluster must retain a primary majority after losing one zone.
+- New webhooks validate S3 endpoints for `ValkeyBackup`, `ValkeyScheduledBackup` and `ValkeyRestore`. Omit the endpoint or use an absolute HTTP(S) URL without user information, whitespace, query or fragment. Backup and restore check Secrets before capture or manifest download. Only nonblank `accessKeyId` and `secretAccessKey` plus optional `sessionToken` are allowed, all UTF-8.
+
+### Fixed
+
+- Definitive Pod creation denials release the topology lock for ACL revocation during retry backoff. Sentinel retries recheck Pod absence and PVC identity. Resource requests defaulted from limits no longer trigger spurious rollouts.
+- Sentinel checks for empty data or compatible replication history before reattachment. Client and read Services withdraw unverified endpoints even during maintenance. Scaling readers to zero restores reads from core replicas. Cluster scale-in can resume after a verified `maxmemory` increase.
+- Revocation events distinguish killed or absent sessions from login denial inferred from each member’s ACL. If Valkey reports a missing user during deletion, the operator checks both account and session absence. Clients can reconnect until ACL propagation completes. Unreachable members delay confirmation. Operator rotation waits for every member to accept the new password and show the single-password ACL.
+
 ## 0.1.0-preview.4 - 2026-12-31
 
 ### Fixed

@@ -40,6 +40,8 @@ The operator places each new reader on a shard with the fewest readers. `readRep
 | `failoverTimeoutMilliseconds` | 60000 | 5000 to 600000 |
 | `parallelSyncs` | 1 | 1 to 16 |
 
+When a data Pod returns as an independent primary, the operator checks for an empty keyspace or a compatible replication history before reattaching it. If it cannot establish that reattachment is safe, it waits.
+
 For five voters, set `quorum` to at least 3 in the same update. Sentinel data replicas have `replica-priority 100`. Readers have `replica-priority 0`, which excludes them from promotion.
 
 ## Pods and Services
@@ -52,17 +54,17 @@ Replace `<name>` with the topology name. Read the current IDs and roles in `stat
 | Reader Pod | `<name>-vkc-r<id>` | `<name>-vks-read-<id>` |
 | Voter Pod | None | `<name>-vks-sent-<id>` |
 | Headless data Service | `<name>-vkc-peers` on 6379 and 16379 | `<name>-vks-peers` on 6379 |
-| Client on 6379 | `<name>-vkc-client` selects all data Pods | `<name>-vks-primary` selects the primary |
+| Client on 6379 | `<name>-vkc-client` selects verified data Pods | `<name>-vks-primary` selects the primary |
 | Reads on 6379 | `<name>-vkc-read` | `<name>-vks-read` |
 | Voters on 26379 | None | `<name>-vks-sent-hl` for headless DNS and `<name>-vks-sentinel` for discovery |
 
-The read Service selects `valkey-cube.io/tier=reader` when `spec.readReplicas` is positive. At zero it selects `valkey-cube.io/role=replica`. Cluster clients still need to route reads to the shard that owns the key. See [reader scaling](scaling.md).
+Client and read Services use verified roles and replication links. Even during maintenance, the operator can withdraw endpoints when it cannot confirm the primary or a replica’s link to it. A Service can temporarily have no endpoints. The read Service targets dedicated readers when `spec.readReplicas` is positive and core replicas when it returns to zero. Cluster clients still need to route reads to the shard that owns the key. See [reader scaling](scaling.md).
 
 ## Placement and storage
 
-`spec.placement.topologyKey` defaults to `topology.kubernetes.io/zone`. List distinct zone values under `preferredZones`. The scheduler treats them as preferences. With `strictZoneQuorum: true` and multiple preferred zones, the topology spread constraint uses `DoNotSchedule`. Otherwise it uses `ScheduleAnyway`. `spreadMaxSkew` defaults to 1. Cluster also checks [actual primary distribution](scaling.md).
+`spec.placement.topologyKey` defaults to `topology.kubernetes.io/zone`. Values in `preferredZones` must be distinct and nonblank. With `strictZoneQuorum: true`, omit the field or list at least three zones. An explicit empty list fails admission. For Cluster, a balanced distribution must also leave a majority of primaries after losing any one listed zone. With `strictZoneQuorum: true` and multiple preferred zones, the topology spread constraint uses `DoNotSchedule`. Otherwise it uses `ScheduleAnyway`. `spreadMaxSkew` defaults to 1. Cluster also checks [actual primary distribution](scaling.md).
 
-Use `placement.nodeSelector`, `tolerations` and `priorityClassName` to control scheduling. In `spec.pod`, set `image`, `imagePullPolicy`, `imagePullSecrets`, `resources.requests`, `resources.limits`, `podLabels` and `podAnnotations`. The default pull policy is `IfNotPresent`. The operator reserves labels under `valkey-cube.io/`.
+Use `placement.nodeSelector`, `tolerations` and `priorityClassName` to control scheduling. In `spec.pod`, set `image`, `imagePullPolicy`, `imagePullSecrets`, `resources.requests`, `resources.limits`, `podLabels` and `podAnnotations`. The default pull policy is `IfNotPresent`. Admission rejects user labels under `valkey-cube.io/` in `metadata.labels`, `spec.pod.podLabels`, `spec.sentinelPod.podLabels` and `spec.metrics.serviceMonitor.additionalLabels`.
 
 Each member gets a claim named `<pod>-pvc-<incarnation>`. Set `spec.storage.storageClassName` to select a StorageClass. `size` defaults to `10Gi` and `accessMode` defaults to `ReadWriteOncePod`. The other supported mode is `ReadWriteOnce`. Check [retention policies](operations.md) before reducing member counts.
 
@@ -83,9 +85,11 @@ This requests best-effort spreading across hosts. If you leave the default topol
 
 ## Managed configuration
 
-Use `spec.persistence.appendOnly` for the append-only file. It defaults to `true`. `appendFsync` accepts `always`, `everysec` or `"no"` and defaults to `everysec`. Each `saveSchedules` entry specifies seconds and a change count, such as `"900 1"`. Separate the two positive integers with one space. The operator clears the RDB save schedule before adding entries. An empty or omitted list disables scheduled saves.
+Choose `spec.persistence.appendOnly` at creation. It defaults to `true` and is immutable. If a data node’s live AOF setting differs, the operator reports `Ready=False` and leaves the running setting unchanged. To change modes, [restore into a new topology](backup-and-restore.md) with the desired setting.
 
-The webhook accepts string values in `spec.config` for the data directives below. The only static data directive is `databases` with schema default `16`. Changes to static directives trigger a rolling upgrade. For dynamic directives the operator compares `CONFIG GET` with the requested value and corrects differences with `CONFIG SET`. Removing an override restores the schema default except for `maxclients`. Use only one spelling of each `slowlog` or `commandlog` alias pair.
+`appendFsync` accepts `always`, `everysec` or `"no"` and defaults to `everysec`. Each `saveSchedules` entry specifies seconds and a change count, such as `"900 1"`. Separate the two positive integers with one space. The operator clears the RDB save schedule before adding entries. An empty or omitted list disables scheduled saves.
+
+The webhook accepts string values in `spec.config` for the data directives below. The only static data directive is `databases` with schema default `16`. Changes to static directives trigger a rolling upgrade. For dynamic directives the operator compares `CONFIG GET` with the requested value and corrects differences with `CONFIG SET`. Removing an override restores the schema default except for `maxclients`. Admission rejects duplicate directives regardless of case. Use only one name from each alias pair below.
 
 `maxclients` is opt-in. A low open-file limit (`nofile`) can cause Valkey to lower its client limit at startup. Omit `spec.config.maxclients` to accept the runtime value. To enforce a limit, check `CONFIG GET maxclients` and the file descriptor limit on each data Pod. Set a quoted value such as `maxclients: "512"` under `spec.config`, leaving room for internal files and sockets. Valkey can reject a higher value during `CONFIG SET`.
 
@@ -118,10 +122,8 @@ The webhook accepts string values in `spec.config` for the data directives below
 | `zset-max-listpack-entries` | `128` |
 | `zset-max-listpack-value` | `64` |
 | `notify-keyspace-events` | `""` |
-| `slowlog-log-slower-than` | `10000` |
-| `slowlog-max-len` | `128` |
-| `commandlog-execution-slower-than` | `10000` |
-| `commandlog-slow-execution-max-len` | `128` |
+| `commandlog-execution-slower-than` or `slowlog-log-slower-than` | `10000` |
+| `commandlog-slow-execution-max-len` or `slowlog-max-len` | `128` |
 | `repl-backlog-size` | `10mb` |
 | `repl-backlog-ttl` | `3600` |
 | `repl-diskless-sync` | `yes` |

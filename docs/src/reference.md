@@ -74,7 +74,9 @@ Use a regular spool file outside the data directory. The hash contains 64 hexade
 [--s3-credentials-file file-or-directory]
 ```
 
-Provide a nonempty prefix for the backup directory. The default region is `us-east-1` and path style defaults to `false`. The credentials path accepts a directory with the [S3 Secret keys](backup-and-restore.md) or a `key=value` file. Without a path, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment. `AWS_SESSION_TOKEN` is optional.
+Provide a nonempty prefix for the backup directory. The default region is `us-east-1` and path style defaults to `false`. Omit `--s3-endpoint` or supply an absolute HTTP or HTTPS URL with a host and no whitespace, user information, query or fragment.
+
+For `--s3-credentials-file`, use a UTF-8 `key=value` file or a directory of UTF-8 files named for the [S3 Secret keys](backup-and-restore.md). Include `accessKeyId` and `secretAccessKey`. The only optional file is `sessionToken`. The file format also accepts `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN` as aliases. Unknown or duplicate keys, including duplicate aliases, are rejected. Without a path, set those AWS environment variables.
 
 ## Build from source
 

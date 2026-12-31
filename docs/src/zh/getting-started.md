@@ -19,7 +19,13 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 从 preview.5 起，Helm Chart、`install.yaml` 和 Kustomize 清单为每个管理器请求 `64Mi` 内存，默认上限为 `256Mi`。preview.4 的上限为 `128Mi`。在一次 k3s 测试中，管理器内存峰值达到 127.52 MiB，距当时的上限仅剩 0.48 MiB。
 
-从 preview.4 升级时，请升级 Helm Chart 或应用新版清单。仅更换镜像会保留原有上限。如果在 Helm 配置或 Kustomize 叠加层中显式设置了 `128Mi` 上限，请移除该设置以采用新的默认值。
+### 从 preview.4 升级
+
+preview.5 沿用 preview.4 的 CRD 结构。如果单独管理的 CRD 版本更早，请先更新到当前版本，以便 Kubernetes 保存 `status.topologyRetries`。升级前请检查现有的[拓扑配置](topologies.md)以及 [S3 目标和凭据](backup-and-restore.md)。
+
+1. 保留现有 Webhook 配置。使用 Helm 时，先沿用已安装的 Chart 版本，更新管理器镜像、`VALKEY_TOOL_IMAGE` 和内存上限。使用清单时，先更新管理器 Deployment。切换到新版默认配置时，移除原来显式设置的 `128Mi` 上限。
+2. 等待滚动更新结束，确认所有管理器副本都能提供 Webhook 服务。旧副本缺少 `ValkeyBackup`、`ValkeyScheduledBackup` 和 `ValkeyRestore` 的新路由。由于配置了 `failurePolicy: Fail`，发往缺失路由的创建和更新请求会被拒绝。
+3. 升级到 preview.5 Chart 并启用 `webhook.enabled=true` 和 `certManager.enabled=true`，或应用新版完整的 `install.yaml` 或默认 Kustomize 叠加层。此步骤会更新 `ValidatingWebhookConfiguration`。仅更换镜像会保留旧的准入规则。
 
 ### 使用 Helm 安装
 

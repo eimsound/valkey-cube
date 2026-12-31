@@ -4,13 +4,17 @@ Use `ValkeyBackup` for one run and `ValkeyScheduledBackup` for recurring runs. C
 
 ## Prepare S3 and temporary storage
 
-Create the bucket and a dedicated credentials Secret. Use files containing the access key ID and secret access key. For temporary credentials, add `--from-file=sessionToken`. The controller rejects Secrets that contain `users.acl` or `tls.key`.
+Create the bucket and a dedicated Secret. The only allowed keys are `accessKeyId` and `secretAccessKey` (both required and nonblank) and optional `sessionToken`. Use UTF-8 for all values. Do not reuse the target’s ACL or TLS Secret. For temporary credentials, add `--from-file=sessionToken`.
 
 ```sh
 kubectl create secret generic backup-s3-creds --from-file=accessKeyId --from-file=secretAccessKey
 ```
 
-Set `spec.destination.s3.bucket` and `credentialsSecretName`. The default region is `us-east-1`. For an S3 compatible service, set `endpoint` to its absolute HTTP or HTTPS URL without credentials, query or fragment. Set `forcePathStyle: true` if the service expects the bucket in the URL path. It defaults to `false`.
+Set `spec.destination.s3.bucket` and `credentialsSecretName`. The default region is `us-east-1`. Set `forcePathStyle: true` if the service expects the bucket in the URL path. It defaults to `false`.
+
+Omit `endpoint` to use the default. A custom endpoint must be an absolute HTTP or HTTPS URL with a host and no whitespace, user information, query or fragment. Admission checks backup destinations, scheduled backup templates and external restore sources on create and update. Controllers also check endpoints during reconciliation.
+
+Before capture or restore manifest download, the controller checks the referenced Secret. A missing Secret leaves the request pending with `AwaitingS3Credentials` before it acquires the topology lock. Invalid contents fail the request with `InvalidS3Credentials`. These checks cannot establish bucket access.
 
 The backup Job shares one spool across all captures. Budget for the sum of all RDB sizes plus the manifest. `spec.destination.spool` defaults to `storageType: EmptyDir` and `sizeLimit: 20Gi`. Choose `EphemeralPvc` with `storageClassName` for a temporary `ReadWriteOncePod` claim. `maxBytes` limits each capture and defaults to the byte value of `sizeLimit`. An explicit limit must be at least 1048576 bytes.
 
