@@ -5,6 +5,7 @@ namespace ValkeyCube.Workloads;
 public static class ServiceBuilder
 {
     public const int MetricsPort = 9121;
+    internal static MemberRole ReadRole(int readReplicas) => readReplicas > 0 ? MemberRole.Reader : MemberRole.Replica;
     public static IEnumerable<ServiceApplyConfiguration> Build(WorkloadTarget target)
     {
         var names = target.Names;
@@ -18,12 +19,14 @@ public static class ServiceBuilder
         }
         yield return peers;
         var clients = new Dictionary<string, string>(data);
+        clients[WorkloadLabels.Serving] = "true";
         if (!names.IsCluster) clients[WorkloadLabels.Role] = "primary";
         yield return Service(names.Client, clients);
         var read = WorkloadLabels.Selector(target);
-        if ((target.Cluster?.ReadReplicas ?? target.Sentinel!.ReadReplicas) > 0)
-            read[WorkloadLabels.Tier] = "reader";
-        else read[WorkloadLabels.Role] = "replica";
+        read[WorkloadLabels.Serving] = "true";
+        var readRole = ReadRole(target.Cluster?.ReadReplicas ?? target.Sentinel!.ReadReplicas);
+        if (readRole == MemberRole.Reader) read[WorkloadLabels.Tier] = "reader";
+        read[WorkloadLabels.Role] = readRole.ToString().ToLowerInvariant();
         yield return Service(names.Read, read);
 
         if (!names.IsCluster)

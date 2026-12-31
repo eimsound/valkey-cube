@@ -104,12 +104,39 @@ public sealed partial class TransitionExecutor
                 break;
             case ReplicaOfStep s:
                 var replica = snapshot.Members[member];
-                if (s.PrimaryEndpoint?.Host == replica.PodAddress || await session.LoadingAsync()) return PreconditionFailed;
+                if (snapshot.Sentinel is not { } topology || s.PrimaryEndpoint is not { Port: ValkeyConfigRenderer.DataPort } upstream ||
+                    upstream.Host == replica.PodAddress || await session.LoadingAsync()) return PreconditionFailed;
+                var leaderName = topology.ConsensusPrimaryMember is Observation<string>.Known elected ? elected.Value :
+                    topology.Health == TopologyHealthVerdict.Unbootstrapped ? topology.Core.SingleOrDefault(m => m.MemberId == 0)?.Name : null;
+                if (topology.Core.SingleOrDefault(m => m.Name == leaderName) is not { Live.Role: ObservedNodeRole.Primary } leader ||
+                    leader.PodAddress != upstream.Host || !TopologyHealth.Ready(leader)) return PreconditionFailed;
+                async Task<bool> HistoryMatches(string expectedRole, long? expectedOffset)
+                {
+                    using var owner = await Open(leader.Name, leader.Live!.RunId);
+                    return owner != null && !await owner.LoadingAsync() &&
+                        await owner.ReplicationAsync() is { Role: "master" } history &&
+                        await session.ReplicationAsync() is { ConnectedReplicas: 0 } current &&
+                        current.Role == expectedRole && (expectedOffset == null || current.PrimaryOffset == expectedOffset) &&
+                        history.ContainsHistoryOf(current);
+                }
                 var role = await session.RoleAsync();
-                if (role is not RoleInfo.Replica &&
-                    (role is not RoleInfo.Primary { Offset: 0, Replicas.Count: 0 } || replica.Live!.Role != ObservedNodeRole.Primary ||
-                     !snapshot.IsUnattached(replica))) return PreconditionFailed;
-                await SendAsync(cursor, () => session.ReplicaOfAsync(s.PrimaryEndpoint));
+                if (role is RoleInfo.Primary { Replicas.Count: 0 } standalone && snapshot.IsUnattached(replica) &&
+                    replica.Live!.ReplicationOffset is Observation<long>.Known observed && standalone.Offset == observed.Value)
+                {
+                    if (standalone.Offset == 0)
+                    {
+                        if (!await session.KeyspaceEmptyAsync()) return PreconditionFailed;
+                    }
+                    else if (!await HistoryMatches("master", observed.Value)) return PreconditionFailed;
+                }
+                else if (role is not RoleInfo.Replica follower || replica.Live!.Role != ObservedNodeRole.Replica ||
+                    follower.PrimaryEndpoint != replica.Live.PrimaryEndpoint ||
+                    follower.PrimaryEndpoint != upstream && !await HistoryMatches("slave", null)) return PreconditionFailed;
+                await SendAsync(cursor, () => session.ReplicaOfAsync(upstream));
+                // Persist replica mode on the writable config so AOF reloads
+                // don't expose the previous copy as an independent primary.
+                if (s.RewriteConfig)
+                    await SendAsync(cursor, session.ConfigRewriteAsync);
                 break;
             case DynamicConfigSetStep s:
                 foreach (var (key, value) in s.Directives) await SendAsync(cursor, () => session.ConfigSetAsync(key, value));

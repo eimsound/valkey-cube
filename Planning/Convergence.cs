@@ -9,16 +9,11 @@ namespace ValkeyCube.Planning;
 
 internal sealed partial class Planner
 {
-    private bool CaughtUp(ObservedMember m) => Ready(m) && m.Live is
+    private bool CaughtUp(ObservedMember m) => Ready(m) &&
+        TopologyHealth.Linked(m.Live, Primary(m.ShardId).PodAddress) && m.Live is
     {
-        Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
         ReplicationLagBytes: Observation<long>.Known { Value: >= 0 } lag
     } && lag.Value <= placement.Failback.MaxLagBytes;
-
-    private static bool HealthyVoter(ObservedMember m) => Ready(m) && m.Live is
-    {
-        NativeId: not null, Vote: { Tilt: false, QuorumAvailable: true } vote
-    } && !vote.MasterFlags.Any(f => f is "s_down" or "o_down" or "disconnected");
 
     private static bool HasGhosts(ObservedMember voter, IEnumerable<ObservedMember> members)
     {
@@ -62,7 +57,7 @@ internal sealed partial class Planner
         if (steps.Count > 0) return Emit("ConfigSync");
 
         // Reset one voter at a time so the others can maintain consensus during rediscovery.
-        foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel && HealthyVoter(m)))
+        foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(m)))
         {
             if (!HasGhosts(voter, Active)) continue;
             Add(new SentinelResetStep(voter.Name, voter.Live!.NativeId!, sentinel!.PrimaryName), voter);
@@ -90,7 +85,7 @@ internal sealed partial class Planner
         var candidate = drift.FirstOrDefault(m => m.Tier == MemberTier.Reader) ??
             drift.FirstOrDefault(m => m.Tier == MemberTier.Core && m.Live!.Role == ObservedNodeRole.Replica) ??
             drift.FirstOrDefault(m => m.Tier == MemberTier.Sentinel) ?? drift.First();
-        if (sentinel != null && Active.Count(m => m.Tier == MemberTier.Sentinel && m != candidate && HealthyVoter(m)) < sentinel.Quorum)
+        if (sentinel != null && Active.Count(m => m.Tier == MemberTier.Sentinel && m != candidate && TopologyHealth.HealthyVoter(m)) < sentinel.Quorum)
             return Wait("Restart would lose healthy voter quorum");
         if (candidate.Tier == MemberTier.Core)
         {
@@ -122,7 +117,7 @@ internal sealed partial class Planner
         }
         else
         {
-            var voters = Active.Where(m => m.Tier == MemberTier.Sentinel && HealthyVoter(m)).ToArray();
+            var voters = Active.Where(m => m.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(m)).ToArray();
             if (voters.Length < sentinel!.Quorum) return Wait("No healthy Sentinel quorum");
             if (Active.Any(m => m.Tier == MemberTier.Core && m.Name != primary.Name && !CaughtUp(m)))
                 return Wait("All eligible Sentinel candidates must be caught up");

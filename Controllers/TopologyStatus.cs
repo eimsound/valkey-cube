@@ -69,7 +69,7 @@ internal sealed partial class TopologyReconciler<T>
                 NativeId = m.RecordedNativeId ?? m.Live?.NativeId,
                 RunId = m.Live?.RunId,
                 ObservedRole = m.Live?.Role == ObservedNodeRole.Primary && snapshot.IsUnattached(m)
-                    ? null : m.Live?.Role.ToString(),
+                    ? previous.FirstOrDefault(r => r.Name == m.Name)?.ObservedRole : m.Live?.Role.ToString(),
                 Zone = (m.Zone as Observation<string>.Known)?.Value,
                 Ready = Ready(m)
             }).ToList();

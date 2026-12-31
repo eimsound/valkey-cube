@@ -78,7 +78,7 @@ kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused"
 kubectl wait --for=condition=Paused vkc/prod-cluster --timeout=2m
 ```
 
-控制器继续观测实例，保留已下发操作的进度，暂停计划内变更。Valkey 自身的故障转移和已经下发的操作仍可继续。用户、备份和恢复控制器等待目标恢复。恢复前请核对期望配置，避免 Operator 覆盖需要保留的手动修改。
+控制器继续观测实例，保留已下发操作的进度，暂停计划内变更。控制器仍会根据已核验的角色和复制链路更新 Pod 路由标签，让 Service 及时移除不安全的端点。Valkey 自身的故障转移和已经下发的操作仍可继续。用户、备份和恢复控制器等待目标恢复。恢复前请核对期望配置，避免 Operator 覆盖需要保留的手动修改。
 
 ```sh
 kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused":false,"reason":null}}}'

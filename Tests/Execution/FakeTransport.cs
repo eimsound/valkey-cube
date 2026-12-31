@@ -13,6 +13,8 @@ internal sealed class FakeTransport : IValkeyExecutionTransport
     internal string? Native, Run;
     internal long Epoch = 10;
     internal bool Loading, Tilt;
+    internal bool KeyspaceEmpty = true;
+    internal Func<ObservedMember, ReplicationInfo>? Replication { get; set; }
     internal RoleInfo? Role;
     internal Func<Task>? OnConnect;
     internal SlotMigration[] Migrations = [];
@@ -52,6 +54,9 @@ internal sealed class FakeTransport : IValkeyExecutionTransport
         public Task<string> SentinelMyIdAsync() => ClusterMyIdAsync();
         public Task<bool> LoadingAsync() => Task.FromResult(fake.Loading);
         public Task<bool?> TiltAsync() => Task.FromResult<bool?>(fake.Tilt);
+        public Task<ReplicationInfo> ReplicationAsync() =>
+            Task.FromResult(fake.Replication?.Invoke(member) ?? member.Runtime().Replication!);
+        public Task<bool> KeyspaceEmptyAsync() => Task.FromResult(fake.KeyspaceEmpty);
         public Task<RoleInfo> RoleAsync() => Task.FromResult<RoleInfo>(fake.Role ?? (member.Runtime().PrimaryEndpoint is { } ep ?
             new RoleInfo.Replica(ep, "connected", 100) : new RoleInfo.Primary(100, [])));
         public Task<long> EpochAsync() => Task.FromResult(fake.Epoch);

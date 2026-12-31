@@ -121,6 +121,9 @@ internal sealed partial class Planner
     private ObservedMember Primary(int? shard) =>
         desired.Single(d => d.Member.ShardId == shard && d.Member.Role == MemberRole.Primary).Seen!;
 
+    private void ProjectInfrastructure() =>
+        Add(new ProjectInfrastructureStep(shards.ToImmutableArray(), ServiceBuilder.ReadRole(readers)));
+
     private void ProjectFiles()
     {
         var primary = st == null ? null : desired.Single(d => d.Member.Role == MemberRole.Primary).Seen;
@@ -164,7 +167,7 @@ internal sealed partial class Planner
         var primary = st == null ? null : desired.Single(d => d.Member.Role == MemberRole.Primary).Seen;
         bool startVoters = st != null && primary?.Live?.Role == ObservedNodeRole.Primary && Ready(primary);
         if (data.Length == 0 && !startVoters) return Wait("Awaiting Sentinel primary IP and live role");
-        Add(new ProjectInfrastructureStep(shards.ToImmutableArray()));
+        ProjectInfrastructure();
         ProjectFiles();
         foreach (var d in data)
         {
@@ -198,6 +201,10 @@ internal sealed partial class Planner
                     ValkeyConfigRenderer.DataPort, peer.Name), coordinator, peer);
     }
 
+    private void AttachSentinelReplica(ObservedMember replica, ObservedMember primary) =>
+        Add(new ReplicaOfStep(replica.Name, replica.Live!.RunId,
+            new(primary.PodAddress!, ValkeyConfigRenderer.DataPort), RewriteConfig: true), replica, primary);
+
     private Blocked? AttachReplicas()
     {
         foreach (var d in desired.Where(d => d.Member.Role is MemberRole.Replica or MemberRole.Reader))
@@ -213,28 +220,21 @@ internal sealed partial class Planner
                 records.Any(r => r.Name == replica.Name && r.ObservedRole == "Primary"))
                 return Ambiguous("Waiting for the returning primary to follow the promoted owner");
             if (ct == null)
-                Add(new ReplicaOfStep(replica.Name, replica.Live.RunId, upstream), replica, primary);
+            {
+                if (replica.Live.Role == ObservedNodeRole.Replica)
+                {
+                    if (replica.Live.Replication is { } history &&
+                        primary.Live!.Replication?.ContainsHistoryOf(history) != true)
+                        return Ambiguous("Replica history is outside the elected primary's stream");
+                }
+                else if (!TopologyHealth.UnattachedReplica(replica, ss, primary))
+                    return Ambiguous("Cannot prove this data member is safe to attach");
+                AttachSentinelReplica(replica, primary);
+            }
             else
                 Add(new ClusterReplicateStep(replica.Name, replica.Live.NativeId, primary.Name,
                     primary.Live!.NativeId!), replica, primary);
         }
         return null;
-    }
-
-    private void Labels(bool afterAttachment = false)
-    {
-        foreach (var d in desired)
-        {
-            if (d.Seen is not { Live: { } runtime, PodUid: not null, PodTerminating: false } m) continue;
-            var role = m.Tier == MemberTier.Reader ? MemberRole.Reader : runtime.Role switch
-            {
-                ObservedNodeRole.Primary => MemberRole.Primary,
-                ObservedNodeRole.Replica => MemberRole.Replica,
-                _ => MemberRole.Sentinel
-            };
-            if (afterAttachment) role = d.Member.Role;
-            if (afterAttachment || m.CurrentRoleLabel != role.ToString().ToLowerInvariant() || m.ShardId != d.Member.ShardId)
-                Add(new SyncRoleLabelStep(d.Member with { Role = role }), m);
-        }
     }
 }

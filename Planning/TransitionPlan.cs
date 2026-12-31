@@ -84,7 +84,7 @@ public abstract record TransitionStep
         JsonSerializer.SerializeToUtf8Bytes(this, StepJson.Default.TransitionStep)));
 }
 
-public sealed record ProjectInfrastructureStep(IReadOnlyList<int> ActiveShardIds) : TransitionStep;
+public sealed record ProjectInfrastructureStep(IReadOnlyList<int> ActiveShardIds, MemberRole? ReadRole = null) : TransitionStep;
 public sealed record ProjectFilesStep(IPAddress? InitialSentinelPrimaryIp) : TransitionStep
 {
     private readonly string? address = InitialSentinelPrimaryIp?.ToString();
@@ -97,7 +97,11 @@ public sealed record EnsureMemberStep(WorkloadMember Member, ColdRestorePodOptio
     private static ColdRestorePodOptions? Copy(ColdRestorePodOptions? value) => value == null ? null :
         value with { S3 = value.S3.DeepCopy(), Spool = value.Spool?.DeepCopy() };
 }
-public sealed record SyncRoleLabelStep(WorkloadMember Member) : TransitionStep;
+public sealed record SyncRoleLabelStep(WorkloadMember Member, bool Serving = false) : TransitionStep
+{
+    [JsonIgnore]
+    internal string RoleLabel => WorkloadLabels.RoleValue(Member, Serving);
+}
 public sealed record ClusterMeetStep(string CoordinatorMember, string? ExpectedCoordinatorNativeId,
     IPAddress PeerNumericIp, int PeerPort, string PeerMember) : TransitionStep
 {
@@ -109,7 +113,7 @@ public sealed record ClusterAddSlotsRangeStep(string TargetMember, string Expect
 public sealed record ClusterReplicateStep(string ReplicaMember, string? ExpectedReplicaNativeId,
     string PrimaryMember, string ExpectedPrimaryNativeId) : TransitionStep;
 public sealed record ReplicaOfStep(string ReplicaMember, string? ExpectedReplicaRunId,
-    ValkeyEndpoint? PrimaryEndpoint) : TransitionStep;
+    ValkeyEndpoint? PrimaryEndpoint, bool RewriteConfig = false) : TransitionStep;
 public sealed record DynamicConfigSetStep(string TargetMember, string? ExpectedNativeOrRunId,
     IReadOnlyList<KeyValuePair<string, string>> Directives, bool RewriteConfig) : TransitionStep;
 public sealed record SentinelSetStep(string VoterMember, string ExpectedVoterMyId, string PrimaryName,

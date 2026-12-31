@@ -9,7 +9,24 @@ public sealed record ReplicationPeerStatus(ValkeyEndpoint Endpoint, string State
 public sealed record ReplicationInfo(string Role, string ReplicationId, long PrimaryOffset, long? ReplicaOffset,
     string? PrimaryLinkStatus, long ConnectedReplicas, bool? SyncInProgress,
     ValkeyEndpoint? PrimaryEndpoint, long? PrimaryLastIoSecondsAgo, long? PrimaryLinkDownSinceSeconds,
-    IReadOnlyList<ReplicationPeerStatus> ConnectedReplicaPeers);
+    IReadOnlyList<ReplicationPeerStatus> ConnectedReplicaPeers)
+{
+    public string? SecondaryReplicationId { get; init; }
+    public long? SecondReplicationOffset { get; init; }
+
+    // PSYNC asks for the next byte. The secondary history therefore ends
+    // one byte before second_repl_offset, both on promotion and on RDB load.
+    private static bool Valid(string? id) => id is { Length: 40 } && id.All(char.IsAsciiHexDigit) && id.Any(c => c != '0');
+
+    private bool Covers(string? id, long offset) =>
+        Valid(id) && offset >= 0 && offset <= PrimaryOffset &&
+        (ReplicationId == id || SecondaryReplicationId == id && offset < SecondReplicationOffset);
+
+    public bool ContainsHistoryOf(ReplicationInfo candidate) =>
+        Covers(candidate.ReplicationId, candidate.PrimaryOffset) ||
+        candidate.PrimaryOffset >= 0 && candidate.SecondReplicationOffset - 1 == candidate.PrimaryOffset &&
+        Covers(candidate.SecondaryReplicationId, candidate.PrimaryOffset);
+}
 public sealed record PersistenceInfo(bool Loading, bool AofEnabled, bool Saving, bool Rewriting, string LastSaveStatus, string LastAofWriteStatus);
 public sealed record TlsInfo(string? ServerSerial, long? ServerExpiresInSeconds, string? ClientSerial, string? CaSerial);
 public sealed record SentinelInfo(long Masters, bool Tilt, long? TiltSinceSeconds, long RunningScripts);
@@ -18,6 +35,9 @@ public sealed record AclUserInfo(bool Enabled, IReadOnlyList<string> Flags, IRea
 public sealed record MemoryInfo(long UsedMemory, long UsedMemoryRss, long? MaxMemory);
 public sealed record ValkeyInfo(IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Sections)
 {
+    // DBSIZE covers only the selected database.
+    public bool KeyspaceEmpty => Section("Keyspace").Count == 0;
+
     public ServerInfo Server
     {
         get
@@ -42,7 +62,11 @@ public sealed record ValkeyInfo(IReadOnlyDictionary<string, IReadOnlyDictionary<
             return new(role, Field(s, "master_replid"), Numeric(s, "master_repl_offset"),
                 OptionalNumber(s, "slave_repl_offset"), s.GetValueOrDefault("master_link_status"), count,
                 s.ContainsKey("master_sync_in_progress") ? Flag(s, "master_sync_in_progress") : null,
-                primary, OptionalNumber(s, "master_last_io_seconds_ago"), OptionalNumber(s, "master_link_down_since_seconds"), peers);
+                primary, OptionalNumber(s, "master_last_io_seconds_ago"), OptionalNumber(s, "master_link_down_since_seconds"), peers)
+            {
+                SecondaryReplicationId = s.GetValueOrDefault("master_replid2"),
+                SecondReplicationOffset = OptionalNumber(s, "second_repl_offset")
+            };
         }
     }
 
