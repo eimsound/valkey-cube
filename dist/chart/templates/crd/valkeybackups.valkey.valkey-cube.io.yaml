@@ -1,0 +1,273 @@
+{{- if .Values.crd.enabled }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.1.0-preview.1
+{{- if .Values.crd.keep }}
+    "helm.sh/resource-policy": keep
+{{- end }}
+  name: valkeybackups.valkey.valkey-cube.io
+spec:
+  group: valkey.valkey-cube.io
+  names:
+    kind: ValkeyBackup
+    listKind: ValkeyBackupList
+    plural: valkeybackups
+    shortNames:
+    - vkb
+    singular: valkeybackup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRef.name
+      name: Target
+      type: string
+    - jsonPath: .spec.method
+      name: Method
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.totalBytes
+      name: Bytes
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ValkeyBackup is the Schema for one-shot Valkey backups.
+        properties:
+          apiVersion:
+            description: APIVersion defines the versioned schema of this representation of an object.
+            type: string
+          kind:
+            description: Kind is a string value representing the REST resource this object represents.
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Immutable single backup execution against a ValkeyCluster or ValkeySentinel.
+            properties:
+              allowPrimaryFallback:
+                default: false
+                type: boolean
+              artifactRetentionPolicy:
+                default: Retain
+                enum:
+                - Retain
+                - Delete
+                type: string
+              consistencyClass:
+                default: PerShardPointInTime
+                enum:
+                - PerShardPointInTime
+                - CrashConsistentVolume
+                type: string
+              destination:
+                description: Combined destination settings for ValkeyBackup.
+                properties:
+                  s3:
+                    description: S3-compatible object storage destination for RDB backups and restores.
+                    properties:
+                      bucket:
+                        maxLength: 255
+                        minLength: 3
+                        type: string
+                      credentialsSecretName:
+                        maxLength: 253
+                        type: string
+                      endpoint:
+                        maxLength: 512
+                        type: string
+                      forcePathStyle:
+                        default: false
+                        type: boolean
+                      prefix:
+                        maxLength: 512
+                        type: string
+                      region:
+                        default: us-east-1
+                        maxLength: 64
+                        minLength: 1
+                        type: string
+                    required:
+                    - bucket
+                    type: object
+                  spool:
+                    description: 'Spool storage settings for the 3-step Backup Job (capture -> valkey-check-rdb -> upload).'
+                    properties:
+                      maxBytes:
+                        description: Hard byte ceiling enforced by valkey-tool before every write during capture.
+                        format: int64
+                        minimum: 1048576
+                        type: integer
+                      sizeLimit:
+                        default: 20Gi
+                        maxLength: 32
+                        minLength: 2
+                        pattern: '^[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|K|M|G|T|P|E)?$'
+                        type: string
+                      storageClassName:
+                        maxLength: 253
+                        type: string
+                      storageType:
+                        default: EmptyDir
+                        enum:
+                        - EmptyDir
+                        - EphemeralPvc
+                        type: string
+                    type: object
+                  volumeSnapshot:
+                    description: Physical CSI VolumeSnapshot backup settings (P03).
+                    properties:
+                      exportCloneToS3:
+                        description: Optional S3 export performed from an isolated clone of the snapshot.
+                        properties:
+                          bucket:
+                            maxLength: 255
+                            minLength: 3
+                            type: string
+                          credentialsSecretName:
+                            maxLength: 253
+                            type: string
+                          endpoint:
+                            maxLength: 512
+                            type: string
+                          forcePathStyle:
+                            default: false
+                            type: boolean
+                          prefix:
+                            maxLength: 512
+                            type: string
+                          region:
+                            default: us-east-1
+                            maxLength: 64
+                            minLength: 1
+                            type: string
+                        required:
+                        - bucket
+                        type: object
+                      volumeSnapshotClassName:
+                        maxLength: 253
+                        type: string
+                    type: object
+                type: object
+              method:
+                default: Rdb
+                enum:
+                - Rdb
+                - VolumeSnapshot
+                type: string
+              targetRef:
+                description: Immutable same-namespace reference to either a ValkeyCluster or a ValkeySentinel.
+                properties:
+                  kind:
+                    enum:
+                    - ValkeyCluster
+                    - ValkeySentinel
+                    type: string
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+              ttlSeconds:
+                format: int64
+                minimum: 3600
+                type: integer
+            required:
+            - destination
+            - targetRef
+            type: object
+            x-kubernetes-validations:
+            - message: ValkeyBackup spec is immutable after creation
+              rule: self == oldSelf
+            - message: 'destination must match the selected backup method (s3 for Rdb, volumeSnapshot for VolumeSnapshot)'
+              rule: '(self.method == ''Rdb'' && has(self.destination.s3)) || (self.method == ''VolumeSnapshot'' && has(self.destination.volumeSnapshot))'
+          status:
+            description: Observed execution and verified artifact metadata of ValkeyBackup.
+            properties:
+              backupId:
+                maxLength: 64
+                type: string
+              completedAt:
+                format: date-time
+                type: string
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                    reason:
+                      type: string
+                    status:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              jobName:
+                maxLength: 253
+                type: string
+              manifestPath:
+                maxLength: 1024
+                type: string
+              manifestSha256:
+                maxLength: 64
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Pending
+                - Running
+                - Verifying
+                - Uploading
+                - Succeeded
+                - Failed
+                type: string
+              rdbFormat:
+                maxLength: 32
+                type: string
+              shardCount:
+                format: int32
+                type: integer
+              startedAt:
+                format: date-time
+                type: string
+              targetUid:
+                maxLength: 64
+                type: string
+              totalBytes:
+                format: int64
+                type: integer
+              valkeyVersion:
+                maxLength: 32
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

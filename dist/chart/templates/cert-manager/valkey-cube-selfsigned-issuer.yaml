@@ -1,0 +1,12 @@
+{{- if .Values.certManager.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  labels:
+    app.kubernetes.io/name: {{ include "valkey-cube.name" . }}
+    app.kubernetes.io/managed-by: kustomize
+  name: {{ include "valkey-cube.resourceName" (dict "suffix" "selfsigned-issuer" "context" $) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  selfSigned: {}
+{{- end }}

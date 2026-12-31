@@ -1,0 +1,67 @@
+# Optional overrides for the chart name and the release's resource name prefix.
+# nameOverride: ""
+# fullnameOverride: ""
+
+manager:
+  enabled: true
+  replicas: 1
+  image:
+    repository: "ghcr.io/eimsound/valkey-cube"
+    tag: "0.1.0-preview.1"
+    # A digest takes precedence over the tag.
+    digest: ""
+    pullPolicy: "IfNotPresent"
+  args:
+    - "--leader-elect"
+    - "--health-probe-bind-address=:8081"
+  # Helm replaces this entire list on override. Include the tool image for backup and restore Jobs.
+  env:
+    - name: VALKEY_TOOL_IMAGE
+      value: "ghcr.io/eimsound/valkey-tool:0.1.0-preview.1"
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+      - ALL
+  resources:
+    limits:
+      cpu: 500m
+      memory: 128Mi
+    requests:
+      cpu: 10m
+      memory: 64Mi
+
+rbac:
+  enabled: true
+
+serviceAccount:
+  enabled: true
+  # Set the name of an existing ServiceAccount when enabled is false.
+  name: ""
+
+crd:
+  enabled: true
+  # Retain the cluster-wide CRDs and their custom resources on uninstall.
+  keep: true
+
+# Expose the manager's authenticated HTTPS metrics endpoint through a ClusterIP Service.
+# The manager uses its own TLS certificate. The generated metrics Secret is not mounted.
+metrics:
+  enabled: true
+  port: 8443
+
+# Validating webhooks require both webhook.enabled and certManager.enabled.
+# The Service listens on port 443 and forwards to this manager port.
+webhook:
+  enabled: true
+  port: 9443
+
+# Install cert-manager separately before installing this chart. Set to false to
+# omit the Issuer, Certificates and validating webhooks.
+certManager:
+  enabled: true

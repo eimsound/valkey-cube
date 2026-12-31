@@ -1,0 +1,155 @@
+{{- if .Values.rbac.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "valkey-cube.resourceName" (dict "suffix" "manager-role" "context" $) }}
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - configmaps
+  - persistentvolumeclaims
+  - pods
+  - secrets
+  - services
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - cert-manager.io
+  resources:
+  - certificates
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - monitoring.coreos.com
+  resources:
+  - servicemonitors
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - snapshot.storage.k8s.io
+  resources:
+  - volumesnapshots
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups/finalizers
+  - valkeyclusters/finalizers
+  - valkeyrestores/finalizers
+  - valkeyscheduledbackups/finalizers
+  - valkeysentinels/finalizers
+  - valkeyusers/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeybackups/status
+  - valkeyrestores/status
+  - valkeyscheduledbackups/status
+  - valkeyusers/status
+  verbs:
+  - patch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyclusters
+  - valkeyrestores
+  - valkeysentinels
+  - valkeyusers
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyclusters/status
+  - valkeysentinels/status
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyscheduledbackups
+  verbs:
+  - get
+  - list
+  - watch
+{{- end }}

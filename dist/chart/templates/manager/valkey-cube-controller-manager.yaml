@@ -1,0 +1,107 @@
+{{- if .Values.manager.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "valkey-cube.resourceName" (dict "suffix" "controller-manager" "context" $) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: {{ include "valkey-cube.name" . }}
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: {{ include "valkey-cube.name" . }}
+  replicas: {{ .Values.manager.replicas }}
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+      labels:
+        control-plane: controller-manager
+        app.kubernetes.io/name: {{ include "valkey-cube.name" . }}
+    spec:
+{{- with .Values.manager.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+      containers:
+      - command:
+        - /manager
+        args:
+{{- with .Values.manager.args }}
+{{- toYaml . | nindent 10 }}
+{{- end }}
+          - --metrics-bind-address={{ if .Values.metrics.enabled }}:{{ .Values.metrics.port }}{{ else }}0{{ end }}
+          - --webhook-port={{ if and .Values.webhook.enabled .Values.certManager.enabled }}{{ .Values.webhook.port }}{{ else }}-1{{ end }}
+{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+          - "--webhook-cert-path=/tmp/k8s-webhook-server/serving-certs"
+{{- end }}
+{{- if .Values.manager.image.digest }}
+        image: "{{ .Values.manager.image.repository }}@{{ .Values.manager.image.digest }}"
+{{- else }}
+        image: "{{ .Values.manager.image.repository }}:{{ .Values.manager.image.tag | default .Chart.AppVersion }}"
+{{- end }}
+        name: manager
+        ports:
+        - containerPort: 8081
+          name: health
+          protocol: TCP
+{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+        - containerPort: {{ .Values.webhook.port }}
+          name: webhook-server
+          protocol: TCP
+{{- end }}
+{{- if .Values.metrics.enabled }}
+        - name: metrics
+          containerPort: {{ .Values.metrics.port }}
+          protocol: TCP
+{{- end }}
+{{- with .Values.manager.securityContext }}
+        securityContext:
+          {{- toYaml . | nindent 10 }}
+{{- end }}
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+{{- with .Values.manager.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+{{- end }}
+        volumeMounts:
+{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+        - mountPath: /tmp/k8s-webhook-server/serving-certs
+          name: webhook-certs
+          readOnly: true
+{{- end }}
+        imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+{{- with .Values.manager.env }}
+{{- $env := deepCopy . }}
+{{- $secretKeyRef := dict "webhook-server-cert" (include "valkey-cube.resourceName" (dict "suffix" "webhook-server-cert" "context" $)) "metrics-server-cert" (include "valkey-cube.resourceName" (dict "suffix" "metrics-server-cert" "context" $)) }}
+{{- range $env }}{{- with .valueFrom }}
+{{- with .secretKeyRef }}
+{{- if hasKey $secretKeyRef .name }}
+{{- $_ := set . "name" (get $secretKeyRef .name) }}
+{{- end }}{{- end }}{{- end }}{{- end }}
+        env:
+          {{- toYaml $env | nindent 10 }}
+{{- end }}
+      volumes:
+{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+      - name: webhook-certs
+        secret:
+          secretName: {{ include "valkey-cube.resourceName" (dict "suffix" "webhook-server-cert" "context" $) }}
+{{- end }}
+      serviceAccountName: {{ include "valkey-cube.serviceAccountName" . }}
+      terminationGracePeriodSeconds: 10
+{{- end }}

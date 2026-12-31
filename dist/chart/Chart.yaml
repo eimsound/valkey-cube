@@ -1,0 +1,15 @@
+apiVersion: v2
+name: valkey-cube
+description: Kubernetes operator for Valkey 9.2+ clusters, Sentinel deployments, and backups
+type: application
+
+version: 0.1.0-preview.1
+appVersion: "0.1.0-preview.1"
+
+keywords:
+  - valkey
+  - kubernetes
+  - operator
+
+annotations:
+  cubebuilder.io/generated-by: cubebuilder

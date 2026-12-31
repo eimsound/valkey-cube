@@ -6,6 +6,10 @@ cliVersion: 0.1.0-preview.1
 domain: valkey-cube.io
 layout:
 - csharp.cubebuilder.io/v1
+plugins:
+  helm.cubebuilder.io/v2-alpha:
+    manifests: dist/install.yaml
+    output: dist
 projectName: valkey-cube
 repo: ValkeyCube
 resources:
