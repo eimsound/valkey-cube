@@ -253,9 +253,15 @@ public sealed class ValkeyUserReconcilerTests
         var root = await f.F.Cluster();
         root.Status!.Operation = new()
         {
-            Id = Guid.NewGuid().ToString("N"), Kind = kind, Phase = phase, TargetUid = f.F.Target.Uid,
-            RequestUid = request, DeadlineAt = f.Clock.GetUtcNow().AddSeconds(deadline).UtcDateTime,
-            Attempt = 6, UpdatedAt = f.Clock.GetUtcNow().UtcDateTime, RequestGeneration = root.Metadata.Generation
+            Id = Guid.NewGuid().ToString("N"),
+            Kind = kind,
+            Phase = phase,
+            TargetUid = f.F.Target.Uid,
+            RequestUid = request,
+            DeadlineAt = f.Clock.GetUtcNow().AddSeconds(deadline).UtcDateTime,
+            Attempt = 6,
+            UpdatedAt = f.Clock.GetUtcNow().UtcDateTime,
+            RequestGeneration = root.Metadata.Generation
         };
         await f.Client.Status().UpdateAsync(root);
         return (await f.F.Cluster()).Metadata.ResourceVersion;
