@@ -170,6 +170,9 @@ new ValkeyRestoreReconciler(
 ValkeyV1alpha1Webhooks.ValkeyClusterWebhook.SetupWebhookWithManager(mgr);
 ValkeyV1alpha1Webhooks.ValkeySentinelWebhook.SetupWebhookWithManager(mgr);
 ValkeyV1alpha1Webhooks.ValkeyUserWebhook.SetupWebhookWithManager(mgr);
+ValkeyV1alpha1Webhooks.ValkeyBackupWebhook.SetupWebhookWithManager(mgr);
+ValkeyV1alpha1Webhooks.ValkeyScheduledBackupWebhook.SetupWebhookWithManager(mgr);
+ValkeyV1alpha1Webhooks.ValkeyRestoreWebhook.SetupWebhookWithManager(mgr);
 // +kubebuilder:scaffold:webhooks
 
 mgr.AddHealthzCheck("healthz", HealthzChecks.Ping);

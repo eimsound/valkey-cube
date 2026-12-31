@@ -17,6 +17,7 @@ limitations under the License.
 using System.Text.Json.Serialization;
 using k8s.Models;
 using KubeMachinery.Annotations;
+using ValkeyCube.Storage;
 
 namespace ValkeyCube.Api.V1alpha1;
 
@@ -561,6 +562,14 @@ public sealed partial class ValkeyBackupSpoolSpec
 /// </summary>
 public sealed partial class ValkeyBackupDestinationSpec
 {
+    internal string? InvalidEndpointField()
+    {
+        if (!S3Validation.TryEndpoint(S3?.Endpoint, out _)) return "s3.endpoint";
+        if (!S3Validation.TryEndpoint(VolumeSnapshot?.ExportCloneToS3?.Endpoint, out _))
+            return "volumeSnapshot.exportCloneToS3.endpoint";
+        return null;
+    }
+
     [JsonPropertyName("s3")]
     public ValkeyS3DestinationSpec? S3 { get; set; }
 

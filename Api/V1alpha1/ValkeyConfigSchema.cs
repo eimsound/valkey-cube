@@ -30,6 +30,7 @@ public sealed record ValkeyConfigDirectiveRule(
     string DefaultValue92)
 {
     internal string? AliasFor { get; init; }
+    internal string CanonicalName => AliasFor ?? Name;
 }
 
 /// <summary>

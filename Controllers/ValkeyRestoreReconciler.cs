@@ -135,6 +135,11 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         if (string.IsNullOrWhiteSpace(prefix) || string.IsNullOrWhiteSpace(s3.Bucket) ||
             workload.IsReservedSecret(s3.CredentialsSecretName) || !S3Validation.TryEndpoint(s3.Endpoint, out _))
             return await Publish("Failed", "InvalidManifestSource");
+        var credentialStatus = await S3CredentialPreflight.CheckAsync(reader, ns, s3.CredentialsSecretName, ct);
+        if (credentialStatus == S3CredentialStatus.Missing)
+            return target.Holds("Restore", uid) ? await Publish("Failed", "S3CredentialsUnavailable") :
+                await Publish("Pending", "AwaitingS3Credentials", 5);
+        if (credentialStatus == S3CredentialStatus.Invalid) return await Publish("Failed", "InvalidS3Credentials");
         if (resource.Status?.TargetUid == null || resource.Status.SourceBackupUid != status.SourceBackupUid)
             return await Publish("Validating", "SourceBound", 1);
 

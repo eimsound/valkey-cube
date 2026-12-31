@@ -12,7 +12,7 @@ public static class S3Validation
     {
         endpoint = null;
         if (value == null) return true;
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsWellFormedOriginalString() ||
+        if (value.Any(char.IsWhiteSpace) || !Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsWellFormedOriginalString() ||
             uri.Scheme is not ("http" or "https") || uri.Host.Length == 0 ||
             uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0) return false;
 

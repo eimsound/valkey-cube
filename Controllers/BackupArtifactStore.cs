@@ -6,6 +6,19 @@ using ValkeyCube.Storage;
 
 namespace ValkeyCube.Controllers;
 
+internal enum S3CredentialStatus { Valid, Missing, Invalid }
+
+internal static class S3CredentialPreflight
+{
+    internal static async Task<S3CredentialStatus> CheckAsync(IReader reader, string ns, string? secretName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(secretName)) return S3CredentialStatus.Valid;
+        var secret = await reader.ReadAsync<V1Secret>(new(ns, secretName), ct);
+        if (secret == null) return S3CredentialStatus.Missing;
+        return S3Validation.Credentials(secret.Data) == null ? S3CredentialStatus.Invalid : S3CredentialStatus.Valid;
+    }
+}
+
 public interface IBackupArtifactStore
 {
     Task<DownloadedManifestResult> DownloadManifestAsync(string ns, ValkeyS3DestinationSpec s3, string isolatedPrefix,
@@ -17,10 +30,6 @@ public sealed class LiveBackupArtifactStore(IReader reader) : IBackupArtifactSto
 {
     internal static string Prefix(ValkeyS3DestinationSpec s3, string id) =>
         string.IsNullOrWhiteSpace(s3.Prefix?.Trim('/')) ? id : $"{s3.Prefix.Trim('/')}/{id}";
-
-    internal static bool ValidEndpoints(ValkeyBackupDestinationSpec destination) =>
-        S3Validation.TryEndpoint(destination.S3?.Endpoint, out _) &&
-        S3Validation.TryEndpoint(destination.VolumeSnapshot?.ExportCloneToS3?.Endpoint, out _);
 
     private async Task<S3ArtifactStore> OpenAsync(string ns, ValkeyS3DestinationSpec s3, string prefix, CancellationToken ct)
     {

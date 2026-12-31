@@ -10,6 +10,26 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-valkey-valkey-cube-io-v1alpha1-valkeybackup
+  failurePolicy: Fail
+  name: vvalkeybackup-v1alpha1.valkey.valkey-cube.io
+  rules:
+  - apiGroups:
+    - valkey.valkey-cube.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - valkeybackups
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-valkey-valkey-cube-io-v1alpha1-valkeycluster
   failurePolicy: Fail
   name: vvalkeycluster-v1alpha1.valkey.valkey-cube.io
@@ -23,6 +43,46 @@ webhooks:
     - UPDATE
     resources:
     - valkeyclusters
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-valkey-valkey-cube-io-v1alpha1-valkeyrestore
+  failurePolicy: Fail
+  name: vvalkeyrestore-v1alpha1.valkey.valkey-cube.io
+  rules:
+  - apiGroups:
+    - valkey.valkey-cube.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - valkeyrestores
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-valkey-valkey-cube-io-v1alpha1-valkeyscheduledbackup
+  failurePolicy: Fail
+  name: vvalkeyscheduledbackup-v1alpha1.valkey.valkey-cube.io
+  rules:
+  - apiGroups:
+    - valkey.valkey-cube.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - valkeyscheduledbackups
   sideEffects: None
 - admissionReviewVersions:
   - v1

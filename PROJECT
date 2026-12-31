@@ -66,6 +66,9 @@ resources:
   kind: ValkeyBackup
   path: ValkeyCube.Api.V1alpha1
   version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 - api:
     crdVersion: v1
     namespaced: true
@@ -77,6 +80,9 @@ resources:
   kind: ValkeyScheduledBackup
   path: ValkeyCube.Api.V1alpha1
   version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 - api:
     crdVersion: v1
     namespaced: true
@@ -88,4 +94,7 @@ resources:
   kind: ValkeyRestore
   path: ValkeyCube.Api.V1alpha1
   version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 version: "3"

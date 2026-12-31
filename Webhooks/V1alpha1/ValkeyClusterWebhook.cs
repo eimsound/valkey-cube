@@ -74,6 +74,7 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
         ArgumentNullException.ThrowIfNull(newObj);
         _logger.LogInformation("Validating update for ValkeyCluster {Name}", newObj.Metadata?.Name);
 
+        if (ValkeyAdmissionRules.IsFinalizerUpdate(oldObj, newObj)) return Task.FromResult<IReadOnlyList<string>?>(null);
         ValidateCommon(newObj);
         ValkeyAdmissionRules.ValidatePersistenceUpdate(oldObj.Spec.Persistence, newObj.Spec.Persistence);
 

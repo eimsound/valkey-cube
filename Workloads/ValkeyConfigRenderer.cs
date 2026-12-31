@@ -119,7 +119,7 @@ public static class ValkeyConfigRenderer
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in (overrides ?? []).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
         {
-            if (!schema.TryGetValue(key, out var rule) || !seen.Add(key) ||
+            if (!schema.TryGetValue(key, out var rule) || !seen.Add(rule.CanonicalName) ||
                 rule.MergeKind is not (ValkeyConfigMergeKind.StaticScalar or ValkeyConfigMergeKind.DynamicScalar))
                 throw new ArgumentException($"Unsupported or duplicate directive: {key}");
             var line = $"{rule.Name} {Quote(value)}";

@@ -50,6 +50,42 @@ public sealed class S3PreflightTests
             new LiveBackupArtifactStore(f.Client).DownloadManifestAsync("ns", s3, "prefix", null, default));
     }
 
+    [Theory]
+    [InlineData("users.acl", true)]
+    [InlineData("tls.key", false)]
+    public async Task RestoreRejectsMixedCredentialsBeforeBindingOrDownload(string key, bool external)
+    {
+        using var f = new PeripheralFixture(new()
+        {
+            Bootstrap = new() { RestoreName = "restore" },
+            Tls = new() { Enabled = false }
+        });
+        var secret = Credentials();
+        secret.Data[key] = "private"u8.ToArray();
+        await f.Client.CreateAsync(secret);
+        var backup = NewBackup();
+        var s3 = backup.Spec.Destination.S3!;
+        s3.CredentialsSecretName = "s3";
+        string manifest = "daily/id/" + BackupManifestFileName;
+        var restore = new ValkeyRestore { Metadata = Meta("restore"), Spec = new() { TargetRef = Target() } };
+        if (external) restore.Spec.ExternalSource = new() { S3 = s3, ManifestKey = manifest };
+        else
+        {
+            await f.Client.CreateAsync(backup);
+            backup.Status = new() { Phase = "Succeeded", ManifestSha256 = Digest, ManifestPath = manifest };
+            await f.Client.Status().UpdateAsync(backup);
+            restore.Spec.BackupName = backup.Metadata.Name;
+        }
+        await f.Client.CreateAsync(restore);
+        await f.Run(f.Restore, "restore", 2);
+        var status = (await f.Read<ValkeyRestore>("restore")).Status!;
+        Assert.Equal("Failed", status.Phase);
+        Assert.Equal("InvalidS3Credentials", status.Conditions![0].Reason);
+        Assert.Null(status.VerifiedManifestSha256);
+        Assert.Null(f.Prefix);
+        Assert.Empty(await f.Client.ListAsync<V1Pod>());
+    }
+
     [Fact]
     public async Task MissingSecretWaitsAndValidSessionCredentialsAllowJob()
     {
@@ -80,7 +116,8 @@ public sealed class S3PreflightTests
     {
         using var f = new PeripheralFixture(new()
         {
-            Bootstrap = new() { RestoreName = "restore" }, Tls = new() { Enabled = false }
+            Bootstrap = new() { RestoreName = "restore" },
+            Tls = new() { Enabled = false }
         });
         var backup = NewBackup();
         var destination = backup.Spec!.Destination;

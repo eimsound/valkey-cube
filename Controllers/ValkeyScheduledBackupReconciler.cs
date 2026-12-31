@@ -63,7 +63,7 @@ public sealed class ValkeyScheduledBackupReconciler(IKubeClient client, Scheme s
             return result;
         }
 
-        if (!LiveBackupArtifactStore.ValidEndpoints(spec.Template.Destination))
+        if (spec.Template.Destination.InvalidEndpointField() != null)
             return await Publish("InvalidS3Destination", ReconcileResult.Empty, true);
 
         CronSchedule schedule;

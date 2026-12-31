@@ -15,6 +15,9 @@ limitations under the License.
 */
 
 using System.Globalization;
+using System.Text.Json;
+using KubeMachinery.Schema;
+using KubeMachinery.Serialization;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Planning;
 using ValkeyCube.Workloads;
@@ -31,6 +34,22 @@ internal static class ValkeyAdmissionRules
     {
         "redis", "redis-stack", "redis-stack-server", "redis-server"
     };
+
+    // Older objects may predate a validation rule. Adding or removing a finalizer
+    // must still work, but cannot be used to bypass validation of spec or label changes.
+    public static bool IsFinalizerUpdate<TSpec>(CustomResource<TSpec> previous, CustomResource<TSpec> next)
+        where TSpec : new()
+    {
+        var before = previous.Metadata;
+        var after = next.Metadata;
+        if ((before.Finalizers ?? []).SequenceEqual(after.Finalizers ?? []) || before.Name != after.Name ||
+            (before.Labels?.Count ?? 0) != (after.Labels?.Count ?? 0) ||
+            before.Labels?.Any(pair => after.Labels?.Contains(pair) != true) == true) return false;
+
+        static JsonElement Spec(TSpec spec) => JsonSerializer.SerializeToElement(
+            spec, KubeJsonSerializer.GetTypeInfo<TSpec>());
+        return JsonElement.DeepEquals(Spec(previous.Spec), Spec(next.Spec));
+    }
 
     public static void ValidateClusterNameBudget(string? name, bool isCluster)
     {
@@ -181,7 +200,7 @@ internal static class ValkeyAdmissionRules
                     $"{fieldPath}['{key}'] is not in the allow-listed Valkey 9.2+ configuration schema.");
             }
 
-            var canonical = rule.AliasFor ?? rule.Name;
+            var canonical = rule.CanonicalName;
             if (!seen.TryAdd(canonical, key))
                 throw new InvalidOperationException($"{fieldPath}: '{key}' and '{seen[canonical]}' specify the same directive.");
         }

@@ -9,12 +9,14 @@ public sealed class TopologyValidationTests
 {
     private static ValkeyCluster Cluster() => new()
     {
-        Metadata = new() { Name = "db" }, Spec = new() { Tls = new() { Enabled = false } }
+        Metadata = new() { Name = "db" },
+        Spec = new() { Tls = new() { Enabled = false } }
     };
 
     private static ValkeySentinel Sentinel() => new()
     {
-        Metadata = new() { Name = "db" }, Spec = new() { Tls = new() { Enabled = false } }
+        Metadata = new() { Name = "db" },
+        Spec = new() { Tls = new() { Enabled = false } }
     };
 
     private static async Task RejectBoth(ValkeyCluster cluster, ValkeySentinel sentinel, string field)
@@ -25,6 +27,28 @@ public sealed class TopologyValidationTests
         Assert.Contains(field, (await Assert.ThrowsAsync<InvalidOperationException>(() => s.ValidateCreateAsync(sentinel))).Message);
         await Assert.ThrowsAsync<InvalidOperationException>(() => c.ValidateUpdateAsync(Cluster(), cluster));
         await Assert.ThrowsAsync<InvalidOperationException>(() => s.ValidateUpdateAsync(Sentinel(), sentinel));
+    }
+
+    [Fact]
+    public async Task FinalizerRemovalToleratesUnchangedHistoricalViolationsOnly()
+    {
+        var cluster = Cluster();
+        var sentinel = Sentinel();
+        cluster.Metadata.Finalizers = sentinel.Metadata.Finalizers = ["example.org/cleanup"];
+        cluster.Metadata.DeletionTimestamp = sentinel.Metadata.DeletionTimestamp = DateTime.UtcNow;
+        cluster.Spec.Placement.PreferredZones = [" "];
+        sentinel.Metadata.Labels = new Dictionary<string, string> { [WorkloadLabels.Prefix + "legacy"] = "old" };
+        var nextCluster = cluster.DeepCopy();
+        var nextSentinel = sentinel.DeepCopy();
+        nextCluster.Metadata.Finalizers = nextSentinel.Metadata.Finalizers = null;
+        var cw = new ValkeyClusterWebhook();
+        var sw = new ValkeySentinelWebhook();
+        await cw.ValidateUpdateAsync(cluster, nextCluster);
+        await sw.ValidateUpdateAsync(sentinel, nextSentinel);
+        nextCluster.Spec.Persistence.AppendOnly = !cluster.Spec.Persistence.AppendOnly;
+        nextSentinel.Metadata.Labels[WorkloadLabels.Prefix + "legacy"] = "new";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cw.ValidateUpdateAsync(cluster, nextCluster));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sw.ValidateUpdateAsync(sentinel, nextSentinel));
     }
 
     [Theory]

@@ -9,6 +9,7 @@ public sealed class S3ToolValidationTests
 {
     [Theory]
     [InlineData("http://@localhost")]
+    [InlineData("  https://@localhost")]
     [InlineData("https://user:private@localhost")]
     [InlineData("https://localhost?key=private")]
     [InlineData("http://localhost#private")]
