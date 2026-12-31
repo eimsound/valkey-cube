@@ -48,6 +48,9 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
         {
             var record = status.GetValueOrDefault(name);
             var pod = pods.GetValueOrDefault(name);
+            // preview.2 backup Jobs copied the target selector onto their Pods. A
+            // recorded name must still be inspected even if a Job now occupies it.
+            if (record == null && pod != null && IsBackupPod(pod)) continue;
             var pvcName = record?.PvcName ?? pod?.Spec?.Volumes?.FirstOrDefault(v => v.Name == "data")?.PersistentVolumeClaim?.ClaimName;
             var member = Identity(record, pod?.Metadata, pvcName == null ? null : claims.GetValueOrDefault(pvcName)?.Metadata);
             if (member == null)
@@ -82,12 +85,25 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
     private static string? Label(V1ObjectMeta? metadata, string key) =>
         metadata?.Labels?.TryGetValue(key, out var value) == true ? value : null;
 
+    private static bool IsBackupPod(V1Pod pod)
+    {
+        var meta = pod.Metadata;
+        if (Label(meta, WorkloadLabels.Component) != "backup" ||
+            string.IsNullOrEmpty(Label(meta, WorkloadLabels.BackupUid))) return false;
+
+        // Mixed identities still need the normal member and ownership checks.
+        return !meta.Labels.Keys.Any(key => key is WorkloadLabels.Tier or WorkloadLabels.Role or
+                WorkloadLabels.MemberId or WorkloadLabels.Incarnation or WorkloadLabels.ShardId) &&
+            meta.OwnerReferences?.Any(o => o.Controller == true && o.Kind != "Job") != true &&
+            pod.Spec?.Volumes?.Any(v => v.Name == "data" && v.PersistentVolumeClaim != null) != true;
+    }
+
     private WorkloadMember? Identity(ValkeyMemberRecord? record, V1ObjectMeta? pod, V1ObjectMeta? claim)
     {
         string? Read(string key) => Label(pod, key) ?? Label(claim, key);
         int? Number(string key) => int.TryParse(Read(key), out var n) ? n : null;
-        var id = record?.MemberId ?? Number(WorkloadLabels.Prefix + "member-id");
-        var incarnation = record?.Incarnation ?? Number(WorkloadLabels.Prefix + "incarnation");
+        var id = record?.MemberId ?? Number(WorkloadLabels.MemberId);
+        var incarnation = record?.Incarnation ?? Number(WorkloadLabels.Incarnation);
         var shard = record?.ShardId ?? Number(WorkloadLabels.ShardId);
         if (!Enum.TryParse<MemberTier>(record?.Tier ?? Read(WorkloadLabels.Tier), true, out var tier) ||
             !Enum.IsDefined(tier) || id is not >= 0 || incarnation is not >= 0) return null;

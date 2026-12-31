@@ -11,6 +11,8 @@ public static class WorkloadLabels
     public const string Tier = Prefix + "tier";
     public const string Role = Prefix + "role";
     public const string ShardId = Prefix + "shard-id";
+    public const string MemberId = Prefix + "member-id";
+    public const string Incarnation = Prefix + "incarnation";
     public const string Component = Prefix + "component";
     public const string StaticConfigHash = Prefix + "static-config-hash";
 
@@ -69,8 +71,8 @@ public static class WorkloadLabels
         var labels = Common(target, pod ? target.Pod(member.Tier).PodLabels : null);
         labels[Tier] = member.Tier.ToString().ToLowerInvariant();
         if (member.ShardId.HasValue) labels[ShardId] = member.ShardId.Value.ToString();
-        labels[Prefix + "member-id"] = member.MemberId.ToString();
-        labels[Prefix + "incarnation"] = member.Incarnation.ToString();
+        labels[MemberId] = member.MemberId.ToString();
+        labels[Incarnation] = member.Incarnation.ToString();
         if (pod)
         {
             labels[Role] = member.Role.ToString().ToLowerInvariant();

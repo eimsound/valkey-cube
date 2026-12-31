@@ -28,6 +28,34 @@ public sealed class ValkeyBackupReconcilerTests
         public void Reset() { }
     }
 
+    [Fact]
+    public async Task TwoCompletedPreview2BackupPodsDoNotBlockReaderScaleOut()
+    {
+        using var f = new TopologyFixture();
+        await f.Bootstrap();
+        foreach (var name in new[] { "first", "second" })
+        {
+            var backup = NewBackup(name);
+            var job = WorkloadNaming.BackupJob(name, backup.Metadata.Uid);
+            var pod = new V1Pod { Metadata = Meta(job + "-pod"), Spec = new() { Containers = [new() { Name = "upload" }] } };
+            pod.Metadata.Labels = WorkloadLabels.ForBackup(f.Target, backup);
+            pod.Metadata.OwnerReferences = [new() { ApiVersion = "batch/v1", Kind = "Job", Name = job, Uid = job, Controller = true }];
+            await f.Client.CreateAsync(pod);
+            pod.Status = new() { Phase = "Succeeded" };
+            await f.Client.Status().UpdateAsync(pod);
+        }
+
+        var root = await f.Cluster();
+        root.Spec!.ReadReplicas = 1;
+        await f.Client.UpdateAsync(root);
+        await f.Turn();
+
+        Assert.Equal("ReaderScale", (await f.Cluster()).Status!.Operation!.Kind);
+        var pods = await f.Client.ListAsync<V1Pod>();
+        Assert.Single(pods, p => p.Metadata.Labels.TryGetValue(WorkloadLabels.Tier, out var tier) && tier == "reader");
+        Assert.Equal(2, pods.Count(p => p.Status?.Phase == "Succeeded"));
+    }
+
     [Theory]
     [InlineData("success", false)]
     [InlineData("success", true)]
@@ -70,7 +98,7 @@ public sealed class ValkeyBackupReconcilerTests
         }
 
         var pod = new V1Pod { Metadata = Meta("capture"), Spec = job.Spec.Template.Spec };
-        pod.Metadata.Labels = job.Metadata.Labels;
+        pod.Metadata.Labels = job.Spec.Template.Metadata.Labels;
         await f.Client.CreateAsync(pod);
         pod.Status = new()
         {

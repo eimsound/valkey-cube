@@ -69,7 +69,14 @@ public sealed class BackupRestoreTemplateTests
         Assert.Equal("daily", job.Metadata.Labels[WorkloadLabels.Backup]);
         Assert.Equal("backup-uid", job.Metadata.Labels[WorkloadLabels.BackupUid]);
         Assert.Equal(target.Uid, job.Metadata.Labels[WorkloadLabels.TargetUid]);
-        Assert.Equal(job.Metadata.Labels, job.Spec.Template.Metadata.Labels);
+        var podLabels = job.Spec.Template.Metadata.Labels;
+        Assert.Equal("backup", podLabels[WorkloadLabels.Component]);
+        Assert.Equal("daily", podLabels[WorkloadLabels.Backup]);
+        Assert.Equal("backup-uid", podLabels[WorkloadLabels.BackupUid]);
+        Assert.DoesNotContain(WorkloadLabels.TargetUid, podLabels.Keys);
+        target.Metrics.Enabled = true;
+        Assert.DoesNotContain(ServiceBuilder.Build(target), service =>
+            service.Spec!.Selector!.All(pair => podLabels.TryGetValue(pair.Key, out var value) && value == pair.Value));
         Assert.Equal(0, job.Spec.BackoffLimit);
         Assert.Equal(3600, job.Spec.TtlSecondsAfterFinished);
         var pod = job.Spec.Template.Spec;

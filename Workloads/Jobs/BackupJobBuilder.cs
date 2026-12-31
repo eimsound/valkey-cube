@@ -25,6 +25,10 @@ public static class BackupJobBuilder
         string? toolImage = null, int? ttlSecondsAfterFinished = null)
     {
         var labels = WorkloadLabels.ForBackup(target, backup);
+        // The Job retains target identity. Its Pods are tracked by backup UID
+        // and must not match target-wide Pod selectors (including metrics).
+        var podLabels = new Dictionary<string, string>(labels);
+        podLabels.Remove(WorkloadLabels.TargetUid);
         if (backup.Spec!.Method != ValkeyBackupMethods.Rdb || backup.Spec.Destination.S3 is not { } s3)
             throw new ArgumentException("RDB backup requires an S3 destination", nameof(backup));
         if (shards.Count == 0 || shards.DistinctBy(s => s.ShardId).Count() != shards.Count)
@@ -101,7 +105,7 @@ public static class BackupJobBuilder
             {
                 BackoffLimit = 0,
                 TtlSecondsAfterFinished = ttlSecondsAfterFinished,
-                Template = PodTemplateSpecApplyConfiguration.Create().WithLabels(labels).WithSpec(spec)
+                Template = PodTemplateSpecApplyConfiguration.Create().WithLabels(podLabels).WithSpec(spec)
             });
     }
 
