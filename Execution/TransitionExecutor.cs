@@ -1,4 +1,3 @@
-using System.Net;
 using ControllerRuntime.Client;
 using KubeMachinery.Meta;
 using ValkeyCube.Api.V1alpha1;
@@ -146,16 +145,18 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 error = e;
                 result = ExecutionStatus.Failed;
             }
-            catch (KubeApiException e) when (op.Kind == "ConfigSync" && cursor.MutationStarted &&
-                step is EnsureMemberStep ensure && IsPinnedRecreation(snapshot.Target, ensure) &&
-                e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                    or HttpStatusCode.UnprocessableEntity or HttpStatusCode.TooManyRequests)
+            catch (PodCreationRejectedException e) when (step is EnsureMemberStep ensure && !restore)
             {
-                // RecreatePodAsync only writes the Pod POST. A definitive rejection
-                // permits a fresh plan and PVC check. Lost responses stay dispatched.
+                // A completed PVC projection is idempotent. Only the rejected
+                // Pod POST needs a new observation and a retry.
                 cursor.MutationStarted = false;
+                op.TargetMember = snapshot.Target.Names.Pod(ensure.Member);
                 error = e;
                 result = ExecutionStatus.Failed;
+            }
+            catch (KubeApiException) when (step is EnsureMemberStep && cursor.MutationStarted)
+            {
+                return ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
             }
             catch (Exception e) when (!cursor.MutationStarted && OperationStateMachine.IsTransportFailure(e))
             {
@@ -182,7 +183,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 op.Attempt = previous is { Attempt: int attempt } && previous.CurrentStepId == op.CurrentStepId
                     ? Math.Min(attempt, int.MaxValue - 1) + 1 : 1;
             }
-            if (rejected) await cursor.SaveRejectionAsync(op);
+            if (rejected) await cursor.SaveRejectionAsync(op, apiReader);
             else await cursor.SaveAsync(op, ct);
             return result;
         }
@@ -212,9 +213,37 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
         }
     }
 
-    private static bool IsPinnedRecreation(WorkloadTarget target, EnsureMemberStep step) =>
-        target.Names.IsCluster && step.Member is { Tier: MemberTier.Core, ExpectedNativeId: not null } &&
-        step.ColdRestore == null;
+    private async Task<ExecutionStatus> EnsureMemberAsync(Cursor cursor, ExecutionSnapshot snapshot,
+        WorkloadProjector projector, EnsureMemberStep step, InternalCredentialBundle credentials, CancellationToken ct)
+    {
+        var names = snapshot.Target.Names;
+        var member = step.Member;
+        var name = names.Pod(member);
+        var seen = snapshot.Members.GetValueOrDefault(name);
+        var reader = apiReader ?? state.Client;
+        bool returning = names.IsCluster
+            ? member is { Tier: MemberTier.Core, ExpectedNativeId: not null }
+            : seen?.Incarnation == member.Incarnation && (seen.RecordedPvcUid ?? seen.PvcUid) != null;
+        if (step.ColdRestore != null || !returning)
+        {
+            await projector.ApplyMemberAsync(member, credentials, ct, step.ColdRestore);
+            return ExecutionStatus.Succeeded;
+        }
+
+        // Voter steps can lack an expectation. Pin those to the same observation
+        // that supplied the target CAS, just like the data member expectations.
+        if (seen is not { PodPresence: ObjectPresence.Missing, PodUid: null, PvcPresence: ObjectPresence.Present,
+                PvcUid: { Length: > 0 } uid } ||
+            seen.PvcName != names.Pvc(member) || seen.RecordedPvcUid != null && seen.RecordedPvcUid != uid ||
+            names.IsCluster && !step.Expectations.Any(e => e.Member == name && e.PvcUid == uid) ||
+            !await cursor.IsCurrentAsync(ct, reader))
+            return ExecutionStatus.PreconditionFailed;
+
+        // A new claim may need its first consumer before it can bind.
+        bool requireBound = names.IsCluster || seen.PvcBound || snapshot.PreviouslyStarted(seen);
+        return await projector.RecreatePodAsync(member, credentials, uid, requireBound, reader, ct)
+            ? ExecutionStatus.Succeeded : ExecutionStatus.PreconditionFailed;
+    }
 
     private async Task<ExecutionStatus> RunStepAsync(Cursor cursor, ExecutionSnapshot snapshot, TransitionStep step,
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct)
@@ -230,15 +259,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 await projector.ApplyFilesAsync(credentials, users, s.InitialSentinelPrimaryIp, ct);
                 break;
             case EnsureMemberStep s:
-                if (IsPinnedRecreation(t, s))
-                {
-                    var expected = s.Expectations.SingleOrDefault(e => e.Member == t.Names.Pod(s.Member));
-                    if (expected?.PvcUid == null || !await projector.RecreatePodAsync(s.Member, credentials,
-                        expected.PvcUid, apiReader ?? state.Client, ct)) return ExecutionStatus.PreconditionFailed;
-                    break;
-                }
-                await projector.ApplyMemberAsync(s.Member, credentials, ct, s.ColdRestore);
-                break;
+                return await EnsureMemberAsync(cursor, snapshot, projector, s, credentials, ct);
             case SyncRoleLabelStep s:
                 await projector.SyncMemberRoleLabelAsync(s.Member, ct);
                 break;

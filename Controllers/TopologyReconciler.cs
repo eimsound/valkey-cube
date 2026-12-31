@@ -235,7 +235,12 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                             recorder?.Event(resource, "Warning", reason, message);
                             metrics?.RecordOperationExecution(Kind, plan.OperationKind, result);
                         }
-                        return await Finish("Degraded", reason, message, retry.TotalSeconds, active: false);
+                        // Preserve newly allocated IDs after the PVC was projected.
+                        // Otherwise each watch can allocate another member and claim.
+                        bool allocated = result == ExecutionStatus.Failed && plan.OperationKind != "Bootstrap" &&
+                            rejection.TargetMember is { } name && !snapshot.Members.ContainsKey(name) &&
+                            plan.Steps.OfType<EnsureMemberStep>().Any(s => s.StepId == rejection.CurrentStepId);
+                        return await Finish("Degraded", reason, message, retry.TotalSeconds, allocated ? plan : null, active: false);
                     }
                     bool failed = result is ExecutionStatus.BlockedByDisruptionBudget or ExecutionStatus.Failed;
                     recorder?.Event(resource, failed ? "Warning" : "Normal", plan.OperationKind, $"Transition execution returned {result}");

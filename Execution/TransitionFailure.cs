@@ -1,7 +1,7 @@
-using KubeMachinery.Meta;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Planning;
 using ValkeyCube.Protocol;
+using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Execution;
 
@@ -28,7 +28,7 @@ internal static class TransitionFailure
             Resp3ServerException e when e.Message.StartsWith("NOAUTH ", StringComparison.Ordinal) ||
                 e.Message.StartsWith("WRONGPASS ", StringComparison.Ordinal) => Authentication,
             Resp3ServerException => Rejected,
-            KubeApiException when step is EnsureMemberStep => PodRejected,
+            PodCreationRejectedException => PodRejected,
             ExecutionPreflightException => Tls,
             TimeoutException or OperationCanceledException => Timeout,
             not null => Transport,
