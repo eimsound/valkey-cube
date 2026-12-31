@@ -2,6 +2,7 @@ using System.Net;
 using ControllerRuntime.Client;
 using k8s;
 using k8s.Models;
+using KubeMachinery.Apply.Builtins.Core.V1;
 using KubeMachinery.Meta;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Workloads;
@@ -147,7 +148,7 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
         var staticDrift = pod != null && expectedHash != null && expectedHash != hash;
         var imageDrift = pod != null && (main?.Image != target.Pod(member.Tier).Image ||
             (exporter != null) != target.Metrics.Enabled || exporter != null && exporter.Image != target.Metrics.Image);
-        var templateDrift = staticDrift || imageDrift || pod != null && TemplateDrifted(pod.Spec, member);
+        var templateDrift = staticDrift || imageDrift || pod != null && TemplateDrifted(pod, member);
         return new(name, member.Tier, member.ShardId, member.MemberId, member.Incarnation, record?.NativeId, record?.PodUid, record?.PvcUid,
             podPresence, metadata?.Uid, metadata?.ResourceVersion, status?.Phase,
             IPAddress.TryParse(status?.PodIP, out var ip) ? ip.ToString() : null,
@@ -160,10 +161,22 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
         { Serving = Label(metadata, WorkloadLabels.Serving) == "true" };
     }
 
-    private bool TemplateDrifted(V1PodSpec spec, WorkloadMember member)
+    private bool TemplateDrifted(V1Pod pod, WorkloadMember member)
     {
-        // Compare only managed fields, allowing API defaults and unrelated injected sidecars.
-        var desired = PodBuilder.Build(target, member, new("", "")).Spec!;
+        // Role and serving are reconciled separately and may change after a failover.
+        var template = PodBuilder.Template(target, member);
+        var metadata = template.Metadata!;
+        if (metadata.Labels!.Any(p => p.Key is not (WorkloadLabels.Role or WorkloadLabels.Serving) &&
+                Label(pod.Metadata, p.Key) != p.Value) ||
+            !ContainsFields(pod.Metadata.Annotations, metadata.Annotations) ||
+            pod.Metadata.Annotations?.ContainsKey(PodBuilder.ManagedFieldsHash) == true &&
+                metadata.Annotations?.ContainsKey(PodBuilder.ManagedFieldsHash) != true) return true;
+
+        var spec = pod.Spec;
+        var desired = template.Spec!;
+        if (desired.ImagePullSecrets is { Count: > 0 } secrets &&
+            !secrets.Select(s => s.Name).ToHashSet().SetEquals((spec.ImagePullSecrets ?? []).Select(s => s.Name))) return true;
+        if (PlacementDrifted(spec, desired)) return true;
         var tls = spec.Volumes?.FirstOrDefault(v => v.Name == "tls");
         var expectedTls = desired.Volumes!.FirstOrDefault(v => v.Name == "tls");
         if ((tls != null) != (expectedTls != null) || tls?.Secret?.SecretName != expectedTls?.Secret?.SecretName)
@@ -174,6 +187,8 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
             if (actual == null || (actual.Ports?.Count ?? 0) != expected.Ports!.Count ||
                 expected.Ports.Any(port => !actual.Ports!.Any(p => p.Name == port.Name &&
                     p.ContainerPort == port.ContainerPort && (p.Protocol ?? "TCP") == port.Protocol))) return true;
+            if (expected.ImagePullPolicy != null && actual.ImagePullPolicy != expected.ImagePullPolicy ||
+                expected.Name == "exporter" && ExporterDrifted(actual, expected)) return true;
             var mount = actual.VolumeMounts?.FirstOrDefault(m => m.Name == "tls");
             var expectedMount = expected.VolumeMounts?.FirstOrDefault(m => m.Name == "tls");
             if (mount?.MountPath != expectedMount?.MountPath || mount?.ReadOnlyProperty != expectedMount?.ReadOnly ||
@@ -183,6 +198,69 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
                     EffectiveRequests(expected.Resources?.Requests, expected.Resources?.Limits))) return true;
         }
         return false;
+    }
+
+    private static bool ContainsFields(IDictionary<string, string>? actual, IDictionary<string, string>? expected) =>
+        expected == null || expected.All(p => actual?.TryGetValue(p.Key, out var value) == true && value == p.Value);
+
+    private static bool ExporterDrifted(V1Container actual, ContainerApplyConfiguration expected)
+    {
+        var env = actual.Env ?? [];
+        var managed = expected.Env!;
+        foreach (var entry in managed)
+        {
+            var matches = env.Where(e => e.Name == entry.Name).ToArray();
+            if (matches is not [var live] || (live.Value ?? "") != (entry.Value ?? "")) return true;
+            var secret = entry.ValueFrom?.SecretKeyRef;
+            if (secret == null)
+            {
+                if (live.ValueFrom != null) return true;
+            }
+            else if (live.ValueFrom?.SecretKeyRef is not { } reference || reference.Name != secret.Name ||
+                reference.Key != secret.Key || reference.Optional == true) return true;
+        }
+        // Optional variables must also disappear when the corresponding feature is disabled.
+        return env.Any(e => e.Name is (PodBuilder.ExporterSlotStats or PodBuilder.ExporterCa or
+            PodBuilder.ExporterCert or PodBuilder.ExporterKey) && !managed.Any(v => v.Name == e.Name));
+    }
+
+    private bool PlacementDrifted(V1PodSpec actual, PodSpecApplyConfiguration expected)
+    {
+        if (!ContainsFields(actual.NodeSelector, expected.NodeSelector) ||
+            !string.IsNullOrEmpty(expected.PriorityClassName) && actual.PriorityClassName != expected.PriorityClassName ||
+            !SameTolerations(actual.Tolerations, target.Placement.Tolerations)) return true;
+
+        var spread = expected.TopologySpreadConstraints!.Single();
+        var labels = spread.LabelSelector!.MatchLabels!;
+        if (actual.TopologySpreadConstraints?.Any(c => c.TopologyKey == spread.TopologyKey &&
+            c.MaxSkew == spread.MaxSkew && c.WhenUnsatisfiable == spread.WhenUnsatisfiable &&
+            c.LabelSelector?.MatchLabels?.Count == labels.Count &&
+            c.LabelSelector.MatchExpressions is not { Count: > 0 } &&
+            ContainsFields(c.LabelSelector.MatchLabels, labels)) != true) return true;
+
+        var preferences = actual.Affinity?.NodeAffinity?.PreferredDuringSchedulingIgnoredDuringExecution;
+        var zone = expected.Affinity?.NodeAffinity?.PreferredDuringSchedulingIgnoredDuringExecution?.Single();
+        if (zone == null) return preferences?.Count > 0;
+        var expression = zone.Preference!.MatchExpressions!.Single();
+        return preferences is not [var preferred] || preferred.Weight != zone.Weight ||
+            preferred.Preference.MatchFields is { Count: > 0 } ||
+            preferred.Preference.MatchExpressions is not [var live] ||
+            live.Key != expression.Key || live.OperatorProperty != expression.Operator ||
+            !expression.Values!.ToHashSet().SetEquals(live.Values ?? []);
+    }
+
+    private static bool SameTolerations(IList<V1Toleration>? actual, IList<V1Toleration>? expected)
+    {
+        static (string Key, string Operator, string Value, string Effect, long? Seconds) Normalize(V1Toleration t) =>
+            (t.Key ?? "", string.IsNullOrEmpty(t.OperatorProperty) ? "Equal" : t.OperatorProperty,
+                t.Value ?? "", t.Effect ?? "", t.TolerationSeconds);
+
+        var live = (actual ?? []).Select(Normalize).ToHashSet();
+        foreach (var toleration in (expected ?? []).Select(Normalize).Distinct())
+            if (!live.Remove(toleration)) return false;
+        // DefaultTolerationSeconds injects these two NoExecute tolerations with cluster-specific timeouts.
+        return live.All(t => t is { Key: "node.kubernetes.io/not-ready" or "node.kubernetes.io/unreachable",
+            Operator: "Exists", Value: "", Effect: "NoExecute", Seconds: not null });
     }
 
     // The API defaults each omitted request independently from its corresponding limit.

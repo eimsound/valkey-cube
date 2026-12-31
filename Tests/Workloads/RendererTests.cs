@@ -79,7 +79,13 @@ public sealed class RendererTests
         Assert.Contains("aclfile /etc/valkey-acl/sentinel-users.acl", voter.Text);
         Assert.DoesNotContain("monitor", voter.Text);
         spec.SentinelConfig["loglevel"] = "debug";
-        Assert.Equal(voter.StaticHash, ValkeyConfigRenderer.RenderSentinelManaged(spec).StaticHash);
+        var debug = ValkeyConfigRenderer.RenderSentinelManaged(spec);
+        Assert.NotEqual(voter.StaticHash, debug.StaticHash);
+        spec.SentinelConfig.Remove("loglevel");
+        Assert.Equal(voter, ValkeyConfigRenderer.RenderSentinelManaged(spec));
+        spec.Tls.AutoReloadIntervalSeconds++;
+        Assert.NotEqual(voter.StaticHash, ValkeyConfigRenderer.RenderSentinelManaged(spec).StaticHash);
+        spec.Tls.AutoReloadIntervalSeconds--;
         spec.SentinelConfig["sentinel deny-scripts-reconfig"] = "no";
         Assert.NotEqual(voter.StaticHash, ValkeyConfigRenderer.RenderSentinelManaged(spec).StaticHash);
         spec.SentinelConfig["sentinel myid"] = "bad";

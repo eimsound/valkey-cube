@@ -11,12 +11,24 @@ public static class PodBuilder
     private const int Executable = 365; // 0555
     private const int ReadOnly = 292; // 0444
     private const int SecretMode = 288; // 0440
+    internal const string ManagedFieldsHash = WorkloadLabels.Prefix + "pod-fields-hash";
+    internal const string ExporterCa = "REDIS_EXPORTER_TLS_CA_CERT_FILE";
+    internal const string ExporterCert = "REDIS_EXPORTER_TLS_CLIENT_CERT_FILE";
+    internal const string ExporterKey = "REDIS_EXPORTER_TLS_CLIENT_KEY_FILE";
+    internal const string ExporterSlotStats = "REDIS_EXPORTER_INCL_CLUSTER_SLOT_STATS";
     internal const string Guard = "guard.sh";
     internal const string VoterConfig = "sentinel-managed.conf";
     internal const string Bootstrap = "sentinel-bootstrap.conf";
     internal static string DataConfig(MemberTier tier) => tier == MemberTier.Reader ? "reader.conf" : "core.conf";
 
     public static PodApplyConfiguration Build(WorkloadTarget target, WorkloadMember member, ManagedConfig config,
+        ColdRestorePodOptions? coldRestore = null)
+    {
+        return Template(target, member, coldRestore)
+            .WithAnnotations(new Dictionary<string, string> { [WorkloadLabels.StaticConfigHash] = config.StaticHash });
+    }
+
+    internal static PodApplyConfiguration Template(WorkloadTarget target, WorkloadMember member,
         ColdRestorePodOptions? coldRestore = null)
     {
         var names = target.Names;
@@ -99,9 +111,32 @@ public static class PodBuilder
             spec.InitContainers = [ColdRestoreBuilder.Build(target, coldRestore, spec.Volumes)];
         }
         if (target.Metrics.Enabled) spec.Containers.Add(Exporter(target, port));
-        var annotations = new Dictionary<string, string>(pod.PodAnnotations ?? []) { [WorkloadLabels.StaticConfigHash] = config.StaticHash };
         return PodApplyConfiguration.Create(name, target.Namespace).WithOwnerReferences(target.Owner())
-            .WithLabels(WorkloadLabels.Member(target, member, serving: false)).WithAnnotations(annotations).WithSpec(spec);
+            .WithLabels(WorkloadLabels.Member(target, member, serving: false))
+            .WithAnnotations(Annotations(target, pod)).WithSpec(spec);
+    }
+
+    // Remember which optional fields we supplied. Admission can add its own metadata,
+    // selectors, pull secrets and priority class, so live values alone cannot prove removal.
+    private static Dictionary<string, string> Annotations(WorkloadTarget target, ValkeyPodSpec pod)
+    {
+        var annotations = new Dictionary<string, string>(pod.PodAnnotations ?? []);
+        annotations.Remove(WorkloadLabels.StaticConfigHash);
+        annotations.Remove(ManagedFieldsHash);
+        var common = WorkloadLabels.Common(target);
+        var fields = annotations.Keys.Select(k => "annotations/" + k).ToList();
+        foreach (var key in (pod.PodLabels ?? []).Keys)
+            if (!WorkloadLabels.IsReserved(key) && !common.ContainsKey(key)) fields.Add("labels/" + key);
+        foreach (var key in (target.Placement.NodeSelector ?? []).Keys) fields.Add("nodeSelector/" + key);
+        if (pod.ImagePullSecrets?.Count > 0) fields.Add("imagePullSecrets");
+        if (!string.IsNullOrEmpty(target.Placement.PriorityClassName)) fields.Add("priorityClassName");
+        if (fields.Count > 0)
+        {
+            fields.Sort(StringComparer.Ordinal);
+            var bytes = System.Text.Encoding.UTF8.GetBytes(string.Join('\n', fields));
+            annotations[ManagedFieldsHash] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        }
+        return annotations;
     }
 
     private static List<VolumeApplyConfiguration> Volumes(WorkloadTarget target, WorkloadMember member)
@@ -194,12 +229,15 @@ public static class PodBuilder
         ];
         if (tls)
         {
-            env.Add(new() { Name = "REDIS_EXPORTER_TLS_CA_CERT_FILE", Value = "/etc/valkey-tls/ca.crt" });
-            env.Add(new() { Name = "REDIS_EXPORTER_TLS_CLIENT_CERT_FILE", Value = "/etc/valkey-tls/tls.crt" });
-            env.Add(new() { Name = "REDIS_EXPORTER_TLS_CLIENT_KEY_FILE", Value = "/etc/valkey-tls/tls.key" });
+            env.Add(new() { Name = ExporterCa, Value = "/etc/valkey-tls/ca.crt" });
+            if (target.Tls.RequireClientAuth)
+            {
+                env.Add(new() { Name = ExporterCert, Value = "/etc/valkey-tls/tls.crt" });
+                env.Add(new() { Name = ExporterKey, Value = "/etc/valkey-tls/tls.key" });
+            }
         }
         if (target.Names.IsCluster && target.Metrics.IncludeClusterSlotStats)
-            env.Add(new() { Name = "REDIS_EXPORTER_INCL_CLUSTER_SLOT_STATS", Value = "true" });
+            env.Add(new() { Name = ExporterSlotStats, Value = "true" });
         return new()
         {
             Name = "exporter",

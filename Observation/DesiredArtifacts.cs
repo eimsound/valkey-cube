@@ -60,6 +60,12 @@ internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDoma
         // Artifact issues degrade the whole topology. Keep application failures on individual users.
         users = selection.Observed;
 
+        V1ConfigMap? config;
+        try { config = await reader.GetAsync<V1ConfigMap>(new(target.Namespace, target.Names.Config), ct); }
+        catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { config = null; }
+        dataConfigDrifted = config?.Data?.TryGetValue(PodBuilder.Guard, out var guard) != true ||
+            guard != StartupGuardScript.Script;
+
         acl = await ReadSecret(target.Names.Acl);
         if (acl == null)
         {
@@ -85,7 +91,10 @@ internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDoma
             }
             if (target.Sentinel != null)
             {
-                hashes[MemberTier.Sentinel] = ValkeyConfigRenderer.RenderSentinelManaged(target.Sentinel).StaticHash;
+                var voter = ValkeyConfigRenderer.RenderSentinelManaged(target.Sentinel);
+                hashes[MemberTier.Sentinel] = voter.StaticHash;
+                if (config?.Data?.TryGetValue(PodBuilder.VoterConfig, out var text) != true || text != voter.Text)
+                    dataConfigDrifted = true;
                 voterAcl = ValkeyAclRenderer.RenderSentinel(Credentials, target.Metrics.Enabled);
             }
             dataAcl = ValkeyAclRenderer.RenderData(Credentials, !target.Names.IsCluster, target.Metrics.Enabled, selection.Applications);

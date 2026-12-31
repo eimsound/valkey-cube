@@ -55,16 +55,20 @@ public static class ValkeyConfigRenderer
                 throw new ArgumentException("Expected positive seconds and changes");
             lines.Add($"save {parts[0]} {parts[1]}");
         }
-        return Finish(lines, fixedLines, config, ValkeyConfigSchema.AllowedDataDirectives);
+        return Finish(lines, config, ValkeyConfigSchema.AllowedDataDirectives, fixedLines);
     }
 
     public static ManagedConfig RenderSentinelManaged(ValkeySentinelSpec spec)
     {
         var lines = Network(spec.Tls, SentinelPort, false);
         lines.Add("aclfile /etc/valkey-acl/sentinel-users.acl");
-        var fixedLines = new List<string>(lines);
         if (spec.Tls.Enabled) lines.Add($"tls-auto-reload-interval {spec.Tls.AutoReloadIntervalSeconds}");
-        return Finish(lines, fixedLines, spec.SentinelConfig, ValkeyConfigSchema.AllowedSentinelDirectives);
+        // SENTINEL SET manages monitored-primary settings. Reload the entire voter include on restart.
+        var schema = ValkeyConfigSchema.AllowedSentinelDirectives;
+        var config = new Dictionary<string, string>(spec.SentinelConfig ?? [], StringComparer.OrdinalIgnoreCase);
+        // Override any old value rewritten to sentinel.conf even after removal.
+        config.TryAdd("loglevel", schema["loglevel"].DefaultValue92);
+        return Finish(lines, config, schema);
     }
 
     public static string RenderSentinelBootstrap(ValkeySentinelSpec spec, IPAddress initialPrimaryIp, InternalCredentialBundle credentials)
@@ -113,8 +117,8 @@ public static class ValkeyConfigRenderer
         return lines;
     }
 
-    private static ManagedConfig Finish(List<string> lines, List<string> fixedLines, Dictionary<string, string>? overrides,
-        IReadOnlyDictionary<string, ValkeyConfigDirectiveRule> schema)
+    private static ManagedConfig Finish(List<string> lines, Dictionary<string, string>? overrides,
+        IReadOnlyDictionary<string, ValkeyConfigDirectiveRule> schema, List<string>? fixedLines = null)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in (overrides ?? []).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
@@ -124,9 +128,9 @@ public static class ValkeyConfigRenderer
                 throw new ArgumentException($"Unsupported or duplicate directive: {key}");
             var line = $"{rule.Name} {Quote(value)}";
             lines.Add(line);
-            if (rule.MergeKind == ValkeyConfigMergeKind.StaticScalar) fixedLines.Add(line);
+            if (rule.MergeKind == ValkeyConfigMergeKind.StaticScalar) fixedLines?.Add(line);
         }
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', fixedLines)));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', fixedLines ?? lines)));
         return new(string.Join('\n', lines) + "\n", Convert.ToHexStringLower(hash));
     }
 
