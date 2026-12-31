@@ -191,22 +191,22 @@ public sealed class ManagedDriftTests
         async Task<bool> FilesDrifted() => (cluster ? (await f.ObserveCluster()).Artifacts :
             (await f.ObserveSentinel()).Artifacts).DataConfigDrifted;
 
+        Assert.False(await FilesDrifted());
         var config = Assert.Single(f.Objects.OfType<V1ConfigMap>());
         f.Objects.Remove(config);
         Assert.True(await FilesDrifted());
         f.Objects.Add(config);
-        var files = config.Data;
-        files.Remove(PodBuilder.Guard);
-        files["extra"] = "ignored";
+        config.Data.Remove(PodBuilder.Guard);
+        config.Data["extra"] = "ignored";
         Assert.True(await FilesDrifted());
-        files[PodBuilder.Guard] = "wrong";
+        config.Data[PodBuilder.Guard] = "wrong";
         Assert.True(await FilesDrifted());
-        files[PodBuilder.Guard] = StartupGuardScript.Script;
+        config.Data[PodBuilder.Guard] = StartupGuardScript.Script;
         Assert.False(await FilesDrifted());
         if (cluster) return;
-        files.Remove(PodBuilder.VoterConfig);
+        config.Data.Remove(PodBuilder.VoterConfig);
         Assert.True(await FilesDrifted());
-        files[PodBuilder.VoterConfig] = "wrong";
+        config.Data[PodBuilder.VoterConfig] = "wrong";
         Assert.True(await FilesDrifted());
     }
 }
