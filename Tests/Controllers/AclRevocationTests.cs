@@ -46,12 +46,12 @@ public sealed class AclRevocationTests
         {
             Assert.Equal(6, wire.Sent.Count(c => c == "clients alice"));
             Assert.Equal(6, f.F.Events.Events.Count(e => e.Reason == "AclSessionsAbsent"));
-            Assert.Equal(6, f.F.Events.Events.Count(e => e.Reason == "AclAuthenticationDenied"));
+            Assert.Equal(6, (await f.Denials()).Length);
         }
         else
         {
             Assert.NotEmpty((await f.Read<ValkeyUser>("alice")).Metadata.Finalizers);
-            Assert.DoesNotContain(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied");
+            Assert.Empty(await f.Denials());
             if (!exists && !connected) Assert.DoesNotContain("getuser alice", wire.Sent);
         }
     }
@@ -106,7 +106,7 @@ public sealed class AclRevocationTests
         await f.Client.UpdateAsync(user);
         await f.F.Turn();
         await f.Run(f.User, "alice", 2);
-        Assert.Equal(6, f.F.Events.Events.Count(e => e.Reason == "AclAuthenticationDenied"));
+        Assert.Equal(6, (await f.Denials()).Length);
         Assert.DoesNotContain(f.F.Events.Events, e => e.Reason == "AclSessionsKilled");
         Assert.DoesNotContain("kill alice", f.F.Wire.Sent);
     }
@@ -125,7 +125,7 @@ public sealed class AclRevocationTests
         Assert.Equal(5, (await f.Read<ValkeyUser>("alice")).Status!.AppliedMembers);
         var events = f.F.Events.Events;
         Assert.Equal(6, events.Count(e => e.Reason == "AclSessionsKilled" && e.Message.Contains("killed=2")));
-        var verified = events.Where(e => e.Reason == "AclAuthenticationDenied").ToArray();
+        var verified = await f.Denials();
         Assert.Equal(5, verified.Length);
         var version = (await f.F.Acl()).Metadata.ResourceVersion;
         Assert.All(verified, e =>
@@ -147,8 +147,7 @@ public sealed class AclRevocationTests
         Assert.Equal(7, f.F.Wire.Sent.Count(c => c == "acl"));
         Assert.Equal(12, f.F.Wire.Sent.Count(c => c == "kill alice"));
         Assert.Equal(6, f.F.Events.Events.Count(e => e.Reason == "AclSessionsKilled"));
-        Assert.Contains(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied" &&
-            e.Message.Contains("db-vkc-s0-1") && e.Message.Contains($"confirmedAt={f.Clock.GetUtcNow():O}"));
+        Assert.Contains(await f.Denials(), e => e.Message.Contains("db-vkc-s0-1") && e.Message.Contains($"confirmedAt={f.Clock.GetUtcNow():O}"));
     }
 
     [Fact]

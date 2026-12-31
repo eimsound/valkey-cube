@@ -49,12 +49,12 @@ public sealed class AclRevocationLagTests
         wire.OnSend = load;
         await TurnAt(78);
         Assert.Equal(42, wire.Sent.Count(c => c == "acl"));
-        Assert.DoesNotContain(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied");
+        Assert.Empty(await f.Denials());
         Assert.Equal(previous, (await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
 
         await TurnAt(84);
         Assert.Equal(48, wire.Sent.Count(c => c == "acl"));
-        Assert.Equal(5, f.F.Events.Events.Count(e => e.Reason == "AclAuthenticationDenied"));
+        Assert.Equal(5, (await f.Denials()).Length);
         wire.OnSend = command =>
         {
             if (command == "acl") f.F.StaleAcls.Clear();
@@ -64,12 +64,12 @@ public sealed class AclRevocationLagTests
         var pending = (await f.Read<ValkeyUser>("alice")).Status!;
         Assert.Equal(previous, pending.AppliedRevision);
         Assert.Equal(5, pending.AppliedMembers);
-        Assert.DoesNotContain(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied" && e.Message.Contains("db-vkc-s0-1"));
+        Assert.DoesNotContain(await f.Denials(), e => e.Message.Contains("db-vkc-s0-1"));
 
         await TurnAt(104);
         Assert.Equal(49, wire.Sent.Count(c => c == "acl"));
         Assert.Equal(6, f.F.Events.Events.Count(e => e.Reason == "AclSessionsKilled"));
-        Assert.Contains(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied" && e.Message.Contains("db-vkc-s0-1") &&
+        Assert.Contains(await f.Denials(), e => e.Message.Contains("db-vkc-s0-1") &&
             e.Message.Contains($"confirmedAt={f.Clock.GetUtcNow():O}"));
         var applied = (await f.Read<ValkeyUser>("alice")).Status!;
         Assert.NotEqual(previous, applied.AppliedRevision);

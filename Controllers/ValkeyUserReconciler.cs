@@ -23,7 +23,7 @@ namespace ValkeyCube.Controllers;
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyusers"], Verbs = ["get", "list", "watch", "patch"])]
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyusers/status"], Verbs = ["patch"])]
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyusers/finalizers"], Verbs = ["update"])]
-public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILogger<ValkeyUserReconciler>? logger,
+public sealed partial class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILogger<ValkeyUserReconciler>? logger,
     IReader? apiReader, PeripheralOperationCoordinator? coordinator = null, IValkeyNodeProbe? probe = null,
     IEventRecorder? recorder = null,
     ValkeyOperatorMetrics? metrics = null, TimeProvider? clock = null) : IReconciler
@@ -55,35 +55,62 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (!ControllerUtil.ContainsFinalizer(resource, Finalizer))
             return deleting ? ReconcileResult.Empty : await client.FinalizerAsync(resource, Finalizer, ct);
         var status = Project<ValkeyUserStatusApplyConfiguration>(resource.Status);
+        PrepareDenials(resource, status);
         status.ObservedGeneration = meta.Generation;
+
+        Task SaveStatus() =>
+            client.Status().ApplyAsync(ValkeyUserApplyConfiguration.Create(meta.Name, ns)
+                .WithUid(uid).WithResourceVersion(resource.Metadata.ResourceVersion).WithStatus(status),
+                new ApplyOptions { FieldManager = FieldManagers.UserController, Force = true }, ct);
+
+        // Only continue from the status we just committed. The next write
+        // (including finalizer removal) must use its new resourceVersion.
+        async Task<bool> Checkpoint()
+        {
+            if (Same(resource.Status, status)) return true;
+            await SaveStatus();
+            var updated = await reader.ReadAsync<ValkeyUser>(request.NamespacedName, ct);
+            if (updated?.Metadata.Uid != uid || updated.Metadata.Generation != meta.Generation ||
+                updated.Metadata.DeletionTimestamp != meta.DeletionTimestamp || !Same(updated.Status, status)) return false;
+            resource = updated;
+            return true;
+        }
+
+        if (status.PendingDenials is { Count: > 0 } pending)
+        {
+            await DeliverDenialsAsync(resource, status, pending.ToArray(), ct);
+            if (!await Checkpoint()) return After(1);
+        }
+
+        async Task<ReconcileResult> FinalizeUser() => status.PendingDenials != null
+            ? After(2) : await client.FinalizerAsync(resource, Finalizer, ct);
 
         async Task<ReconcileResult> Publish(string reason, int? delay = null, bool degraded = false, string? message = null)
         {
             status.Conditions = Conditions(meta, resource.Status?.Conditions, now, reason, reason == "AclApplied", degraded, message);
             if (!Same(resource.Status, status))
             {
-                await client.Status().ApplyAsync(ValkeyUserApplyConfiguration.Create(meta.Name, ns)
-                    .WithUid(uid).WithResourceVersion(meta.ResourceVersion).WithStatus(status),
-                    new ApplyOptions { FieldManager = FieldManagers.UserController, Force = true }, ct);
+                await SaveStatus();
                 if (degraded) recorder?.Event(resource, "Warning", reason, message ?? reason);
             }
+            if (status.PendingDenials != null) return After(2);
             return delay.HasValue ? After(delay.Value) : ReconcileResult.Empty;
         }
 
         var target = await reader.ResolveAsync(ns, spec.TargetRef, ct);
         if (deleting && (target == null || target.Deleting || target.Uid != status.TargetUid))
-            return await client.FinalizerAsync(resource, Finalizer, ct);
+            return await FinalizeUser();
         if (target == null) return await Publish("AwaitingTarget", 5);
         if (AclUserSelection.Rejection(resource, target.Workload) is { } reason)
-            return deleting ? await client.FinalizerAsync(resource, Finalizer, ct) : await Publish(reason, degraded: true);
+            return deleting ? await FinalizeUser() : await Publish(reason, degraded: true);
 
         var selection = await AclUserSelection.ReadAsync(reader, target.Workload, ct);
         var winner = selection.Winners.GetValueOrDefault(spec.Username);
         // A previously bound duplicate can still have a finalizer from an older controller.
-        if (deleting && winner != null) return await client.FinalizerAsync(resource, Finalizer, ct);
+        if (deleting && winner != null) return await FinalizeUser();
         if (!deleting && winner?.Metadata.Uid != uid) return await Publish("DuplicateUsername", 30, degraded: true);
 
-        if (!deleting && winner!.Metadata.ResourceVersion != meta.ResourceVersion) return After(1);
+        if (!deleting && winner!.Metadata.ResourceVersion != resource.Metadata.ResourceVersion) return After(1);
         status.TargetUid = target.Uid;
         if (target.Paused) return await Publish("TargetPaused", deleting ? 10 : 20);
         if (target.Deleting) return await Publish("TargetNotReady", 5);
@@ -91,14 +118,14 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (!deleting && app == null) return await Publish("PasswordUnavailable", 5, true);
         var secret = await reader.ReadAsync<V1Secret>(new(ns, target.Workload.Names.Acl), ct);
         if (secret == null)
-            return deleting && !await HasDataPodsAsync() ? await client.FinalizerAsync(resource, Finalizer, ct) :
+            return deleting && !await HasDataPodsAsync() ? await FinalizeUser() :
                 await Publish("TargetNotReady", 5);
         if (!target.OwnsAcl(secret)) return await Publish("ForeignAclSecret", 10, true);
         if (string.IsNullOrWhiteSpace(resource.Status?.TargetUid)) return await Publish("TargetBound", 1);
 
         if (Credentials(secret) is not { } credentials)
         {
-            if (deleting && !await HasDataPodsAsync()) return await client.FinalizerAsync(resource, Finalizer, ct);
+            if (deleting && !await HasDataPodsAsync()) return await FinalizeUser();
             return await Publish("InvalidAclSecret", 5, true);
         }
         var requestId = selection.RequestId(target.Workload, credentials);
@@ -109,14 +136,29 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (outcome.Reason == "Retry") return After(outcome.Delay);
         if (outcome.Reason == "TargetNotReady")
         {
-            if (deleting && !await HasDataPodsAsync()) return await client.FinalizerAsync(resource, Finalizer, ct);
+            if (deleting && !await HasDataPodsAsync()) return await FinalizeUser();
             return await Publish("TargetNotReady", 5);
         }
+        // Share observations, never delivery. Each reconciled key owns its
+        // outbox and can acknowledge only its own userVersion.
+        var added = EnqueueDenials(status, outcome.Confirmed);
+        if (added.Count > 0)
+        {
+            if (!await Checkpoint()) return After(1);
+            await DeliverDenialsAsync(resource, status, added, ct);
+        }
         if (deleting)
-            return outcome.Reason == "AclApplied" ? await client.FinalizerAsync(resource, Finalizer, ct) : After(outcome.Delay);
+        {
+            if (outcome.Reason == "AclApplied" && status.PendingDenials == null)
+                return await Checkpoint() ? await FinalizeUser() : After(1);
+            if (!Same(resource.Status, status)) await SaveStatus();
+            return After(status.PendingDenials == null ? outcome.Delay : 2);
+        }
 
         status.AppliedMembers = outcome.Applied;
         status.FailedMembers = outcome.Failed;
+        if (outcome.Reason == "AclApplied" && status.PendingDenials != null)
+            return await Publish("AclEventPending", 2);
         if (outcome.Reason == "AclApplied") status.AppliedRevision = selection.Revision(target.Uid, app!);
         return await Publish(outcome.Reason, outcome.Delay, outcome.Degraded);
 
@@ -133,7 +175,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
     }
 
     private sealed record SyncOutcome(string Reason, int Delay, int? Applied = null, List<string>? Failed = null,
-        bool Degraded = false);
+        bool Degraded = false, DenialEvidence[]? Confirmed = null);
 
     // Only share work in flight. Each caller still patches its own UID/resourceVersion.
     private async Task<SyncOutcome> ShareAsync(string id, Func<Task<SyncOutcome>> run, CancellationToken ct)
@@ -226,7 +268,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
 
         var drifted = data.Where(m => m.Live?.AclDrifted == true).ToArray();
         var unavailable = data.Where(m => m.Live == null).Select(m => m.Name).Order(StringComparer.Ordinal).ToArray();
-        var dispatchId = deletion == null ? requestId : $"{deletion.Metadata.Uid}:delete:{deletion.Metadata.ResourceVersion}";
+        var dispatchId = deletion == null ? requestId : $"{deletion.Metadata.Uid}:delete:{DenialVersion(deletion)}";
         if (dispatchId.Length > 64) dispatchId = AclUserSelection.Hash(dispatchId);
         bool Unapplied(ApplicationUser app) =>
             selection.Winners[app.Spec.Username].Status?.AppliedRevision != selection.Revision(target.Uid, app);
@@ -246,15 +288,13 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         SyncOutcome Missing(int delay, int? confirmed = null) =>
             new("AclSyncPending", delay, confirmed ?? matching, unavailable.Take(256).ToList(), true);
 
-        if (deletion == null && drifted.Length == 0 && unavailable.Length == 0 &&
-            (canAccept || acknowledged.Disabled && op is { Kind: "AclSync", Phase: "Succeeded" }))
+        if (drifted.Length == 0 && unavailable.Length == 0 &&
+            (deletion == null ? canAccept || acknowledged.Disabled && op is { Kind: "AclSync", Phase: "Succeeded" }
+                : acknowledged.Deleted))
         {
-            // A topology-owned LOAD may already have disabled an account whose
-            // policy does not request a disconnect.
-            foreach (var app in selection.Applications.Where(a => !a.Spec.Enabled && !a.Spec.DisconnectOnRevoke && Unapplied(a)))
-                ReportDenial(selection.Winners[app.Spec.Username], data, secret.Metadata.ResourceVersion);
+            // A sibling or the topology controller may have loaded the file.
             aclRetry.Verified(target.Uid);
-            return new("AclApplied", 30, data.Length);
+            return new("AclApplied", 30, data.Length, Confirmed: Evidence(data, secret.Metadata.ResourceVersion));
         }
 
         // A stale operation is not a pending revoke. Leave the recovery checkpoint
@@ -287,7 +327,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             var user = deletion?.Spec?.Username == action.Username ? deletion : selection.Winners[action.Username];
             if (action.Killed > 0 || action.ConfirmedAbsent)
                 recorder?.Event(user, "Normal", action.ConfirmedAbsent ? "AclSessionsAbsent" : "AclSessionsKilled",
-                    $"member={action.Member} confirmedAt={action.At:O} killed={action.Killed} userVersion={user.Metadata.ResourceVersion}");
+                    $"member={action.Member} confirmedAt={action.At:O} killed={action.Killed} userVersion={DenialVersion(user)}");
         }
         bool partial = result.Status == ExecutionStatus.Failed && unavailable.Length > 0 &&
             result.Failed.SequenceEqual(unavailable) && result.Applied.Count == data.Length - unavailable.Length;
@@ -324,10 +364,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         var confirmed = verified.Where(m => current && m.Live?.AclDrifted == false &&
             snapshot.Members.TryGetValue(m.Name, out var prior) && Process(prior) == Process(m)).ToArray();
         var version = (verification.Cluster?.Artifacts ?? verification.Sentinel!.Artifacts).AclSecretResourceVersion;
-        if (mode != AclSyncMode.DisconnectDeletedOnly)
-            foreach (var app in selection.Applications.Where(a => !a.Spec.Enabled))
-                ReportDenial(selection.Winners[app.Spec.Username], confirmed, version);
-        if (deletion != null) ReportDenial(deletion, confirmed, version);
+        var evidence = Evidence(confirmed, version!);
         bool clean = current && verified.Length > 0 && verified.All(m => m.Live?.AclDrifted != true) &&
             (!pending || data.Select(Process).ToHashSet().SetEquals(verified.Select(Process)));
         if (pending && clean && result.OperationId is { } dispatched)
@@ -335,9 +372,9 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (partial)
         {
             if (clean) aclRetry.Verified(target.Uid);
-            return Missing(5, confirmed.Length);
+            return Missing(5, confirmed.Length) with { Confirmed = evidence };
         }
-        if (!clean || verified.Any(m => m.Live == null))
+        if (!clean || confirmed.Length != verified.Length)
         {
             if (deletion == null && verification.Operation is { Id: { } operationId, Phase: "Succeeded" } done &&
                 done.RequestUid == requestId)
@@ -348,10 +385,10 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
                     verificationRetries[operationId] = (Now, confirmed.Length);
                 }
             }
-            return new("VerifyingAcl", VerificationDelay, confirmed.Length);
+            return new("VerifyingAcl", VerificationDelay, confirmed.Length, Confirmed: evidence);
         }
         aclRetry.Verified(target.Uid);
-        return new("AclApplied", 30, verified.Length);
+        return new("AclApplied", 30, verified.Length, Confirmed: evidence);
 
         // Observation resolves users and Secrets independently. Check both what it
         // probed and what is current after probing, including password-only rotations.
@@ -369,15 +406,6 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             var root = await reader.ResolveAsync(workload.Namespace, reference, ct);
             return root?.Uid == target.Uid && root.Version == observed.Version;
         }
-    }
-
-    // Session counts are command replies. Only the independently observed ACL
-    // establishes whether the member will deny a new login.
-    private void ReportDenial(ValkeyUser user, ObservedMember[] confirmed, string? version)
-    {
-        foreach (var member in confirmed)
-            recorder?.Event(user, "Normal", "AclAuthenticationDenied",
-                $"member={member.Name} confirmedAt={member.Live!.AclObservedAt ?? Now:O} aclSecretVersion={version} userVersion={user.Metadata.ResourceVersion}");
     }
 
     private static ObservedMember[] Data(ExecutionSnapshot snapshot) =>

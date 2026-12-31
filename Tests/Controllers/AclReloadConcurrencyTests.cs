@@ -89,7 +89,7 @@ public sealed class AclReloadConcurrencyTests
         foreach (var name in Names)
             Assert.Equal(disconnect ? 12 : 0, wire.Sent.Count(c => c == $"kill {name}"));
         Assert.Equal(disconnect ? 60 : 0, f.F.Events.Events.Count(e => e.Reason == "AclSessionsKilled"));
-        Assert.DoesNotContain(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied");
+        Assert.Empty(await f.Denials());
         var pending = await f.Client.ListAsync<ValkeyUser>();
         Assert.Equal(Names.Length, pending.Count);
         Assert.All(pending, u => Assert.NotEmpty(u.Metadata.Finalizers));
@@ -99,7 +99,7 @@ public sealed class AclReloadConcurrencyTests
         await Drain();
         Assert.Equal(3 * 6, wire.Sent.Count(c => c == "acl"));
         Assert.Empty(await f.Client.ListAsync<ValkeyUser>());
-        Assert.Equal(30, f.F.Events.Events.Count(e => e.Reason == "AclAuthenticationDenied"));
+        Assert.Equal(30, (await f.Denials()).Length);
         foreach (var name in Names)
             Assert.Equal(disconnect ? 18 : 0, wire.Sent.Count(c => c == $"kill {name}"));
     }
@@ -149,9 +149,9 @@ public sealed class AclReloadConcurrencyTests
             if (second == 84) break;
             Assert.Equal(revision, (await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
             foreach (var name in Names[1..4]) Assert.NotEmpty((await f.Read<ValkeyUser>(name)).Metadata.Finalizers);
-            Assert.DoesNotContain(f.F.Events.Events, e => e.Reason == "AclAuthenticationDenied");
+            Assert.Empty(await f.Denials());
         }
-        Assert.Equal(4 * members, f.F.Events.Events.Count(e => e.Reason == "AclAuthenticationDenied"));
+        Assert.Equal(4 * members, (await f.Denials()).Length);
         Assert.Equal(2, (await f.Client.ListAsync<ValkeyUser>()).Count);
         var status = (await f.Read<ValkeyUser>("alice")).Status!;
         Assert.NotEqual(revision, status.AppliedRevision);

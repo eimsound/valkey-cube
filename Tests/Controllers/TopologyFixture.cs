@@ -21,7 +21,7 @@ internal sealed class FakeTimeProvider : TimeProvider
 {
     private DateTimeOffset time = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
     public override DateTimeOffset GetUtcNow() => time;
-    internal void Advance(int seconds) => time = time.AddSeconds(seconds);
+    internal void Advance(double seconds) => time = time.AddSeconds(seconds);
 }
 
 internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
