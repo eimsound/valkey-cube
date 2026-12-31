@@ -1,3 +1,4 @@
+using KubeMachinery.Meta;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Planning;
 using ValkeyCube.Protocol;
@@ -9,6 +10,7 @@ internal static class TransitionFailure
     // Server errors can echo credentials, ACL lines or command arguments. Only
     // select known categories, never include the reply or the exception itself.
     private const string Rejected = "Valkey rejected the request";
+    private const string PodRejected = "Kubernetes rejected Pod creation";
     private const string Permission = "Valkey denied permission (NOPERM)";
     private const string Authentication = "Valkey authentication failed";
     private const string Tls = "TLS preflight failed";
@@ -26,6 +28,7 @@ internal static class TransitionFailure
             Resp3ServerException e when e.Message.StartsWith("NOAUTH ", StringComparison.Ordinal) ||
                 e.Message.StartsWith("WRONGPASS ", StringComparison.Ordinal) => Authentication,
             Resp3ServerException => Rejected,
+            KubeApiException when step is EnsureMemberStep => PodRejected,
             ExecutionPreflightException => Tls,
             TimeoutException or OperationCanceledException => Timeout,
             not null => Transport,
@@ -40,7 +43,7 @@ internal static class TransitionFailure
     {
         var step = plan.Steps.FirstOrDefault(s => s.StepId == failure.CurrentStepId);
         if (step == null) return "Previous transition failed";
-        foreach (var cause in new[] { Rejected, Permission, Authentication, Tls, Timeout, Transport, Precondition })
+        foreach (var cause in new[] { Rejected, PodRejected, Permission, Authentication, Tls, Timeout, Transport, Precondition })
             if (Summary(step, cause) == failure.Message) return failure.Message;
         return Summary(step, "Previous attempt failed");
     }
