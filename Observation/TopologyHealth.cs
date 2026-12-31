@@ -5,6 +5,7 @@ using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Observation;
 
+internal enum StandaloneDisposition { Inconclusive, Attachable, RecoveryRequired }
 internal enum BootstrapState { Inactive, Pending, Started }
 
 internal sealed class TopologyHealth
@@ -67,25 +68,41 @@ internal sealed class TopologyHealth
             .Take(count).Order().ToArray();
     }
 
-    internal static bool UnattachedReplica(ObservedMember member, ValkeySentinelStatus? status, ObservedMember? primary)
+    internal static bool UnattachedReplica(ObservedMember member, ValkeySentinelStatus? status, ObservedMember? primary) =>
+        AssessStandalone(member, status, primary) == StandaloneDisposition.Attachable;
+
+    internal static StandaloneDisposition AssessStandalone(ObservedMember member, ValkeySentinelStatus? status,
+        ObservedMember? primary)
     {
         if (member == primary || member.Tier == MemberTier.Sentinel || member.Live is not
             {
-                Role: ObservedNodeRole.Primary, PrimaryEndpoint: null, HasDownstreamReplicas: false,
+                Role: ObservedNodeRole.Primary, PrimaryEndpoint: null,
                 ReplicationOffset: Observation<long>.Known { Value: >= 0 } offset
-            } live) return false;
+            } live) return StandaloneDisposition.Inconclusive;
 
-        var previous = status?.Members?.FirstOrDefault(r => r.Name == member.Name);
-        bool formerPrimary = status?.CurrentPrimary == member.Name || previous?.ObservedRole == "Primary";
+        // ROLE and INFO are separate reads. Retry an inconsistent observation before
+        // recommending a replacement or dispatching an attachment.
+        var history = live.Replication;
+        if (history != null && (history.Role != "master" || history.PrimaryEndpoint != null ||
+            history.PrimaryOffset != offset.Value)) return StandaloneDisposition.Inconclusive;
+        if (live.HasDownstreamReplicas || history is { ConnectedReplicas: not 0 })
+            return StandaloneDisposition.RecoveryRequired;
+
+        if (offset.Value > 0)
+        {
+            if (history == null) return StandaloneDisposition.Inconclusive;
+            return primary?.Live?.Replication is { Role: "master", PrimaryEndpoint: null } leader &&
+                leader.ContainsHistoryOf(history) ? StandaloneDisposition.Attachable : StandaloneDisposition.RecoveryRequired;
+        }
+
         // AOF reload can produce offset zero with a populated keyspace. The
         // wire guard always requires a fresh all-database emptiness check.
-        if (live.Replication != null && (live.Replication is not { Role: "master", ConnectedReplicas: 0 } ||
-            live.Replication.PrimaryOffset != offset.Value)) return false;
-        if (offset.Value == 0 && live.KeyspaceEmpty != false)
-            return !formerPrimary || live.KeyspaceEmpty == true && previous?.PvcUid != null &&
-                previous.PvcUid == member.PvcUid && primary != null;
-        return offset.Value > 0 && primary?.Live?.Replication is { Role: "master" } leader &&
-            live.Replication is { } history && leader.ContainsHistoryOf(history);
+        if (live.KeyspaceEmpty == false) return StandaloneDisposition.RecoveryRequired;
+        var previous = status?.Members?.FirstOrDefault(r => r.Name == member.Name);
+        bool formerPrimary = status?.CurrentPrimary == member.Name || previous?.ObservedRole == "Primary";
+        return !formerPrimary || live.KeyspaceEmpty == true && previous?.PvcUid != null &&
+            previous.PvcUid == member.PvcUid && primary != null
+            ? StandaloneDisposition.Attachable : StandaloneDisposition.Inconclusive;
     }
 
     internal static bool HealthyVoter(ObservedMember m) => Ready(m) && m.Live is

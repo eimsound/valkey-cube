@@ -235,6 +235,9 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
     {
         switch (step)
         {
+            case EvictMemberPodStep { PvcTransition: PvcLifecycleTransition.WhenReplaced } eviction:
+                op.SourceMember = eviction.MemberName;
+                break;
             case ReplicaOfStep { RewriteConfig: true } r:
                 op.TargetMember = r.ReplicaMember;
                 break;

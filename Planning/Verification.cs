@@ -19,6 +19,11 @@ internal sealed partial class Planner
             return null;
         // CRD timestamps are UTC. Never consult the host's local time zone.
         var deadline = op.DeadlineAt is DateTime at ? new DateTimeOffset(at.Ticks, TimeSpan.Zero) : (DateTimeOffset?)null;
+        // Quorum can prove a dispatched election even when the old primary
+        // needs manual recovery. This acknowledges the election without replay.
+        if (health == TopologyHealthVerdict.RecoveryRequired && st != null &&
+            op is { Kind: "RollingUpgrade" or "Failback", SourceMember: not null } &&
+            policy.DispatchedStep is null or ControlledSentinelFailoverStep && Converged(op)) return null;
         if (health != TopologyHealthVerdict.Unknown &&
             (health != TopologyHealthVerdict.RecoveryRequired || op.Kind == "Recovery" &&
                 policy.DispatchedStep is EvictMemberPodStep or EnsureMemberStep or DeleteReplacedPvcStep) &&
@@ -116,6 +121,10 @@ internal sealed partial class Planner
         }
 
         // Only infer outcomes recoverable from the bounded CRD after process restart.
+        // Recovery records the evicted Pod name. After restart, require actual
+        // absence before allowing the new incarnation to be provisioned.
+        if (op is { Kind: "Recovery", SourceMember: { } replaced })
+            return Get(replaced) is { PodPresence: ObjectPresence.Missing, PodUid: null };
         if (op is { TargetMember: { } target, TargetNativeId: { } native })
         {
             if (op.SlotRanges is { Count: > 0 } ranges)

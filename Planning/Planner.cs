@@ -106,9 +106,10 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         var maintenance = cluster?.Maintenance ?? sentinel!.Maintenance;
         if (maintenance.Paused) return new Paused(maintenance.Reason ?? "Maintenance paused");
         if (health == TopologyHealthVerdict.Unknown || ct?.ConflictingSlots.Count > 0 ||
-            st != null && !Bootstrap && health != TopologyHealthVerdict.RecoveryRequired && !HasConfirmedPrimary() ||
             inventory.Values.Any(m => m.PodPresence == ObjectPresence.Conflicting || m.PvcPresence == ObjectPresence.Conflicting))
             return Ambiguous("Topology or member identity is uncertain");
+        if (st != null && !Bootstrap && PlanSentinelRecovery() is { } conflictDecision)
+            return conflictDecision;
         if (health == TopologyHealthVerdict.RecoveryRequired)
             return Recover();
         if ((cluster?.Tls ?? sentinel!.Tls).Enabled &&
@@ -224,19 +225,12 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         return counts.Sum() == SlotCount && counts.Max() - counts.Min() > 1;
     }
 
-    private bool HasConfirmedPrimary()
-    {
-        var leader = Known(st!.ConsensusPrimaryMember);
-        return st.Core.SingleOrDefault(m => m.Name == leader) is { Live.Role: ObservedNodeRole.Primary } primary &&
-            st.Core.Concat(st.Orphans).Where(m => m.Tier == MemberTier.Core && m != primary && m.Live?.Role == ObservedNodeRole.Primary)
-                .All(m => TopologyHealth.UnattachedReplica(m, ss, primary));
-    }
-
-    private PlanDecision Recover()
+    private PlanDecision Recover(ObservedMember? conflict = null)
     {
         if (policy.Recovery is not { } r || !inventory.TryGetValue(r.Member, out var old) ||
             old.Incarnation != r.ExpectedIncarnation || (old.PvcUid ?? old.RecordedPvcUid) != r.ExpectedPvcUid ||
-            old.PodUid == null && old.PodPresence != ObjectPresence.Missing || old.PodTerminating)
+            old.PodUid == null && old.PodPresence != ObjectPresence.Missing || old.PodTerminating ||
+            st != null && (conflict != null ? old != conflict : old.GuardFailure == null))
             return new Blocked(RecoveryRequired, "Explicit volume replacement with matching identities required");
         if (Barrier) return Held();
         if (BuildMembership() is { } blocked) return blocked;

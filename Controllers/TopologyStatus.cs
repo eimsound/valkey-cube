@@ -133,7 +133,7 @@ internal sealed partial class TopologyReconciler<T>
             _ => $"Topology is not ready. {message}"
         };
         var warning = string.Join(", ", warnings);
-        return [
+        List<ConditionApplyConfiguration> conditions = [
             phase == "Ready"
                 ? Condition("Ready", true, reason, message)
                 : Condition("Ready", false, "NotReady", readiness),
@@ -165,6 +165,11 @@ internal sealed partial class TopologyReconciler<T>
                 _ => Condition("Bootstrapping", false, "NotBootstrapping", "Initial topology setup is inactive")
             }
         ];
+        if (phase == "RecoveryRequired")
+            conditions.Add(Condition("RecoveryRequired", true, reason, message));
+        else if (previous.Any(c => c.Type == "RecoveryRequired"))
+            conditions.Add(Condition("RecoveryRequired", false, "RecoveryCleared", "Volume recovery is no longer requested"));
+        return conditions;
     }
 
     private async Task PublishAsync(T resource, ExecutionSnapshot? snapshot, string phase, string reason, string message,
@@ -176,7 +181,8 @@ internal sealed partial class TopologyReconciler<T>
         var meta = resource.Metadata;
         var bootstrap = Bootstrap(resource, snapshot);
         if (phase == "Progressing" && bootstrap == BootstrapState.Started) phase = "Bootstrapping";
-        var conditions = Conditions(meta, cs?.Conditions ?? ss?.Conditions ?? [], phase, reason, message, warnings, bootstrap);
+        var previous = cs?.Conditions ?? ss?.Conditions ?? [];
+        var conditions = Conditions(meta, previous, phase, reason, message, warnings, bootstrap);
         var members = Records(snapshot, plan, cs?.Members ?? ss?.Members ?? []);
         var inventory = snapshot?.Members.Values.ToArray() ?? [];
         var known = inventory.Concat(snapshot?.Cluster?.RetainedPvcs ?? snapshot?.Sentinel?.RetainedPvcs ?? []).ToArray();
@@ -240,6 +246,8 @@ internal sealed partial class TopologyReconciler<T>
                 await client.Status().ApplyAsync(ValkeySentinelApplyConfiguration.Create(meta.Name, target.Namespace)
                     .WithUid(target.Uid).WithStatus(status), options, ct);
         }
+        if (phase == "RecoveryRequired" && !previous.Any(c => c.Type == phase && c.Status == "True" && c.Message == message))
+            recorder?.Event(resource, "Warning", phase, message);
     }
 
     private static bool Same(object? current, object desired)
