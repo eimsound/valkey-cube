@@ -53,6 +53,7 @@ help: ## Display this help.
 manifests generate: controller-gen
 manifests: ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects and ApplyConfiguration types.
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook applyconfiguration:headerFile="hack/boilerplate.cs.txt" paths="./..." output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac output:webhook:artifacts:config=config/webhook
+	bash hack/sync-crds.sh
 
 .PHONY: generate
 generate: ## Generate DeepCopy code and Native AOT serialization metadata for API objects.

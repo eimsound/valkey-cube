@@ -54,6 +54,41 @@ public sealed class CrdContractTests
     private static string ResolveCrdPath(string fileName) =>
         Path.Combine(ResolveConfigDirectory(), "crd", "bases", fileName);
 
+    [Theory]
+    [InlineData("valkeybackups")]
+    [InlineData("valkeyclusters")]
+    [InlineData("valkeyrestores")]
+    [InlineData("valkeyscheduledbackups")]
+    [InlineData("valkeysentinels")]
+    [InlineData("valkeyusers")]
+    public void ConditionMapItems_RequireV1ConditionFieldsInBasesAndChart(string resource)
+    {
+        var path = ResolveCrdPath($"valkey.valkey-cube.io_{resource}.yaml");
+        var spec = UnstructuredObject.FromYaml(File.ReadAllText(path)).Content["spec"]!;
+        var chart = Path.Combine(ResolveConfigDirectory(), "..", "dist", "chart", "templates", "crd",
+            $"{resource}.valkey.valkey-cube.io.yaml");
+        // Both chart switches default to true. Only the wrapper and keep annotation are templated.
+        var yaml = string.Join('\n', File.ReadLines(chart).Where(line => !line.StartsWith("{{-", StringComparison.Ordinal)));
+        Assert.True(JsonNode.DeepEquals(spec, UnstructuredObject.FromYaml(yaml).Content["spec"]), chart);
+
+        var versions = spec["versions"]!.AsArray();
+        Assert.NotEmpty(versions);
+        foreach (var version in versions)
+        {
+            var root = version!["schema"]!["openAPIV3Schema"]!["properties"]!;
+            var conditions = root["status"]!["properties"]!["conditions"]!;
+            Assert.Equal("map", conditions["x-kubernetes-list-type"]!.GetValue<string>());
+            Assert.Equal("type", Assert.Single(conditions["x-kubernetes-list-map-keys"]!.AsArray())!.GetValue<string>());
+            var items = conditions["items"]!;
+            var required = items["required"]!.AsArray().Select(field => field!.GetValue<string>()).Order(StringComparer.Ordinal);
+            Assert.Equal(new[] { "lastTransitionTime", "message", "reason", "status", "type" }, required);
+            foreach (var field in required)
+            {
+                Assert.Equal("string", items["properties"]![field]!["type"]!.GetValue<string>());
+            }
+        }
+    }
+
     [Fact]
     public void GeneratedCrds_DoNotUseForbiddenUniqueItems()
     {
