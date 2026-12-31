@@ -108,6 +108,14 @@ public class BootstrapTests
         Assert.IsType<PlanDecision.NoOp>(Decide(ready));
     }
 
+    [Fact]
+    public void FirstConsensusCanElectANoncanonicalPrimary()
+    {
+        var status = new ValkeySentinelStatus { Phase = "Bootstrapping", ReadySentinels = 1,
+            Conditions = [new() { Type = "Bootstrapping", Status = "True" }] };
+        Assert.IsType<PlanDecision.NoOp>(Plan(Sentinel(primary: 1), status: status));
+    }
+
     private static PlanningPolicyContext Restore(int count = 3, bool full = false)
     {
         var shards = Enumerable.Range(0, count).Select(i => new ShardBackupArtifact($"source-{i}", "key", 1, "hash",
@@ -207,6 +215,26 @@ public class BootstrapTests
         Assert.Equal("bucket", step.ColdRestore.S3.Bucket);
         Assert.Equal(id, step.StepId);
         Assert.NotEqual(plan.PlanDigest, Execute(Plan(Fresh(3, false), spec, input), "Restore").PlanDigest);
+    }
+
+    [Fact]
+    public void IncompleteCoverageRequiresEvidenceOfUnfinishedBootstrap()
+    {
+        var partial = Fresh(3, true) with
+        {
+            Health = TopologyHealthVerdict.Degraded,
+            AssignedSlotCount = 5462,
+            UnassignedSlotRanges = [new(5462, 16383)],
+            SlotsByNativeId = Cluster().SlotsByNativeId.Take(1).ToDictionary()
+        };
+        Blocked(Plan(partial), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Degraded" }), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Bootstrapping",
+            Conditions = [new() { Type = "Bootstrapping", Status = "False" }] }), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Bootstrapping", ReadyShards = 1 }),
+            PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Bootstrapping", CompletedRestoreUid = "done" }),
+            PlanBlockKind.AmbiguousTopology);
     }
 
     [Fact]

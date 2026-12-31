@@ -157,8 +157,9 @@ internal sealed partial class TopologyReconciler<T>
         var meta = resource.Metadata;
         // Full slot coverage or primary consensus can precede Ready (for example,
         // when a placement check fails). Use this observation on the first such pass.
-        bool initial = Initial(resource) && snapshot?.Cluster?.AssignedSlotCount != 16384 &&
-            snapshot?.Sentinel?.ConsensusPrimaryMember is not Observation<string>.Known;
+        bool initial = snapshot?.Cluster is { AssignedSlotCount: > 0 } cluster
+            ? TopologyHealth.ResumingSlotAssignment(cs, cluster)
+            : Initial(resource) && snapshot?.Sentinel?.ConsensusPrimaryMember is not Observation<string>.Known;
         if (phase == "Bootstrapping" && !initial) phase = "Progressing";
         var conditions = Conditions(meta, cs?.Conditions ?? ss?.Conditions ?? [], phase, reason, message, warnings, initial);
         var members = Records(snapshot, plan, cs?.Members ?? ss?.Members ?? []);

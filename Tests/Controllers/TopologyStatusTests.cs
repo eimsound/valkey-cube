@@ -1,5 +1,6 @@
 using ControllerRuntime.Client;
 using k8s.Models;
+using ValkeyCube.Observation;
 using Xunit;
 
 namespace ValkeyCube.Tests.Controllers;
@@ -176,6 +177,101 @@ public sealed class TopologyStatusTests
         var ready = await Conditions(f);
         Check(ready, "Ready", "True");
         Check(ready, "Bootstrapping", "False");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PartialSlotAssignmentResumesAfterFailureOrPause(bool pause)
+    {
+        using var f = new TopologyFixture();
+        await f.Start();
+        var started = Check(await Conditions(f), "Bootstrapping", "True").LastTransitionTime;
+        await f.ReadyPods();
+        f.Clock.Advance(10);
+        f.Wire.Unreachable = "db-vkc-s1-0";
+        await f.Turn();
+        Assert.Equal("Degraded", (await f.Cluster()).Status!.Phase);
+        Assert.Equal("add 0-5461", Assert.Single(f.Wire.Sent, s => s.StartsWith("add ")));
+        f.Wire.Nodes![0] = f.Wire.Nodes[0] with { Slots = [new(0, 5461)] };
+        f.Wire.Unreachable = null;
+        var partial = await new ClusterObserver(f.Client, f).ObserveAsync(await f.Cluster());
+        Assert.Equal(5462, partial.AssignedSlotCount);
+        Assert.Equal(TopologyHealthVerdict.Degraded, partial.Health);
+        if (pause)
+        {
+            var root = await f.Cluster();
+            root.Spec!.Maintenance.Paused = true;
+            await f.Client.UpdateAsync(root);
+            await f.Turn();
+            root = await f.Cluster();
+            Assert.Equal("Paused", root.Status!.Phase);
+            root.Spec!.Maintenance.Paused = false;
+            await f.Client.UpdateAsync(root);
+        }
+        f.Clock.Advance(10);
+        await f.Turn();
+        Assert.Equal(["add 0-5461", "add 5462-10922", "add 10923-16383"],
+            f.Wire.Sent.Where(s => s.StartsWith("add ")));
+        Assert.Equal(started, Check(await Conditions(f), "Bootstrapping", "True").LastTransitionTime);
+        f.Clock.Advance(10);
+        await f.Turn();
+        Assert.Equal("Ready", (await f.Cluster()).Status!.Phase);
+        Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, Check(await Conditions(f), "Bootstrapping", "False").LastTransitionTime);
+    }
+
+    [Fact]
+    public async Task UntrackedSlotGapDoesNotBecomeBootstrapOnRetry()
+    {
+        using var f = new TopologyFixture();
+        await f.Start();
+        await f.ReadyPods();
+        f.Wire.Nodes![0] = f.Wire.Nodes[0] with { Slots = [new(0, 5461)] };
+        var root = await f.Cluster();
+        root.Status = new();
+        await f.Client.Status().UpdateAsync(root);
+        for (int i = 0; i < 2; i++)
+        {
+            await f.Turn();
+            Assert.Empty(f.Wire.Sent);
+            Check(await Conditions(f), "Bootstrapping", "False");
+        }
+    }
+
+    [Fact]
+    public async Task StaggeredVotersKeepBootstrapUntilFirstConsensus()
+    {
+        using var f = new TopologyFixture(false);
+        await f.Start();
+        await f.ReadyPods();
+        await f.Turn();
+        var started = Check(await Conditions(f), "Bootstrapping", "True").LastTransitionTime;
+        await f.ReadyPods(readyVoters: 1);
+        int sent = f.Wire.Sent.Count;
+        for (int i = 0; i < 2; i++)
+        {
+            f.Clock.Advance(10);
+            await f.Turn();
+            var status = (await f.Sentinel()).Status!;
+            Assert.Equal(1, status.ReadySentinels);
+            Assert.Null(status.CurrentPrimary);
+            Assert.Equal("Bootstrapping", status.Phase);
+            Assert.Equal(started, Check(status.Conditions!, "Bootstrapping", "True").LastTransitionTime);
+            Assert.Equal(sent, f.Wire.Sent.Count);
+        }
+        await f.ReadyPods(readyVoters: 2);
+        f.Clock.Advance(10);
+        await f.Turn();
+        var consensus = (await f.Sentinel()).Status!;
+        Assert.Equal("db-vks-data-0", consensus.CurrentPrimary);
+        Assert.Equal("Progressing", consensus.Phase);
+        var completed = Check(consensus.Conditions!, "Bootstrapping", "False").LastTransitionTime;
+        Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, completed);
+        await f.ReadyPods();
+        f.Clock.Advance(10);
+        await f.Turn();
+        Assert.Equal("Ready", (await f.Sentinel()).Status!.Phase);
+        Assert.Equal(completed, Check(await Conditions(f), "Bootstrapping", "False").LastTransitionTime);
     }
 
     [Theory]

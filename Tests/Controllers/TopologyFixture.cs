@@ -100,7 +100,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         await Turn();
     }
 
-    internal async Task ReadyPods()
+    internal async Task ReadyPods(int readyVoters = int.MaxValue)
     {
         foreach (var pvc in await Client.ListAsync<V1PersistentVolumeClaim>())
         {
@@ -118,7 +118,11 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
                 clusterNodes = 7;
             }
             else if (cluster) i += int.Parse(labels[WorkloadLabels.ShardId]) * 2;
-            else if (labels[WorkloadLabels.Tier] == "sentinel") i += 3;
+            else if (labels[WorkloadLabels.Tier] == "sentinel")
+            {
+                if (i >= readyVoters) continue;
+                i += 3;
+            }
             pod.Spec.NodeName = $"node{i % 3}";
             await Client.UpdateAsync(pod);
             pod.Status = new() { Phase = "Running", PodIP = Ip(i), Conditions = [new() { Type = "Ready", Status = "True" }] };
@@ -181,13 +185,16 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         if (Timeout != null) config["timeout"] = Timeout;
         var mode = voter ? "sentinel" : cluster ? "cluster" : "standalone";
         ClusterNode[] nodes = joined ? Enumerable.Range(0, clusterNodes).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
+        // An interrupted bootstrap can have slot owners before replica attachment.
+        if (cluster && !joined && Wire.Nodes!.Any(n => n.Slots.Count > 0)) nodes = Wire.Nodes!;
+        int assigned = nodes.Sum(n => n.Slots.Sum(r => r.End - r.Start + 1));
         var response = new NodeReadings(new("valkey", version, i, mode, null), new(version, $"run{i}", mode, 60),
             role, Secondary ? OperatorCredentialUsed.Secondary : OperatorCredentialUsed.Primary, "digest", users,
             config, voter || cluster ? Id(i) : null,
             Replication: new("replication", "test", 100, 95, "up", 1, false, upstream, 0, null,
                 [new(new(Ip(i ^ 1), 6379), "online", 95, 1)]),
             Memory: new(Used, Used, 100),
-            Cluster: cluster ? new(new(joined ? "ok" : "fail", joined ? 16384 : 0, joined ? 16384 : 0, 0,
+            Cluster: cluster ? new(new(joined ? "ok" : "fail", assigned, assigned, 0,
                 Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,
             Sentinel: voter ? new(1, false, null, 0) : null, Voter: voter ? ObservationFixture.Vote(Ip(Leader(i))) : null);
         return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Known(response));
