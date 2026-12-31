@@ -13,7 +13,7 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
     internal static async Task<ObservationPass> RunAsync(IReader reader, WorkloadTarget target,
         IReadOnlyList<ValkeyMemberRecord> records, IValkeyNodeProbe? probe, ObservationOptions options, CancellationToken ct)
     {
-        using var desired = new DesiredArtifacts(target);
+        using var desired = new DesiredArtifacts(target, options.ClusterDomain);
         await desired.ReadAsync(reader, ct);
         var inventory = await new KubernetesInventoryReader(reader, target).ReadAsync(records, desired, ct);
         using var ownedProbe = probe == null ? new LiveValkeyNodeProbe(options) : null;

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using ControllerRuntime.Client;
 using k8s.Models;
@@ -9,7 +8,7 @@ using ValkeyCube.Workloads;
 namespace ValkeyCube.Observation;
 
 // Own the certificates only until the last concurrent probe has completed.
-internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
+internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDomain) : IDisposable
 {
     private ValkeyTlsPem? bundle;
     private RemoteCertificateInfo? Leaf => bundle?.Leaf;
@@ -18,6 +17,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
     private IReadOnlyList<ObservedUser> users = [];
     private V1Secret? acl;
     private V1Secret? tls;
+    private TlsSecretIssue? tlsIssue;
     private string? dataAcl;
     private string? voterAcl;
     private bool dataConfigDrifted;
@@ -31,7 +31,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         Leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
             : new Observation<CertificateIdentity>.Known(new(Leaf.SerialNumber, Leaf.Sha256Fingerprint)),
         users, issues.ToArray().AsReadOnly())
-    { DataConfigDrifted = dataConfigDrifted, ServiceSelectorsMatch = serviceSelectorsMatch };
+    { TlsIssue = tlsIssue, DataConfigDrifted = dataConfigDrifted, ServiceSelectorsMatch = serviceSelectorsMatch };
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
     {
@@ -53,7 +53,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
             try { secret = await reader.GetAsync<V1Secret>(new(target.Namespace, name), ct); }
             catch (Exception e) when (KubeErrorHelper.GetStatusCode(e) is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound)
             {
-                issues.Add($"Secret {name} unavailable");
+                secret = null;
             }
             return secrets[name] = secret;
         }
@@ -61,19 +61,8 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         if (target.Tls.Enabled)
         {
             tls = await ReadSecret(target.TlsSecret);
-            if (tls != null)
-            {
-                string Pem(string key) => tls.Data?.TryGetValue(key, out var bytes) == true
-                    ? Encoding.UTF8.GetString(bytes) : throw new InvalidOperationException();
-                try
-                {
-                    bundle = new(Pem("ca.crt"), Pem("tls.crt"), target.Tls.RequireClientAuth ? Pem("tls.key") : null);
-                }
-                catch (Exception e) when (e is CryptographicException or InvalidOperationException or ArgumentException)
-                {
-                    issues.Add("Invalid TLS certificate, key or CA bundle");
-                }
-            }
+            (bundle, tlsIssue) = TlsSecretValidation.Read(target, tls, clusterDomain, DateTimeOffset.UtcNow);
+            if (tlsIssue != null) issues.Add(tlsIssue.Message);
         }
 
         var selection = await AclUserSelection.ReadAsync(reader, target, ct);
@@ -81,7 +70,11 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         users = selection.Observed;
 
         acl = await ReadSecret(target.Names.Acl);
-        if (acl == null) return;
+        if (acl == null)
+        {
+            issues.Add($"Secret {target.Names.Acl} unavailable");
+            return;
+        }
         if (acl.Metadata.Labels?.TryGetValue(WorkloadLabels.TargetUid, out var owner) == true && owner != target.Uid)
         {
             issues.Add("Foreign internal ACL Secret");
@@ -196,9 +189,10 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         if (!target.Tls.Enabled) return TlsRotationStatus.Disabled;
         if (Leaf == null || readings.PeerIdentity is not { } remote) return TlsRotationStatus.Unknown;
         bool Matches(string serial) => serial.TrimStart('0').Equals(Leaf.SerialNumber.TrimStart('0'), StringComparison.OrdinalIgnoreCase);
-        return Matches(remote.SerialNumber) && remote.Sha256Fingerprint == Leaf.Sha256Fingerprint
-            && (readings.Tls?.ServerSerial is not { } serial || Matches(serial))
-            ? TlsRotationStatus.Converged : TlsRotationStatus.PendingReload;
+        if (Matches(remote.SerialNumber) && remote.Sha256Fingerprint == Leaf.Sha256Fingerprint &&
+            (readings.Tls?.ServerSerial is not { } serial || Matches(serial))) return TlsRotationStatus.Converged;
+        // Only a valid replacement can start the reload timer and eventually trigger a restart.
+        return tlsIssue == null ? TlsRotationStatus.PendingReload : TlsRotationStatus.Unknown;
     }
 
     public void Dispose() => bundle?.Dispose();

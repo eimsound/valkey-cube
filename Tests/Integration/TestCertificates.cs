@@ -24,6 +24,9 @@ internal sealed class TestCertificates : IDisposable
         san.AddIpAddress(IPAddress.Loopback);
         san.AddDnsName("*.db-vks-peers.ns.svc.cluster.local");
         san.AddDnsName("*.db-vks-sent-hl.ns.svc.cluster.local");
+        san.AddDnsName("db-vks-primary");
+        san.AddDnsName("db-vks-read");
+        san.AddDnsName("db-vks-sentinel");
         request.CertificateExtensions.Add(san.Build());
         using var signed = request.Create(Root, now.AddMinutes(-1), now.AddDays(1), RandomNumberGenerator.GetBytes(16));
         Leaf = signed.CopyWithPrivateKey(key);
