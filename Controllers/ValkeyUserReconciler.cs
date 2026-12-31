@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using ControllerRuntime.Client;
 using ControllerRuntime.Handler;
 using ControllerRuntime.Manager;
+using ControllerRuntime.Predicate;
 using ControllerRuntime.Reconcile;
 using ControllerRuntime.Recorder;
 using ControllerRuntime;
@@ -30,6 +31,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
     public ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILogger<ValkeyUserReconciler>? logger = null)
         : this(client, scheme, logger, client) { }
 
+    private readonly AclReloadRetry aclRetry = AclReloadRetry.For(client);
     private readonly ConcurrentDictionary<string, Lazy<Task<SyncOutcome>>> syncs = new();
     private readonly Dictionary<string, (DateTimeOffset RetryAt, int Applied)> verificationRetries = [];
     private const int VerificationDelay = 2;
@@ -79,7 +81,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         var winner = selection.Winners.GetValueOrDefault(spec.Username);
         // A previously bound duplicate can still have a finalizer from an older controller.
         if (deleting && winner != null) return await client.FinalizerAsync(resource, Finalizer, ct);
-        if (!deleting && winner?.Metadata.Uid != uid) return await Publish("DuplicateUsername", degraded: true);
+        if (!deleting && winner?.Metadata.Uid != uid) return await Publish("DuplicateUsername", 30, degraded: true);
 
         if (!deleting && winner!.Metadata.ResourceVersion != meta.ResourceVersion) return After(1);
         status.TargetUid = target.Uid;
@@ -118,8 +120,15 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         return await Publish(outcome.Reason, outcome.Delay, outcome.Degraded);
 
         async Task<bool> HasDataPodsAsync() => (await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct)).Any(p =>
-            PeripheralTarget.Label(p, WorkloadLabels.TargetUid) == target.Uid &&
-            PeripheralTarget.Label(p, WorkloadLabels.Tier) != "sentinel");
+        {
+            if (PeripheralTarget.Label(p, WorkloadLabels.TargetUid) != target.Uid) return false;
+            var tier = PeripheralTarget.Label(p, WorkloadLabels.Tier);
+            // Legacy backup Jobs inherited target-uid. Ambiguous Pods still
+            // fence deletion until we can verify revocation.
+            if (tier == null && PeripheralTarget.Label(p, WorkloadLabels.Component) == "backup" &&
+                !string.IsNullOrWhiteSpace(PeripheralTarget.Label(p, WorkloadLabels.BackupUid))) return false;
+            return tier != "sentinel";
+        });
     }
 
     private sealed record SyncOutcome(string Reason, int Delay, int? Applied = null, List<string>? Failed = null,
@@ -161,15 +170,39 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (!data.Any(m => m.PodPresence == ObjectPresence.Present)) return new("TargetNotReady", 5);
         if (!await CurrentAsync(snapshot, secret.Metadata.ResourceVersion)) return new("Retry", 1);
 
-        if (deletion == null && data.All(m => m.Live?.AclDrifted == false) &&
-            (completed || CanAcceptLiveAcl(target, selection, requestId)))
+        var drifted = data.Where(m => m.Live?.AclDrifted == true).ToArray();
+        var unavailable = data.Where(m => m.Live == null).Select(m => m.Name).Order(StringComparer.Ordinal).ToArray();
+        bool canAccept = CanAcceptLiveAcl(target, selection, requestId);
+        SyncOutcome Missing(int delay) =>
+            new("AclSyncPending", delay, data.Length - unavailable.Length, unavailable.Take(256).ToList(), true);
+
+        if (deletion == null && drifted.Length == 0 && unavailable.Length == 0 && (completed || canAccept))
+        {
+            aclRetry.Verified(target.Uid);
             return new("AclApplied", 30, data.Length);
+        }
+
+        // A missing Pod is not ACL drift. Keep the user pending without
+        // replacing the target's recovery checkpoint to reload healthy peers.
+        if (deletion == null && drifted.Length == 0 && unavailable.Length > 0 &&
+            (completed || canAccept || !selection.Applications.Any(a => !a.Spec.Enabled && a.Spec.DisconnectOnRevoke)))
+            return Missing(5);
 
         var dispatchId = deletion == null ? requestId : $"{deletion.Metadata.Uid}:delete:{deletion.Metadata.ResourceVersion}";
         if (dispatchId.Length > 64) dispatchId = AclUserSelection.Hash(dispatchId);
+        // A topology LOAD cannot stand in for CLIENT KILL. Keep deletion
+        // and pending disconnects tied to their own acknowledged dispatch.
+        var required = deletion != null || !canAccept ? dispatchId : null;
+        int remaining = aclRetry.Remaining(snapshot, requestId, drifted, Now, required, unavailable);
+        if (remaining > 0)
+            return unavailable.Length == 0 ? new("VerifyingAcl", remaining, data.Length) : Missing(remaining);
+
         var result = await operations.ExecuteAclUserSyncAsync(snapshot, dispatchId, credentials, selection.Applications,
             deletion == null ? [] : [deletion.Spec!], ct);
         metrics?.RecordOperationExecution(workload.Names.Kind, "AclSync", result.Status);
+        if (result.Status == ExecutionStatus.Succeeded ||
+            result.Status == ExecutionStatus.Failed && unavailable.Length > 0 && result.Failed.SequenceEqual(unavailable))
+            aclRetry.Loaded(target.Uid, requestId, dispatchId, drifted, Now, unavailable);
         if (result.Status != ExecutionStatus.Succeeded)
             return new("AclSyncPending", 5, result.Applied.Count == 0 && result.Failed.Count == 0 ? null : result.Applied.Count,
                 result.Failed.Count == 0 ? null : result.Failed.Take(256).ToList(), result.Status == ExecutionStatus.Failed);
@@ -192,6 +225,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             }
             return new("VerifyingAcl", VerificationDelay, result.Applied.Count);
         }
+        aclRetry.Verified(target.Uid);
         return new("AclApplied", 30, data.Length);
 
         // Observation resolves users and Secrets independently. Check both what it
@@ -242,9 +276,21 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
                 u.Spec?.TargetRef?.Kind == kind && u.Spec.TargetRef.Name == meta.Name)
             .Select(u => new ReconcileRequest(meta.NamespaceProperty, u.Metadata.Name));
 
-    public void SetupWithManager(IManager mgr) => Ctrl.NewControllerManagedBy(mgr).For<ValkeyUser>().Named("valkeyuser")
+    // Ignore status echoes in both directions. Deletion starts with an
+    // update at the same generation and must still drive the finalizer.
+    internal static PredicateFuncs<T> InputChanges<T>() where T : k8s.IKubernetesObject<V1ObjectMeta> => new()
+    {
+        UpdateFunc = e => e.ObjectOld.Metadata.Uid != e.ObjectNew.Metadata.Uid ||
+            e.ObjectOld.Metadata.Generation != e.ObjectNew.Metadata.Generation ||
+            e.ObjectOld.Metadata.DeletionTimestamp != e.ObjectNew.Metadata.DeletionTimestamp
+    };
+
+    public void SetupWithManager(IManager mgr) => Ctrl.NewControllerManagedBy(mgr)
+        .For<ValkeyUser>(InputChanges<ValkeyUser>()).Named("valkeyuser")
         .Watches<V1Secret>(new EnqueueRequestsFromMapFunc<V1Secret>((s, ct) => Map(s.Metadata, null, ct)))
-        .Watches<ValkeyCluster>(new EnqueueRequestsFromMapFunc<ValkeyCluster>((c, ct) => Map(c.Metadata, ValkeyTargetKinds.ValkeyCluster, ct)))
-        .Watches<ValkeySentinel>(new EnqueueRequestsFromMapFunc<ValkeySentinel>((s, ct) => Map(s.Metadata, ValkeyTargetKinds.ValkeySentinel, ct)))
+        .Watches<ValkeyCluster>(new EnqueueRequestsFromMapFunc<ValkeyCluster>((c, ct) => Map(c.Metadata, ValkeyTargetKinds.ValkeyCluster, ct)),
+            InputChanges<ValkeyCluster>())
+        .Watches<ValkeySentinel>(new EnqueueRequestsFromMapFunc<ValkeySentinel>((s, ct) => Map(s.Metadata, ValkeyTargetKinds.ValkeySentinel, ct)),
+            InputChanges<ValkeySentinel>())
         .Complete(this);
 }

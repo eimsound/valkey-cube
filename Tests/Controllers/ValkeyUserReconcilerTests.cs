@@ -1,6 +1,9 @@
 using System.Text;
+using ControllerRuntime.Client;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Controllers;
 using ValkeyCube.Observation;
+using ValkeyCube.Workloads;
 using Xunit;
 using k8s.Models;
 using static ValkeyCube.Tests.Controllers.PeripheralFixture;
@@ -52,6 +55,228 @@ public sealed class ValkeyUserReconcilerTests
             if (BeforeRead != null) await BeforeRead(count);
             return await fixture.ProbeAsync(request, ct);
         }
+    }
+
+    [Fact]
+    public void AclWatchesIgnoreStatusButKeepDeletionAndSpecUpdates()
+    {
+        var users = ValkeyUserReconciler.InputChanges<ValkeyUser>();
+        var user = new ValkeyUser { Metadata = Meta("alice") };
+        var update = user.DeepCopy();
+        update.Status = new() { AppliedMembers = 6 };
+        Assert.False(users.Update(new(user, update)));
+        update.Metadata.DeletionTimestamp = DateTime.UtcNow;
+        Assert.True(users.Update(new(user, update)));
+        var targets = ValkeyUserReconciler.InputChanges<ValkeyCluster>();
+        var target = new ValkeyCluster { Metadata = Meta("db") };
+        var changed = target.DeepCopy();
+        changed.Status = new() { Operation = new() { Kind = "AclSync", Phase = "Preparing" } };
+        Assert.False(targets.Update(new(target, changed)));
+        changed.Metadata.Generation++;
+        Assert.True(targets.Update(new(target, changed)));
+    }
+
+    [Fact]
+    public async Task TopologyCheckpointEventsCannotBypassBackoffAsMountsCatchUpIndividually()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        var old = Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]);
+        await BindUsers(f, "bob");
+        var load = f.F.Wire.OnSend;
+        f.F.Wire.OnSend = null;
+        var attempts = new List<int>();
+        for (int second = 0; second < 20; second++)
+        {
+            if (second == 2)
+            {
+                f.F.Wire.OnSend = load;
+                f.F.StaleAcls[1] = old;
+            }
+            var before = await f.F.Cluster();
+            await f.F.Turn();
+            var after = await f.F.Cluster();
+            var op = after.Status!.Operation!;
+            Assert.Equal("AclSync", op.Kind);
+            Assert.Equal("Succeeded", op.Phase);
+            Assert.Null(op.RequestUid);
+            if (before.Status!.Operation!.Id != op.Id) attempts.Add(second);
+            Assert.True((await f.F.Turn()).RequeueAfter > TimeSpan.Zero);
+            Assert.Equal(after.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+            f.Clock.Advance(1);
+        }
+        Assert.Equal([0, 2, 6, 14], attempts);
+        Assert.Equal(14, f.F.Wire.Sent.Count(x => x == "acl")); // 6 + 6 + 1 + 1
+        f.Clock.Advance(4);
+        f.F.Wire.OnSend = command =>
+        {
+            if (command == "acl") f.F.StaleAcls.Clear();
+            return Task.CompletedTask;
+        };
+        await f.Run(f.User, "bob");
+        await f.Run(f.User, "alice");
+        Assert.Equal(15, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u => Assert.NotNull(u.Status!.AppliedRevision));
+
+        // Runtime-only drift with identical Secret, member and operation IDs.
+        f.F.StaleAcls[1] = old;
+        await f.Run(f.User, "alice");
+        Assert.Equal(16, f.F.Wire.Sent.Count(x => x == "acl"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TopologyReloadRechecksPasswordsAfterProbing(bool internalSecret)
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        var probe = new CountingProbe(f.F)
+        {
+            BeforeRead = async count =>
+            {
+                if (count != 1) return;
+                var secret = internalSecret ? await f.F.Acl() : await f.Read<V1Secret>("password");
+                secret.Data[internalSecret ? InternalUsers.Operator : "password"] = "changed"u8.ToArray();
+                await f.Client.UpdateAsync(secret);
+            }
+        };
+        var controller = new ValkeyClusterReconciler(f.Client, ((IKubeClient)f.Client).Scheme, probe: probe,
+            timeProvider: f.Clock, transport: f.F.Wire);
+        var root = await f.F.Cluster();
+        await f.Run(controller, "db");
+        Assert.Equal(root.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+        Assert.DoesNotContain("acl", f.F.Wire.Sent);
+        await f.F.Turn();
+        await f.Run(f.User, "alice");
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.NotNull((await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
+    }
+
+    [Fact]
+    public async Task RestartAndCredentialRotationBypassStaleProjectionDelay()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        f.F.Wire.OnSend = null;
+        await f.F.Turn();
+        await f.F.Turn();
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "acl"));
+        f.F.RunIds[1] = "restarted";
+        await f.F.Turn();
+        Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "acl"));
+        var password = await f.Read<V1Secret>("password");
+        password.Data["password"] = "rotated"u8.ToArray();
+        await f.Client.UpdateAsync(password);
+        await f.Run(f.User, "alice");
+        Assert.Equal(18, f.F.Wire.Sent.Count(x => x == "acl"));
+        var secret = await f.F.Acl();
+        secret.Data[InternalUsers.Operator] = "new-operator-password"u8.ToArray();
+        await f.Client.UpdateAsync(secret);
+        await f.Run(f.User, "bob");
+        await f.F.Turn();
+        Assert.Equal(24, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u => Assert.Null(u.Status!.AppliedRevision));
+    }
+
+    [Fact]
+    public async Task MissingPodLeavesRecoveryCheckpointAloneButReachableDriftStillReloads()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        var old = Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]);
+        await BindUsers(f, "bob");
+        await f.Run(f.User, "alice");
+        await f.Run(f.User, "bob");
+        var pod = await f.Read<V1Pod>("db-vkc-s0-1");
+        await f.Client.DeleteAsync(pod);
+        var root = await f.F.Cluster();
+        async Task Drain()
+        {
+            await f.Run(f.User, "alice");
+            await f.Run(f.User, "bob");
+            f.Clock.Advance(5);
+        }
+        await Drain();
+        await Drain();
+        Assert.Equal(root.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u =>
+        {
+            Assert.Equal("AclSyncPending", u.Status!.Conditions![0].Reason);
+            Assert.Equal(5, u.Status.AppliedMembers);
+            Assert.Equal(pod.Metadata.Name, Assert.Single(u.Status.FailedMembers!));
+        });
+
+        f.F.Wire.OnSend = command =>
+        {
+            if (command == "acl") f.F.StaleAcls.Clear();
+            return Task.CompletedTask;
+        };
+        f.F.StaleAcls[2] = old;
+        await Drain();
+        root = await f.F.Cluster();
+        Assert.Equal("Failed", root.Status!.Operation!.Phase);
+        await Drain();
+        Assert.Equal(root.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+        Assert.Equal(7, f.F.Wire.Sent.Count(x => x == "acl"));
+
+        await f.F.Turn();
+        await f.F.ReadyPods();
+        Assert.NotEqual(pod.Metadata.Uid, (await f.Read<V1Pod>(pod.Metadata.Name)).Metadata.Uid);
+        f.F.StaleAcls[1] = old;
+        await Drain();
+        Assert.Equal(8, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u =>
+        {
+            Assert.Equal("AclApplied", u.Status!.Conditions![0].Reason);
+            Assert.Equal(6, u.Status.AppliedMembers);
+            Assert.Null(u.Status.FailedMembers);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProjectionLagCannotPingPongBetweenTopologyAndUsers(bool topologyFirst)
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        var load = f.F.Wire.OnSend;
+        f.F.Wire.OnSend = null; // The API has the new file, kubelet still mounts the old one.
+        if (topologyFirst) await f.F.Turn();
+        else await f.Run(f.User, "alice");
+        var first = (await f.F.Cluster()).Status!.Operation!;
+        Assert.Equal("Succeeded", first.Phase);
+
+        // Replay queued events from root checkpoints and sibling status patches.
+        async Task Drain()
+        {
+            await f.Run(f.User, "alice");
+            await f.F.Turn();
+            await f.Run(f.User, "bob");
+            await f.F.Turn();
+        }
+        await Drain();
+        await Drain();
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(first.Id, (await f.F.Cluster()).Status!.Operation!.Id);
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u => Assert.Null(u.Status!.AppliedRevision));
+
+        f.Clock.Advance(2);
+        f.F.Wire.OnSend = load;
+        await Drain();
+        await Drain();
+        Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u =>
+        {
+            Assert.NotNull(u.Status!.AppliedRevision);
+            Assert.Equal(6, u.Status.AppliedMembers);
+        });
+        Assert.Equal("Ready", (await f.F.Cluster()).Status!.Phase);
     }
 
     [Theory]
@@ -230,6 +455,10 @@ public sealed class ValkeyUserReconcilerTests
         Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill alice"));
         Assert.NotEmpty((await f.Read<ValkeyUser>("alice")).Metadata.Finalizers);
 
+        await f.Run(f.User, "alice");
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        Assert.NotEmpty((await f.Read<ValkeyUser>("alice")).Metadata.Finalizers);
+        f.Clock.Advance(2);
         f.F.Wire.OnSend = load;
         await f.Run(f.User, "alice");
         Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "kill alice"));
@@ -436,6 +665,37 @@ public sealed class ValkeyUserReconcilerTests
         await f.Client.DeleteAsync(user);
         await f.Run(f.User, "alice");
         Assert.Empty(await f.Client.ListAsync<ValkeyUser>());
+        Assert.Empty(f.F.Wire.Sent);
+    }
+
+    [Theory]
+    [InlineData("backup", "backup-id", null, true)]
+    [InlineData("backup", null, null, false)]
+    [InlineData("backup", "", null, false)]
+    [InlineData("backup", "backup-id", "core", false)]
+    [InlineData("data", "backup-id", null, false)]
+    public async Task OnlyUnambiguousLegacyBackupPodsCanBeIgnoredDuringDeletion(
+        string component, string? backupUid, string? tier, bool released)
+    {
+        using var f = new PeripheralFixture();
+        await new WorkloadProjector(f.Client, f.F.Target)
+            .ApplyFilesAsync(InternalCredentialBundle.Generate(), [], null, default);
+        await Create(f);
+        await f.Run(f.User, "alice", 2);
+        var pod = new V1Pod { Metadata = Meta("backup-job-pod") };
+        pod.Metadata.Labels = new Dictionary<string, string>
+        {
+            [WorkloadLabels.TargetUid] = f.F.Target.Uid,
+            [WorkloadLabels.Component] = component
+        };
+        if (backupUid != null) pod.Metadata.Labels[WorkloadLabels.BackupUid] = backupUid;
+        if (tier != null) pod.Metadata.Labels[WorkloadLabels.Tier] = tier;
+        await f.Client.CreateAsync(pod);
+        await f.Client.DeleteAsync(await f.Read<ValkeyUser>("alice"));
+        await f.Run(f.User, "alice");
+        var users = await f.Client.ListAsync<ValkeyUser>();
+        if (released) Assert.Empty(users);
+        else Assert.NotEmpty(Assert.Single(users).Metadata.Finalizers);
         Assert.Empty(f.F.Wire.Sent);
     }
 

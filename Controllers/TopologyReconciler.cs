@@ -28,6 +28,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
         ? ValkeyTargetKinds.ValkeyCluster : ValkeyTargetKinds.ValkeySentinel;
     private const string Finalizer = "valkey.valkey-cube.io/finalizer";
     private readonly ConcurrentDictionary<NamespacedName, (string Uid, TopologyPolicyTracker Tracker)> trackers = new();
+    private readonly AclReloadRetry aclRetry = AclReloadRetry.For(client);
     private DateTimeOffset Now => clock?.GetUtcNow() ?? executor.State.Now;
 
     private static WorkloadTarget Target(T resource) => resource is ValkeyCluster c ? new(c) : new((ValkeySentinel)(object)resource);
@@ -42,7 +43,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 labels.TryGetValue(WorkloadLabels.Kind, out var kind) && kind == Kind &&
                 labels.TryGetValue(WorkloadLabels.Target, out var name) && !string.IsNullOrWhiteSpace(name)
                     ? [new ReconcileRequest(p.Metadata.NamespaceProperty, name)] : [])
-            .Watches<ValkeyUser>(MapUser)
+            .Watches<ValkeyUser>(MapUser, ValkeyUserReconciler.InputChanges<ValkeyUser>())
             .Watches<V1Secret>(new EnqueueRequestsFromMapFunc<V1Secret>(MapSecret))
             .Complete(controller);
     }
@@ -131,7 +132,8 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             }
 
             var warnings = await ProjectEcosystemAsync(resource, target, ct);
-            var users = (await AclUserSelection.ReadAsync(reader, target, ct)).Applications;
+            var selection = await AclUserSelection.ReadAsync(reader, target, ct);
+            var users = selection.Applications;
             if (secret == null)
             {
                 await new WorkloadProjector(client, target).ApplyFilesAsync(InternalCredentialBundle.Generate(), users, null, ct);
@@ -194,7 +196,30 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             switch (snapshot.Plan(now, policy))
             {
                 case PlanDecision.Execute(var plan):
+                    string? aclRequest = null;
+                    ObservedMember[] reload = [];
+                    if (plan.OperationKind == "AclSync")
+                    {
+                        aclRequest = selection.RequestId(target, credentials);
+                        reload = plan.Steps.OfType<AclLoadStep>().Select(s => snapshot.Members[s.TargetMember]).ToArray();
+                        // Root watch events bypass RequeueAfter. Wait before writing even
+                        // the Preparing checkpoint, which would enqueue another turn.
+                        int remaining = aclRetry.Remaining(snapshot, aclRequest, reload, Now);
+                        if (remaining > 0) return After(remaining);
+
+                        // Selection and the observation read Secrets independently.
+                        // A rotation during probing invalidates the planned file.
+                        var observed = snapshot.Cluster?.Artifacts ?? snapshot.Sentinel!.Artifacts;
+                        var latest = await ReadAsync<V1Secret>(target, target.Names.Acl, ct);
+                        if (latest == null || !OwnsAcl(latest) || Peripheral.Credentials(latest) != credentials ||
+                            latest.Metadata.ResourceVersion != observed.AclSecretResourceVersion ||
+                            !selection.Observed.SequenceEqual(observed.Users) ||
+                            !selection.Observed.SequenceEqual((await AclUserSelection.ReadAsync(reader, target, ct)).Observed))
+                            return After(1);
+                    }
                     var (result, rejection, retry) = await executor.ExecuteWithDetailsAsync(snapshot, plan, credentials, users, ct);
+                    if (aclRequest != null && result == ExecutionStatus.Succeeded)
+                        aclRetry.Loaded(target.Uid, aclRequest, null, reload, Now);
                     if (rejection is { Phase: "Failed" })
                     {
                         var reason = plan.OperationKind + "Failed";
@@ -233,6 +258,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     };
                     return await Finish(phase, block.Kind.ToString(), block.Reason, block.RequeueAfter?.TotalSeconds ?? 10);
                 case PlanDecision.NoOp noop:
+                    aclRetry.Verified(target.Uid);
                     if (op is { RequestUid: null, Phase: "Blocked" })
                     {
                         if (pass != 0 || await executor.VerifyAsync(snapshot, policy, ct) != ExecutionStatus.Succeeded)

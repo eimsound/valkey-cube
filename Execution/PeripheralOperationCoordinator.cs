@@ -106,12 +106,13 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             var disconnect = revoked.Concat(users.Where(u => !u.Spec.Enabled).Select(u => u.Spec))
                 .Where(u => u.DisconnectOnRevoke).DistinctBy(u => u.Username).ToArray();
             if (disconnect.Any(u => ValkeyAclPolicy.GetValidationError(u) != null)) return ExecutionStatus.PreconditionFailed;
-            // Secret projection can reach members at different times. On a retry of
-            // this exact dispatch, a fresh match needs no second LOAD. A live ACL
-            // cannot attest to a disconnect, so revocations still visit every member.
-            bool retry = revoked.Count == 0 && disconnect.Length == 0 &&
-                snapshot.Operation is { Kind: "AclSync", Phase: Succeeded } previous &&
-                previous.TargetUid == snapshot.Target.Uid && previous.RequestUid == requestId;
+            // A fresh match covers both the projected Secret and the live ACL,
+            // even after partial failure or a topology-owned reload. It cannot
+            // attest to a disconnect, so revocations still visit every member.
+            bool skipMatching = revoked.Count == 0 && disconnect.Length == 0 &&
+                (members.Any(m => m.Live?.AclDrifted == true) ||
+                 snapshot.Operation is { Kind: "AclSync" } previous &&
+                 previous.TargetUid == snapshot.Target.Uid && previous.RequestUid == requestId);
             var op = cursor.Start("AclSync", requestId);
             op.DeadlineAt = executor.Deadline;
             await cursor.SaveAsync(op, ct);
@@ -121,7 +122,7 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             await projector.ApplyFilesAsync(credentials, users, address, ct);
             foreach (var member in members)
             {
-                if (retry && member.Live?.AclDrifted == false)
+                if (skipMatching && member.Live?.AclDrifted == false)
                 {
                     applied.Add(member.Name);
                     continue;

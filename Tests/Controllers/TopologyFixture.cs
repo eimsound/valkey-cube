@@ -46,6 +46,8 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal string? Timeout { get; set; }
     private readonly bool cluster;
     private string? loadedAcl;
+    internal readonly Dictionary<int, string> StaleAcls = [];
+    internal readonly Dictionary<int, string> RunIds = [];
 
     internal TopologyFixture(bool cluster = true, IRestMapper? mapper = null, ValkeyClusterSpec? spec = null)
     {
@@ -173,7 +175,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         RoleInfo role = voter ? new RoleInfo.Sentinel(["mymaster"]) :
             EmptyFormerPrimary && i == 0 ? new RoleInfo.Primary(0, []) : primary ?
             new RoleInfo.Primary(joined ? 100 : 0, []) : new RoleInfo.Replica(upstream, "connected", 95);
-        var acl = voter ? ValkeyAclRenderer.RenderSentinel(request.Credentials, false) : loadedAcl!;
+        var acl = voter ? ValkeyAclRenderer.RenderSentinel(request.Credentials, false) : StaleAcls.GetValueOrDefault(i, loadedAcl!);
         var users = acl.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split(' '))
             .ToDictionary(p => p[1], AclUserInfo? (p) => new(p[2] == "on", [p[2]],
                 p.Where(t => t.StartsWith('#')).Select(t => t[1..]).ToArray(),
@@ -190,8 +192,9 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         // An interrupted bootstrap can have slot owners before replica attachment.
         if (cluster && !joined && Wire.Nodes!.Any(n => n.Slots.Count > 0)) nodes = Wire.Nodes!;
         int assigned = nodes.Sum(n => n.Slots.Sum(r => r.End - r.Start + 1));
-        var response = new NodeReadings(new("valkey", version, i, mode, null), new(version, $"run{i}", mode, 60),
-            role, Secondary ? OperatorCredentialUsed.Secondary : OperatorCredentialUsed.Primary, "digest", users,
+        var response = new NodeReadings(new("valkey", version, i, mode, null),
+            new(version, RunIds.GetValueOrDefault(i, $"run{i}"), mode, 60),
+            role, Secondary ? OperatorCredentialUsed.Secondary : OperatorCredentialUsed.Primary, AclUserSelection.Hash(acl), users,
             config, voter || cluster ? Id(i) : null,
             Replication: new("replication", "test", 100, 95, "up", 1, false, upstream, 0, null,
                 [new(new(Ip(i ^ 1), 6379), "online", 95, 1)]),
