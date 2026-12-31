@@ -153,9 +153,11 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 return await CredentialErrorAsync(resource, "InvalidAclSecret", "Internal ACL Secret contains invalid credentials", ct);
             }
 
+            await DeliverRotationEventsAsync(resource, secret, ct);
             var rotation = Annotation(resource, "rotate-operator-credentials");
             bool retiring = Annotation(secret, Retiring) != null;
-            if (!retiring && !string.IsNullOrWhiteSpace(rotation) && rotation != Annotation(secret, "operator-rotation-token") &&
+            if (!retiring && Annotation(secret, RotationCompleted.Annotation) == null &&
+                !string.IsNullOrWhiteSpace(rotation) && rotation != Annotation(secret, RotationToken) &&
                 credentials.OperatorSecondaryPassword == null && !Active(Operation(resource)))
             {
                 credentials = credentials with
@@ -163,7 +165,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     OperatorSecondaryPassword = credentials.OperatorPrimaryPassword,
                     OperatorPrimaryPassword = InternalCredentialBundle.GeneratePassword()
                 };
-                await RotateAsync(resource, secret, credentials, rotation, ct);
+                await StartRotationAsync(resource, secret, credentials, rotation, ct);
             }
 
             var (snapshot, policy, now) = await ObservePolicyAsync(credentials.OperatorSecondaryPassword != null);
@@ -296,8 +298,8 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     }
                     if (noop.CanRetireOperatorSecondaryPassword && credentials.OperatorSecondaryPassword != null && !Active(op))
                     {
-                        await RotateAsync(resource, secret, credentials with { OperatorSecondaryPassword = null }, null, ct);
-                        return await Finish("Progressing", RetirementReason, RetirementMessage, 1);
+                        await RetireSecondaryAsync(resource, secret, ct);
+                        return await Finish("Progressing", RetirementPending.Reason, RetirementPending.Message, 1);
                     }
                     if (retiring)
                     {
@@ -306,13 +308,9 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                             artifacts.AclSecretResourceVersion != secret.Metadata.ResourceVersion ||
                             snapshot.Members.Count == 0 || snapshot.Members.Values.Any(m => !Present(m) ||
                                 m.Live is not { OperatorCredentialUsed: OperatorCredentialUsed.Primary, AclDrifted: false }))
-                            return await Finish("Progressing", RetirementReason, RetirementMessage, 2);
+                            return await Finish("Progressing", RetirementPending.Reason, RetirementPending.Message, 2);
 
-                        var patch = new MergeFromPatch(secret, optimisticLock: true);
-                        secret.Metadata.Annotations.Remove(WorkloadLabels.Prefix + Retiring);
-                        await client.PatchAsync(secret, patch, cancellationToken: ct);
-                        recorder?.Event(resource, "Normal", "OperatorCredentialRotationCompleted",
-                            "All members authenticated with the new password and confirmed the single-password ACL");
+                        await CompleteRotationAsync(resource, secret, ct);
                     }
                     string steady = Health(snapshot) switch
                     {

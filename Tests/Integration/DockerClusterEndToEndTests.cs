@@ -140,8 +140,9 @@ public sealed class DockerClusterEndToEndTests
             return credentials.OperatorSecondaryPassword == null && (await f.Cluster()).Status!.Phase == "Ready";
         });
         Assert.True(overlap);
-        Assert.Contains("OperatorCredentialRotationStarted", f.Events);
-        Assert.Contains("OperatorCredentialRotationCompleted", f.Events);
+        var events = await f.Client.ListAsync<Corev1Event>();
+        Assert.Single(events, e => e.Reason == "OperatorCredentialRotationStarted");
+        Assert.Single(events, e => e.Reason == "OperatorCredentialRotationCompleted");
         var password = (await f.Credentials()).OperatorPrimaryPassword;
         Assert.NotEqual(old, password);
         foreach (var pod in await f.Pods())
