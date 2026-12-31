@@ -87,7 +87,8 @@ public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IV
 
         Dictionary<string, string> config = new(StringComparer.OrdinalIgnoreCase);
         var result = new NodeReadings(hello, server, role, used, digest, users, config,
-            RemoteCertificate: client.RemoteCertificate) { AclObservedAt = DateTimeOffset.UtcNow };
+            RemoteCertificate: client.RemoteCertificate)
+        { AclObservedAt = DateTimeOffset.UtcNow };
         if (request.Kind == ProbeKind.SentinelVoter)
         {
             var name = request.PrimaryName ?? throw new ArgumentException("Missing primary name");

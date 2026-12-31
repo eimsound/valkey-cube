@@ -232,8 +232,11 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
 
         // Voter steps can lack an expectation. Pin those to the same observation
         // that supplied the target CAS, just like the data member expectations.
-        if (seen is not { PodPresence: ObjectPresence.Missing, PodUid: null, PvcPresence: ObjectPresence.Present,
-                PvcUid: { Length: > 0 } uid } ||
+        if (seen is not
+            {
+                PodPresence: ObjectPresence.Missing, PodUid: null, PvcPresence: ObjectPresence.Present,
+                PvcUid: { Length: > 0 } uid
+            } ||
             seen.PvcName != names.Pvc(member) || seen.RecordedPvcUid != null && seen.RecordedPvcUid != uid ||
             names.IsCluster && !step.Expectations.Any(e => e.Member == name && e.PvcUid == uid) ||
             !await cursor.IsCurrentAsync(ct, reader))

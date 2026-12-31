@@ -41,14 +41,17 @@ public sealed class DockerAclRevocationTests
         const string password = "test-password";
         await f.Client.CreateAsync(new V1Secret
         {
-            Metadata = Meta(name), Data = new Dictionary<string, byte[]> { ["password"] = "test-password"u8.ToArray() }
+            Metadata = Meta(name),
+            Data = new Dictionary<string, byte[]> { ["password"] = "test-password"u8.ToArray() }
         });
         await f.Client.CreateAsync(new ValkeyUser
         {
             Metadata = Meta(name),
             Spec = new()
             {
-                TargetRef = Target(), Username = name, PasswordSecretRef = new() { Name = name },
+                TargetRef = Target(),
+                Username = name,
+                PasswordSecretRef = new() { Name = name },
                 AclRules = ["+hello", "+ping"]
             }
         });
