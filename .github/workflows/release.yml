@@ -276,7 +276,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -312,8 +311,13 @@ jobs:
           helm lint "$STAGE" --strict
           rendered="$RUNNER_TEMP/rendered.yaml"
           helm template valkey-cube "$STAGE" --namespace valkey-cube-system > "$rendered"
-          grep -F "$IMAGE_PREFIX/valkey-cube:$VERSION" "$rendered"
-          grep -F "$IMAGE_PREFIX/valkey-tool:$VERSION" "$rendered"
+          yq eval-all -e '
+            [select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "manager")] |
+            select(length == 1) | .[0] |
+            select(.image == (strenv(IMAGE_PREFIX) + "/valkey-cube:" + strenv(VERSION))) |
+            [.env[] | select(.name == "VALKEY_TOOL_IMAGE")] |
+            select(length == 1) | .[0].value == (strenv(IMAGE_PREFIX) + "/valkey-tool:" + strenv(VERSION))
+          ' "$rendered"
           if grep -Fq 'controller:latest' "$rendered"; then
             echo "::error::Chart still references controller:latest"
             exit 1
