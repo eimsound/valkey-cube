@@ -19,6 +19,7 @@ internal sealed class PeripheralTarget(ValkeyCluster? cluster, ValkeySentinel? s
 {
     internal WorkloadTarget Workload { get; } = cluster != null ? new(cluster) : new(sentinel!);
     internal string Uid => Workload.Uid;
+    internal string Version => (cluster?.Metadata ?? sentinel!.Metadata).ResourceVersion;
     internal bool Paused => (Workload.Cluster?.Maintenance ?? Workload.Sentinel!.Maintenance).Paused;
     internal bool Deleting => (cluster?.Metadata ?? sentinel!.Metadata).DeletionTimestamp != null;
     internal string? Phase => cluster?.Status?.Phase ?? sentinel?.Status?.Phase;

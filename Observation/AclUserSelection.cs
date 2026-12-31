@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using ControllerRuntime.Client;
 using k8s.Models;
@@ -23,6 +24,30 @@ internal sealed record AclUserSelection(IReadOnlyDictionary<string, ValkeyUser> 
         if (!string.IsNullOrWhiteSpace(user.Status?.TargetUid) && user.Status.TargetUid != target.Uid)
             return "TargetUidMismatch";
         return ValkeyAclPolicy.GetValidationError(user.Spec!) == null ? null : "InvalidAclPolicy";
+    }
+
+    internal static string Hash(string input) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+
+    // Keep the per-user status revision independent of changes to siblings.
+    internal string Revision(string targetUid, ApplicationUser app)
+    {
+        var spec = app.Spec;
+        var generation = Winners[spec.Username].Metadata.Generation;
+        return Hash(FormattableString.Invariant(
+            $"{targetUid}\n{generation}\n{spec.Username}\n{spec.Enabled}\n{spec.DisconnectOnRevoke}\n{string.Join('\n', spec.AclRules)}\n{Hash(app.Password)}"));
+    }
+
+    // The checkpoint must survive our own Secret projection and user status writes.
+    // Include winner identity and disconnect policy even when rendered permissions are identical.
+    internal string RequestId(WorkloadTarget target, InternalCredentialBundle credentials)
+    {
+        var input = new StringBuilder().Append(target.Namespace).Append('\n').Append(target.Names.Kind)
+            .Append('\n').Append(target.Uid).Append('\n').Append(target.Metrics.Enabled);
+        foreach (var entry in credentials.ToSecretData().OrderBy(e => e.Key, StringComparer.Ordinal))
+            input.Append('\n').Append(entry.Key).Append(':').Append(Convert.ToHexStringLower(SHA256.HashData(entry.Value)));
+        foreach (var app in Applications.OrderBy(a => a.Spec.Username, StringComparer.Ordinal))
+            input.Append('\n').Append(Winners[app.Spec.Username].Metadata.Uid).Append(':').Append(Revision(target.Uid, app));
+        return Hash(input.ToString());
     }
 
     private static string? Password(V1Secret? secret, string key)
@@ -60,7 +85,11 @@ internal sealed record AclUserSelection(IReadOnlyDictionary<string, ValkeyUser> 
                 }
                 password = Password(secret, reference.Key);
             }
-            observed.Add(new(spec.Username, reference?.Name ?? string.Empty, secret?.Metadata.ResourceVersion, password != null));
+            observed.Add(new(spec.Username, reference?.Name ?? string.Empty, secret?.Metadata.ResourceVersion, password != null)
+            {
+                UserUid = user.Metadata.Uid,
+                Generation = user.Metadata.Generation
+            });
             if (password != null) applications.Add(new(spec, password));
         }
         return new(winners, applications, observed.AsReadOnly());

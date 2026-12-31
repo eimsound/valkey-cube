@@ -21,7 +21,11 @@ public enum TopologyHealthVerdict { Unbootstrapped, Healthy, Degraded, Unknown, 
 
 public sealed record ConfigDriftEntry(string? Actual, string Desired);
 public sealed record CertificateIdentity(string SerialNumber, string Sha256Fingerprint);
-public sealed record ObservedUser(string Username, string SecretName, string? SecretResourceVersion, bool PasswordAvailable);
+public sealed record ObservedUser(string Username, string SecretName, string? SecretResourceVersion, bool PasswordAvailable)
+{
+    internal string? UserUid { get; init; }
+    internal long? Generation { get; init; }
+}
 public sealed record ObservedArtifacts(string? AclSecretResourceVersion, string? TlsSecretResourceVersion,
     Observation<CertificateIdentity> DesiredCertificate, IReadOnlyList<ObservedUser> Users,
     IReadOnlyList<string> Issues);

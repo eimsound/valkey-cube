@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using System.Collections.Concurrent;
 using ControllerRuntime.Client;
 using ControllerRuntime.Handler;
 using ControllerRuntime.Manager;
@@ -31,6 +30,10 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
     public ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILogger<ValkeyUserReconciler>? logger = null)
         : this(client, scheme, logger, client) { }
 
+    private readonly ConcurrentDictionary<string, Lazy<Task<SyncOutcome>>> syncs = new();
+    private readonly Dictionary<string, (DateTimeOffset RetryAt, int Applied)> verificationRetries = [];
+    private const int VerificationDelay = 2;
+    private DateTimeOffset Now => (clock ?? TimeProvider.System).GetUtcNow();
     private readonly IReader reader = apiReader ?? client;
     private const string Finalizer = "valkey.valkey-cube.io/user-finalizer";
     private readonly PeripheralOperationCoordinator operations = coordinator ??
@@ -45,7 +48,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         var meta = resource.Metadata;
         var ns = meta.NamespaceProperty;
         var uid = meta.Uid;
-        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var now = Now;
         bool deleting = meta.DeletionTimestamp != null;
         if (!ControllerUtil.ContainsFinalizer(resource, Finalizer))
             return deleting ? ReconcileResult.Empty : await client.FinalizerAsync(resource, Finalizer, ct);
@@ -78,11 +81,11 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (deleting && winner != null) return await client.FinalizerAsync(resource, Finalizer, ct);
         if (!deleting && winner?.Metadata.Uid != uid) return await Publish("DuplicateUsername", degraded: true);
 
+        if (!deleting && winner!.Metadata.ResourceVersion != meta.ResourceVersion) return After(1);
         status.TargetUid = target.Uid;
         if (target.Paused) return await Publish("TargetPaused", deleting ? 10 : 20);
         if (target.Deleting) return await Publish("TargetNotReady", 5);
-        var users = selection.Applications;
-        var app = users.SingleOrDefault(u => u.Spec.Username == spec.Username);
+        var app = selection.Applications.SingleOrDefault(u => u.Spec.Username == spec.Username);
         if (!deleting && app == null) return await Publish("PasswordUnavailable", 5, true);
         var secret = await reader.ReadAsync<V1Secret>(new(ns, target.Workload.Names.Acl), ct);
         if (secret == null)
@@ -90,54 +93,147 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         if (!target.OwnsAcl(secret)) return await Publish("ForeignAclSecret", 10, true);
         if (string.IsNullOrWhiteSpace(resource.Status?.TargetUid)) return await Publish("TargetBound", 1);
 
-        var snapshot = await target.ObserveAsync(reader, probe, ct);
-        var data = Data(snapshot);
-        if (data.Length == 0)
+        if (Credentials(secret) is not { } credentials)
         {
-            if (deleting && !(await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct)).Any(p =>
-                PeripheralTarget.Label(p, WorkloadLabels.TargetUid) == target.Uid &&
-                PeripheralTarget.Label(p, WorkloadLabels.Tier) != "sentinel"))
-                return await client.FinalizerAsync(resource, Finalizer, ct);
+            if (deleting && !await HasDataPodsAsync()) return await client.FinalizerAsync(resource, Finalizer, ct);
+            return await Publish("InvalidAclSecret", 5, true);
+        }
+        var requestId = selection.RequestId(target.Workload, credentials);
+        var outcome = deleting
+            ? await SyncAsync(target, selection, secret, credentials, requestId, resource, ct)
+            : await ShareAsync(requestId, () => SyncAsync(target, selection, secret, credentials, requestId, null, ct), ct);
+
+        if (outcome.Reason == "Retry") return After(1);
+        if (outcome.Reason == "TargetNotReady")
+        {
+            if (deleting && !await HasDataPodsAsync()) return await client.FinalizerAsync(resource, Finalizer, ct);
             return await Publish("TargetNotReady", 5);
         }
-
-        string? revision = deleting ? null : Hash(FormattableString.Invariant(
-            $"{target.Uid}\n{meta.Generation}\n{spec.Username}\n{spec.Enabled}\n{spec.DisconnectOnRevoke}\n{string.Join('\n', spec.AclRules)}\n{Hash(app!.Password)}"));
-        if (!deleting && status.AppliedRevision == revision && data.All(m => m.Live?.AclDrifted == false))
-        {
-            status.AppliedMembers = data.Length;
-            status.FailedMembers = null;
-            return await Publish("AclApplied", 30);
-        }
-
-        if (Credentials(secret) is not { } credentials) return await Publish("InvalidAclSecret", 5, true);
-        var requestId = deleting ? $"{uid}:delete:{meta.ResourceVersion}" : $"{uid}:{revision}";
-        // The operation checkpoint limits requestUid to 64 characters.
-        var result = await operations.ExecuteAclUserSyncAsync(snapshot, requestId.Length <= 64 ? requestId : Hash(requestId),
-            credentials, users, deleting ? [spec] : [], ct);
-        metrics?.RecordOperationExecution(target.Workload.Names.Kind, "AclSync", result.Status);
         if (deleting)
-            return result.Status == ExecutionStatus.Succeeded ? await client.FinalizerAsync(resource, Finalizer, ct) : After(5);
+            return outcome.Reason == "AclApplied" ? await client.FinalizerAsync(resource, Finalizer, ct) : After(outcome.Delay);
 
-        status.AppliedMembers = result.Applied.Count == 0 && result.Failed.Count == 0 ? null : result.Applied.Count;
-        status.FailedMembers = result.Failed.Count == 0 ? null : result.Failed.Take(256).ToList();
-        if (result.Status != ExecutionStatus.Succeeded)
-            return await Publish("AclSyncPending", 5, result.Status == ExecutionStatus.Failed);
-        var fresh = await reader.ResolveAsync(ns, spec.TargetRef, ct);
-        if (fresh?.Uid != target.Uid) return After(1);
-        data = Data(await fresh.ObserveAsync(reader, probe, ct));
-        if (data.Length == 0 || data.Any(m => m.Live?.AclDrifted != false))
-            return await Publish("VerifyingAcl", 2);
-        status.AppliedRevision = revision;
-        return await Publish("AclApplied", 30);
+        status.AppliedMembers = outcome.Applied;
+        status.FailedMembers = outcome.Failed;
+        if (outcome.Reason == "AclApplied") status.AppliedRevision = selection.Revision(target.Uid, app!);
+        return await Publish(outcome.Reason, outcome.Delay, outcome.Degraded);
+
+        async Task<bool> HasDataPodsAsync() => (await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct)).Any(p =>
+            PeripheralTarget.Label(p, WorkloadLabels.TargetUid) == target.Uid &&
+            PeripheralTarget.Label(p, WorkloadLabels.Tier) != "sentinel");
     }
 
-    private static string Hash(string input) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+    private sealed record SyncOutcome(string Reason, int Delay, int? Applied = null, List<string>? Failed = null,
+        bool Degraded = false);
+
+    // Only share work in flight. Each caller still patches its own UID/resourceVersion.
+    private async Task<SyncOutcome> ShareAsync(string id, Func<Task<SyncOutcome>> run, CancellationToken ct)
+    {
+        var candidate = new Lazy<Task<SyncOutcome>>(run);
+        var work = syncs.GetOrAdd(id, candidate);
+        if (work != candidate) return await work.Value.WaitAsync(ct);
+        try { return await work.Value; }
+        finally { syncs.TryRemove(id, out _); }
+    }
+
+    private async Task<SyncOutcome> SyncAsync(PeripheralTarget target, AclUserSelection selection, V1Secret secret,
+        InternalCredentialBundle credentials, string requestId, ValkeyUser? deletion, CancellationToken ct)
+    {
+        var workload = target.Workload;
+        var reference = new ValkeyTargetReference { Kind = workload.Names.Kind, Name = workload.Names.Name };
+        var op = target.Operation;
+        bool completed = op is { Kind: "AclSync", Phase: "Succeeded" } &&
+            op.TargetUid == target.Uid && op.RequestUid == requestId;
+
+        // A queued sibling can defer a repeat probe of the same stale projection.
+        // Never cache a successful observation or use a timer as proof of convergence.
+        if (deletion == null && completed && op!.Id is { } id)
+        {
+            lock (verificationRetries)
+            {
+                if (verificationRetries.TryGetValue(id, out var retry) && retry.RetryAt > Now)
+                    return new("VerifyingAcl", VerificationDelay, retry.Applied);
+                verificationRetries.Remove(id);
+            }
+        }
+
+        var snapshot = await target.ObserveAsync(reader, probe, ct);
+        var data = Data(snapshot);
+        if (!data.Any(m => m.PodPresence == ObjectPresence.Present)) return new("TargetNotReady", 5);
+        if (!await CurrentAsync(snapshot, secret.Metadata.ResourceVersion)) return new("Retry", 1);
+
+        if (deletion == null && data.All(m => m.Live?.AclDrifted == false) &&
+            (completed || CanAcceptLiveAcl(target, selection, requestId)))
+            return new("AclApplied", 30, data.Length);
+
+        var dispatchId = deletion == null ? requestId : $"{deletion.Metadata.Uid}:delete:{deletion.Metadata.ResourceVersion}";
+        if (dispatchId.Length > 64) dispatchId = AclUserSelection.Hash(dispatchId);
+        var result = await operations.ExecuteAclUserSyncAsync(snapshot, dispatchId, credentials, selection.Applications,
+            deletion == null ? [] : [deletion.Spec!], ct);
+        metrics?.RecordOperationExecution(workload.Names.Kind, "AclSync", result.Status);
+        if (result.Status != ExecutionStatus.Succeeded)
+            return new("AclSyncPending", 5, result.Applied.Count == 0 && result.Failed.Count == 0 ? null : result.Applied.Count,
+                result.Failed.Count == 0 ? null : result.Failed.Take(256).ToList(), result.Status == ExecutionStatus.Failed);
+
+        var fresh = await reader.ResolveAsync(workload.Namespace, reference, ct);
+        if (fresh?.Uid != target.Uid || fresh.Paused || fresh.Deleting) return new("Retry", 1);
+        var verification = await fresh.ObserveAsync(reader, probe, ct);
+        data = Data(verification);
+        if (data.Length == 0 || data.Any(m => m.Live?.AclDrifted != false) ||
+            !await CurrentAsync(verification, null))
+        {
+            if (deletion == null && verification.Operation is { Id: { } operationId, Phase: "Succeeded" } done &&
+                done.RequestUid == requestId)
+            {
+                lock (verificationRetries)
+                {
+                    if (verificationRetries.Count >= 256) verificationRetries.Clear();
+                    verificationRetries[operationId] = (Now.AddSeconds(VerificationDelay), result.Applied.Count);
+                }
+            }
+            return new("VerifyingAcl", VerificationDelay, result.Applied.Count);
+        }
+        return new("AclApplied", 30, data.Length);
+
+        // Observation resolves users and Secrets independently. Check both what it
+        // probed and what is current after probing, including password-only rotations.
+        async Task<bool> CurrentAsync(ExecutionSnapshot observed, string? expectedSecretVersion)
+        {
+            var artifacts = observed.Cluster?.Artifacts ?? observed.Sentinel!.Artifacts;
+            if (!selection.Observed.SequenceEqual(artifacts.Users) ||
+                expectedSecretVersion != null && artifacts.AclSecretResourceVersion != expectedSecretVersion) return false;
+            var acl = await reader.ReadAsync<V1Secret>(new(workload.Namespace, workload.Names.Acl), ct);
+            if (acl == null || !target.OwnsAcl(acl) || acl.Metadata.ResourceVersion != artifacts.AclSecretResourceVersion ||
+                Credentials(acl) != credentials) return false;
+            var latest = await AclUserSelection.ReadAsync(reader, workload, ct);
+            if (!selection.Observed.SequenceEqual(latest.Observed) || latest.RequestId(workload, credentials) != requestId)
+                return false;
+            var root = await reader.ResolveAsync(workload.Namespace, reference, ct);
+            return root?.Uid == target.Uid && root.Version == observed.Version;
+        }
+    }
+
+    private static bool CanAcceptLiveAcl(PeripheralTarget target, AclUserSelection selection, string requestId)
+    {
+        var op = target.Operation;
+        bool active = op is { Phase: not ("Succeeded" or "Failed") };
+        if (op is { Kind: "AclSync" } && (active || op.Phase == "Failed" && op.RequestUid == requestId))
+            return false;
+
+        // Keep existing revisions during unrelated barriers. For a new revision,
+        // GETUSER can prove matching permissions but cannot prove CLIENT KILL.
+        foreach (var app in selection.Applications)
+        {
+            if (!active && (app.Spec.Enabled || !app.Spec.DisconnectOnRevoke)) continue;
+            var applied = selection.Winners[app.Spec.Username].Status?.AppliedRevision;
+            if (applied != selection.Revision(target.Uid, app)) return false;
+        }
+        return true;
+    }
 
     private static ObservedMember[] Data(ExecutionSnapshot snapshot) =>
         (snapshot.Cluster is { } c ? c.Shards.SelectMany(s => s.Members).Concat(c.Readers) :
             snapshot.Sentinel!.Core.Concat(snapshot.Sentinel.Readers))
-        .Where(m => !m.PodTerminating && m.PodPresence == ObjectPresence.Present).ToArray();
+        .Where(m => !m.PodTerminating).ToArray();
 
     private IEnumerable<ReconcileRequest> Map(V1ObjectMeta meta, string? kind, CancellationToken ct) =>
         string.IsNullOrWhiteSpace(meta.Name) ? [] :

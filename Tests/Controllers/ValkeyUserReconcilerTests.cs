@@ -26,6 +26,238 @@ public sealed class ValkeyUserReconcilerTests
         });
     }
 
+    private static async Task BindUsers(PeripheralFixture f, params string[] names)
+    {
+        await Create(f);
+        var template = (await f.Read<ValkeyUser>("alice")).Spec!;
+        foreach (var name in names)
+        {
+            var spec = template.DeepCopy();
+            spec.Username = name;
+            spec.AclRules = ["-@Admin", "~app:*", "-@dangerous", "+@write"];
+            await f.Client.CreateAsync(new ValkeyUser { Metadata = Meta(name), Spec = spec });
+            await f.Run(f.User, name, 2);
+        }
+        await f.Run(f.User, "alice", 2);
+    }
+
+    private sealed class CountingProbe(TopologyFixture fixture) : IValkeyNodeProbe
+    {
+        internal int Calls;
+        internal Func<int, Task>? BeforeRead;
+
+        public async Task<Observation<NodeReadings>> ProbeAsync(ProbeRequest request, CancellationToken ct = default)
+        {
+            int count = Interlocked.Increment(ref Calls);
+            if (BeforeRead != null) await BeforeRead(count);
+            return await fixture.ProbeAsync(request, ct);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, 6)]
+    [InlineData(false, 3)]
+    public async Task ConcurrentWinnersShareOneDispatchAndFreshVerification(bool cluster, int members)
+    {
+        CountingProbe counter = null!;
+        using var f = new PeripheralFixture(cluster: cluster, probe: fixture => counter = new(fixture));
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob", "carol", "dan");
+        var load = f.F.Wire.OnSend!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.F.Wire.OnSend = async command =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            await load(command);
+        };
+
+        var first = f.Run(f.User, "alice");
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var others = new[] { "bob", "carol", "dan" }.Select(n => f.Run(f.User, n)).ToArray();
+        Assert.All(others, task => Assert.False(task.IsCompleted));
+        release.SetResult();
+        await Task.WhenAll([first, .. others]);
+
+        Assert.Equal(12, counter.Calls); // Two passes, including Sentinel voters.
+        Assert.Equal(members, f.F.Wire.Sent.Count(x => x == "acl"));
+        var users = await f.Client.ListAsync<ValkeyUser>();
+        Assert.Equal(4, users.Select(u => u.Status!.AppliedRevision).Distinct().Count());
+        Assert.All(users, u =>
+        {
+            Assert.NotNull(u.Status!.AppliedRevision);
+            Assert.Equal(members, u.Status.AppliedMembers);
+            Assert.Equal("AclApplied", u.Status.Conditions![0].Reason);
+        });
+    }
+
+    [Fact]
+    public async Task QueuedWinnersShareReloadDuringProjectionLagAndAfterRotation()
+    {
+        CountingProbe counter = null!;
+        using var f = new PeripheralFixture(probe: fixture => counter = new(fixture));
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob", "carol");
+        var load = f.F.Wire.OnSend;
+        f.F.Wire.OnSend = null; // Acknowledged LOADs still see the old mounted file.
+        foreach (string name in new[] { "alice", "bob", "carol" })
+        {
+            await f.Run(f.User, name);
+            var status = (await f.Read<ValkeyUser>(name)).Status!;
+            Assert.Null(status.AppliedRevision);
+            Assert.Equal("VerifyingAcl", status.Conditions![0].Reason);
+        }
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(12, counter.Calls);
+        var first = (await f.F.Cluster()).Status!.Operation!;
+        Assert.Equal(64, first.RequestUid!.Length);
+
+        f.F.Wire.OnSend = load;
+        f.Clock.Advance(2);
+        foreach (string name in new[] { "bob", "alice", "carol" }) await f.Run(f.User, name);
+        Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(first.RequestUid, (await f.F.Cluster()).Status!.Operation!.RequestUid);
+        var revisions = (await f.Client.ListAsync<ValkeyUser>()).ToDictionary(u => u.Metadata.Name, u => u.Status!.AppliedRevision);
+        Assert.All(revisions.Values, Assert.NotNull);
+
+        var password = await f.Read<V1Secret>("password");
+        password.Data["password"] = "rotated"u8.ToArray();
+        await f.Client.UpdateAsync(password);
+        foreach (var (name, previous) in revisions)
+        {
+            await f.Run(f.User, name);
+            var user = await f.Read<ValkeyUser>(name);
+            Assert.NotEqual(previous, user.Status!.AppliedRevision);
+            Assert.Equal("AclApplied", user.Status.Conditions![0].Reason);
+        }
+        Assert.NotEqual(first.RequestUid, (await f.F.Cluster()).Status!.Operation!.RequestUid);
+        Assert.Equal(18, f.F.Wire.Sent.Count(x => x == "acl"));
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(7, 6)]
+    public async Task PasswordChangeDuringProbeInvalidatesObservation(int changeAt, int loads)
+    {
+        CountingProbe counter = null!;
+        using var f = new PeripheralFixture(probe: fixture => counter = new(fixture));
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        counter.BeforeRead = async count =>
+        {
+            if (count != changeAt) return;
+            var password = await f.Read<V1Secret>("password");
+            password.Data["password"] = "new"u8.ToArray();
+            await f.Client.UpdateAsync(password);
+        };
+        await f.Run(f.User, "alice");
+        Assert.Null((await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
+        Assert.Equal(loads, f.F.Wire.Sent.Count(x => x == "acl"));
+        await f.Run(f.User, "bob");
+        await f.Run(f.User, "alice");
+        Assert.Equal(loads + 6, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u => Assert.NotNull(u.Status!.AppliedRevision));
+    }
+
+    [Fact]
+    public async Task SiblingResumesAmbiguousDispatchAndDisconnectsOncePerMember()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        var bob = await f.Read<ValkeyUser>("bob");
+        bob.Spec!.Enabled = false;
+        await f.Client.UpdateAsync(bob);
+        var load = f.F.Wire.OnSend;
+        f.F.Wire.OnSend = _ => throw new IOException("lost reply");
+        await f.Run(f.User, "alice");
+        var dispatched = (await f.F.Cluster()).Status!.Operation!;
+        Assert.Equal("Dispatched", dispatched.Phase);
+        Assert.Null((await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
+        f.F.Wire.OnSend = load;
+        await f.Run(f.User, "bob");
+        await f.Run(f.User, "alice");
+        var completed = (await f.F.Cluster()).Status!.Operation!;
+        Assert.Equal(dispatched.RequestUid, completed.RequestUid);
+        Assert.Equal("Succeeded", completed.Phase);
+        Assert.Equal(7, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill bob"));
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), u => Assert.NotNull(u.Status!.AppliedRevision));
+    }
+
+    [Fact]
+    public async Task MatchingPermissionsAloneCannotProvePendingDisconnect()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        var bob = await f.Read<ValkeyUser>("bob");
+        bob.Spec!.Enabled = false;
+        bob.Spec.DisconnectOnRevoke = false;
+        await f.Client.UpdateAsync(bob);
+        await f.Run(f.User, "alice");
+        await f.Run(f.User, "bob");
+        Assert.DoesNotContain("kill bob", f.F.Wire.Sent);
+
+        // The new policy changes no bytes in users.acl.
+        bob = await f.Read<ValkeyUser>("bob");
+        bob.Spec!.DisconnectOnRevoke = true;
+        await f.Client.UpdateAsync(bob);
+        await f.Run(f.User, "alice");
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill bob"));
+        await f.Run(f.User, "bob");
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill bob"));
+        Assert.NotEqual(bob.Status!.AppliedRevision, (await f.Read<ValkeyUser>("bob")).Status!.AppliedRevision);
+    }
+
+    [Fact]
+    public async Task DeletionDoesNotReuseSiblingDispatchOrReleaseBeforeVerification()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        await f.Run(f.User, "alice");
+        await f.Run(f.User, "bob");
+        await f.Client.DeleteAsync(await f.Read<ValkeyUser>("alice"));
+
+        var load = f.F.Wire.OnSend;
+        f.F.Wire.OnSend = null;
+        await f.Run(f.User, "bob");
+        Assert.Equal("VerifyingAcl", (await f.Read<ValkeyUser>("bob")).Status!.Conditions![0].Reason);
+        Assert.DoesNotContain("kill alice", f.F.Wire.Sent);
+        await f.Run(f.User, "alice");
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        Assert.NotEmpty((await f.Read<ValkeyUser>("alice")).Metadata.Finalizers);
+
+        f.F.Wire.OnSend = load;
+        await f.Run(f.User, "alice");
+        Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        Assert.Equal("bob", Assert.Single(await f.Client.ListAsync<ValkeyUser>()).Metadata.Name);
+    }
+
+    [Fact]
+    public async Task PasswordRotationCannotTakeOverDifferentAmbiguousDispatch()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        f.F.Wire.OnSend = _ => throw new IOException("lost reply");
+        await f.Run(f.User, "alice");
+        var dispatched = (await f.F.Cluster()).Status!.Operation!;
+        var password = await f.Read<V1Secret>("password");
+        password.Data["password"] = "new"u8.ToArray();
+        await f.Client.UpdateAsync(password);
+        await f.Run(f.User, "bob");
+        Assert.Equal(dispatched.Id, (await f.F.Cluster()).Status!.Operation!.Id);
+        Assert.Single(f.F.Wire.Sent, x => x == "acl");
+        Assert.All(await f.Client.ListAsync<ValkeyUser>(), user =>
+        {
+            Assert.Null(user.Status!.AppliedRevision);
+            Assert.Equal("AclSyncPending", user.Status.Conditions![0].Reason);
+        });
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
