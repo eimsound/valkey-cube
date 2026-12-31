@@ -690,6 +690,93 @@ spec:
               readyShards:
                 format: int32
                 type: integer
+              topologyRetries:
+                description: Last retryable topology failure per operation kind. These records never hold the operation lock.
+                items:
+                  description: 'Bounded, atomic per-cluster operation checkpoint persisted via resourceVersion CAS exclusively by DP6.'
+                  properties:
+                    attempt:
+                      format: int32
+                      type: integer
+                    currentStepId:
+                      maxLength: 64
+                      type: string
+                    deadlineAt:
+                      format: date-time
+                      type: string
+                    expectedEpoch:
+                      format: int64
+                      type: integer
+                    id:
+                      maxLength: 64
+                      type: string
+                    kind:
+                      enum:
+                      - Bootstrap
+                      - RollingUpgrade
+                      - Failback
+                      - ShardScaleOut
+                      - ShardScaleIn
+                      - ReaderScale
+                      - ConfigSync
+                      - AclSync
+                      - BackupBarrier
+                      - Restore
+                      - Recovery
+                      type: string
+                    message:
+                      maxLength: 512
+                      type: string
+                    phase:
+                      enum:
+                      - Pending
+                      - Preparing
+                      - Dispatched
+                      - Verifying
+                      - CoolingDown
+                      - Succeeded
+                      - Failed
+                      - Blocked
+                      type: string
+                    planDigest:
+                      maxLength: 64
+                      type: string
+                    requestGeneration:
+                      format: int64
+                      type: integer
+                    requestUid:
+                      maxLength: 64
+                      type: string
+                    slotRanges:
+                      items:
+                        type: string
+                      maxItems: 32
+                      type: array
+                    sourceMember:
+                      maxLength: 128
+                      type: string
+                    sourceNativeId:
+                      maxLength: 64
+                      type: string
+                    startedAt:
+                      format: date-time
+                      type: string
+                    targetMember:
+                      maxLength: 128
+                      type: string
+                    targetNativeId:
+                      maxLength: 64
+                      type: string
+                    targetUid:
+                      maxLength: 64
+                      type: string
+                    updatedAt:
+                      format: date-time
+                      type: string
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         type: object
     served: true

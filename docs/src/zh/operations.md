@@ -13,6 +13,14 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。两种拓扑都通过 `status.readyReadReplicas` 报告已就绪的只读副本数。
 
+### 拓扑操作失败后何时重试
+
+若单独管理 CRD，请在升级管理器前更新 Cluster 和 Sentinel 的 CRD，以便 Kubernetes 保存 `status.topologyRetries`。
+
+Cluster 和 Sentinel 的 `status.operation` 显示当前或最近一次操作。`status.topologyRetries` 按拓扑操作类型记录最近一次可重试的失败。若目标 UID、资源代次、计划和步骤均未改变，首次失败后等待 5 秒，随后依次等待 10、20、40、80、160 秒，最长 300 秒。等待时间从该条记录的 `updatedAt` 算起。收到监听事件或管理器重启时，等待时间和尝试次数 `attempt` 均会保留。重试成功后，Operator 会清除该条记录。
+
+例如，若 ResourceQuota 拒绝重建丢失的 Cluster 副本 Pod，即使 `status.operation` 已显示 `AclSync`，仍可查看 `ConfigSync` 的重试记录。此时撤销权限仍能断开用户在可达成员上的连接。腾出足够的配额后，Operator 会在下次重试时再次核对原 PVC 的身份，再创建 Pod。若创建请求的响应丢失，操作会保持 `Dispatched`，直到 Operator 能确认结果。仅凭超时不会再次创建 Pod。
+
 ### 配置更新成功后为何仍显示 Stabilizing
 
 即使 `ConfigSync` 操作成功，`Ready` 也可能仍为 `False`。请查看状态条件的消息。若原因为 `Stabilizing` 且消息为 `Waiting for continuous target health`，说明 Operator 正在观察候选副本，判断能否自动回切。默认要求连续健康 300 秒，因此等待超过 90 秒也属正常。重试前先在每个数据节点上用 `CONFIG GET` 核对修改的参数。

@@ -30,7 +30,7 @@ public sealed class ValkeyUserReconcilerTests
         });
     }
 
-    private static async Task BindUsers(PeripheralFixture f, params string[] names)
+    internal static async Task BindUsers(PeripheralFixture f, params string[] names)
     {
         await Create(f);
         var template = (await f.Read<ValkeyUser>("alice")).Spec!;

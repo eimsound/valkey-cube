@@ -53,6 +53,81 @@ public sealed class FailureRetryTests
         Assert.Equal("Dispatched", (await fixture.Snapshot(cluster)).Operation!.Phase);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IndependentOperationsPreserveRetriesAndRestoreMarkerUntilMatchingSuccess(bool cluster)
+    {
+        var state = new OperationStateMachine(fixture.Client, clock);
+        var cursor = new OperationStateMachine.Cursor(state, await fixture.Snapshot(cluster));
+        await cursor.SaveAsync(null, default, "restored");
+        Assert.Equal(ExecutionStatus.Failed, await Run(cluster: cluster));
+        var failure = (await fixture.Snapshot(cluster)).Operation!;
+        clock.Advance(2);
+
+        var reject = wire.OnSend;
+        wire.OnSend = null;
+        var coordinator = new PeripheralOperationCoordinator(new(state, wire));
+        var acl = await coordinator.ExecuteAclUserSyncAsync(await fixture.Snapshot(cluster), "user",
+            fixture.Credentials, [], [], default);
+        Assert.Equal(ExecutionStatus.Succeeded, acl.Status);
+        var live = await fixture.Snapshot(cluster);
+        Assert.Equal("AclSync", live.Operation!.Kind);
+        Assert.Equal(failure.UpdatedAt, Assert.Single(live.TopologyRetries).UpdatedAt);
+        Assert.Equal(ExecutionStatus.Blocked, await Run(cluster: cluster));
+        Assert.Equal(live.Version, (await fixture.Snapshot(cluster)).Version);
+
+        var (status, barrier) = await coordinator.AcquireBackupBarrierAsync(live, "backup", false, default);
+        Assert.Equal(ExecutionStatus.Succeeded, status);
+        Assert.Equal(ExecutionStatus.Succeeded, await coordinator.VerifyAndReleaseBackupBarrierAsync(
+            await fixture.Snapshot(cluster), barrier!, default));
+        wire.OnSend = reject;
+        Assert.Equal(ExecutionStatus.Failed, await Run(kind: "RollingUpgrade", cluster: cluster));
+        Assert.Equal(ExecutionStatus.Blocked, await Run(cluster: cluster));
+        clock.Advance(3);
+        Assert.Equal(ExecutionStatus.Failed, await Run(cluster: cluster));
+        live = await fixture.Snapshot(cluster);
+        Assert.Equal(2, live.Operation!.Attempt);
+        Assert.Equal(2, live.TopologyRetries.Count());
+        clock.Advance(10);
+        wire.OnSend = null;
+        Assert.Equal(ExecutionStatus.Succeeded, await Run(cluster: cluster));
+        live = await fixture.Snapshot(cluster);
+        Assert.Equal("restored", live.CompletedRestoreUid);
+        Assert.Equal("RollingUpgrade", Assert.Single(live.TopologyRetries).Kind);
+
+        wire.OnSend = reject;
+        Assert.Equal(ExecutionStatus.Failed, await Run(cluster: cluster));
+        Assert.Equal(1, (await fixture.Snapshot(cluster)).Operation!.Attempt);
+    }
+
+    [Fact]
+    public async Task LegacyFailureSurvivesLostAclReplyAndExpiry()
+    {
+        Assert.Equal(ExecutionStatus.Failed, await Run());
+        var root = await fixture.Client.GetAsync<ValkeyCluster>(Fixture.Key);
+        root.Status!.TopologyRetries = null;
+        await fixture.Client.Status().UpdateAsync(root);
+        var legacy = await fixture.Snapshot();
+        var executor = new TransitionExecutor(new(fixture.Client, clock), wire, TimeSpan.FromSeconds(2));
+        var coordinator = new PeripheralOperationCoordinator(executor);
+        var reject = wire.OnSend;
+        wire.OnSend = _ => throw new IOException("lost ACL reply");
+        var acl = await coordinator.ExecuteAclUserSyncAsync(legacy, "user", fixture.Credentials, [], [], default);
+        Assert.Equal(ExecutionStatus.AmbiguousOutcomeAwaitingObservation, acl.Status);
+        var active = await fixture.Snapshot();
+        Assert.Equal("Dispatched", active.Operation!.Phase);
+        Assert.Equal(legacy.Operation!.Id, Assert.Single(active.TopologyRetries).Id);
+        clock.Advance(2);
+        var restarted = new TransitionExecutor(new(fixture.Client, clock), wire);
+        Assert.Equal(ExecutionStatus.Succeeded, await restarted.VerifyAsync(active, new(), default));
+        Assert.Equal(ExecutionStatus.Blocked, await Run());
+        clock.Advance(3);
+        wire.OnSend = reject;
+        Assert.Equal(ExecutionStatus.Failed, await Run());
+        Assert.Equal(2, (await fixture.Snapshot()).Operation!.Attempt);
+    }
+
     [Fact]
     public async Task NewPlanAndDifferentOperationAreEligibleImmediately()
     {
@@ -65,15 +140,46 @@ public sealed class FailureRetryTests
     }
 
     [Fact]
-    public async Task ChangedGenerationCanRetryEvenWhenStepDigestIsUnchanged()
+    public async Task AmbiguousRetryRemainsDispatchedAfterDeadline()
     {
         Assert.Equal(ExecutionStatus.Failed, await Run());
+        clock.Advance(5);
+        wire.OnSend = _ => throw new IOException("lost response");
+        Assert.Equal(ExecutionStatus.AmbiguousOutcomeAwaitingObservation, await Run());
+        var dispatched = await fixture.Snapshot();
+        Assert.Equal("Dispatched", dispatched.Operation!.Phase);
+        Assert.Equal(1, Assert.Single(dispatched.TopologyRetries).Attempt);
+        clock.Advance(301);
+        Assert.Equal(ExecutionStatus.Blocked, await Run());
+        Assert.Equal(dispatched.Version, (await fixture.Snapshot()).Version);
+        Assert.Equal(2, wire.Sent.Count);
+    }
+
+    [Fact]
+    public async Task RetryRequiresSameTargetGenerationPlanAndStepAfterAclSync()
+    {
+        Assert.Equal(ExecutionStatus.Failed, await Run());
+        wire.OnSend = null;
+        var coordinator = new PeripheralOperationCoordinator(new(new(fixture.Client, clock), wire));
+        var acl = await coordinator.ExecuteAclUserSyncAsync(await fixture.Snapshot(), "user",
+            fixture.Credentials, [], [], default);
+        Assert.Equal(ExecutionStatus.Succeeded, acl.Status);
         var live = await fixture.Client.GetAsync<ValkeyCluster>(Fixture.Key);
-        live.Metadata.Generation = (live.Metadata.Generation ?? 0) + 1;
         var step = new DynamicConfigSetStep(Node(0, 0).Name, null, [new("timeout", "42")], false);
         var plan = new TransitionPlan("ConfigSync", [new ProjectFilesStep(null), step], [], 0, 0, false);
-        Assert.Equal(live.Status!.Operation!.PlanDigest, plan.PlanDigest);
-        Assert.Null(OperationStateMachine.PreviousFailure(new(live, Cluster()), plan));
+        Assert.NotNull(OperationStateMachine.PreviousFailure(new(live, Cluster()), plan));
+        var changed = live.DeepCopy();
+        changed.Metadata.Generation = (live.Metadata.Generation ?? 0) + 1;
+        Assert.Null(OperationStateMachine.PreviousFailure(new(changed, Cluster()), plan));
+        changed = live.DeepCopy();
+        changed.Metadata.Uid = "recreated";
+        Assert.Null(OperationStateMachine.PreviousFailure(new(changed, Cluster()), plan));
+        changed = live.DeepCopy();
+        Assert.Single(changed.Status!.TopologyRetries!).CurrentStepId = "other";
+        Assert.Null(OperationStateMachine.PreviousFailure(new(changed, Cluster()), plan));
+        var replacement = step with { ExpectedNativeOrRunId = "replacement" };
+        var newPlan = new TransitionPlan("ConfigSync", [new ProjectFilesStep(null), replacement], [], 0, 0, false);
+        Assert.Null(OperationStateMachine.PreviousFailure(new(live, Cluster()), newPlan));
     }
 
     [Fact]
