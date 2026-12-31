@@ -118,6 +118,25 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
             () => PodBuilder.Build(target, member, Render(member.Tier, credentials), coldRestore), ct);
     }
 
+    // A returning member must never provision a replacement claim. Recheck the
+    // original volume through the API reader before the create-only Pod write.
+    internal async Task<bool> RecreatePodAsync(WorkloadMember member, InternalCredentialBundle credentials,
+        string expectedPvcUid, IReader reader, CancellationToken ct)
+    {
+        V1PersistentVolumeClaim claim;
+        try { claim = await reader.GetAsync<V1PersistentVolumeClaim>(new(target.Namespace, target.Names.Pvc(member)), ct); }
+        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex)) { return false; }
+        var meta = claim.Metadata;
+        if (meta.Uid != expectedPvcUid || meta.DeletionTimestamp != null || claim.Status?.Phase != "Bound" ||
+            meta.OwnerReferences?.Any(o => o.Controller == true && o.Uid != target.Uid) == true ||
+            WorkloadLabels.Member(target, member, pod: false).Any(p => p.Key.StartsWith(WorkloadLabels.Prefix, StringComparison.Ordinal) &&
+                (meta.Labels?.TryGetValue(p.Key, out var value) != true || value != p.Value))) return false;
+
+        await EnsurePodAsync(target.Names.Pod(member),
+            () => PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
+        return true;
+    }
+
     private void VerifyOwner(IDictionary<string, string>? labels, string kind, string name)
     {
         if (labels?.TryGetValue(WorkloadLabels.TargetUid, out var uid) != true || uid != target.Uid)

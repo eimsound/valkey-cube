@@ -1,3 +1,4 @@
+using ControllerRuntime.Client;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
 using ValkeyCube.Planning;
@@ -9,7 +10,7 @@ using Cursor = ValkeyCube.Execution.OperationStateMachine.Cursor;
 namespace ValkeyCube.Execution;
 
 public sealed partial class TransitionExecutor(OperationStateMachine state, IValkeyExecutionTransport transport,
-    TimeSpan? stepTimeout = null)
+    TimeSpan? stepTimeout = null, IReader? apiReader = null)
 {
     internal OperationStateMachine State => state;
     internal DateTime Deadline => (state.Now + (stepTimeout ?? TimeSpan.FromMinutes(5))).UtcDateTime;
@@ -212,6 +213,14 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 await projector.ApplyFilesAsync(credentials, users, s.InitialSentinelPrimaryIp, ct);
                 break;
             case EnsureMemberStep s:
+                if (t.Names.IsCluster && s.Member is { Tier: MemberTier.Core, ExpectedNativeId: not null } &&
+                    s.ColdRestore == null)
+                {
+                    var expected = s.Expectations.SingleOrDefault(e => e.Member == t.Names.Pod(s.Member));
+                    if (expected?.PvcUid == null || !await projector.RecreatePodAsync(s.Member, credentials,
+                        expected.PvcUid, apiReader ?? state.Client, ct)) return ExecutionStatus.PreconditionFailed;
+                    break;
+                }
                 await projector.ApplyMemberAsync(s.Member, credentials, ct, s.ColdRestore);
                 break;
             case SyncRoleLabelStep s:

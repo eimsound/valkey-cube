@@ -56,6 +56,9 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
                 primary = new Observation<string>.Known(member.Name);
                 ownerIds.Add(id);
                 slots = ledger.Owners.GetValueOrDefault(id, slots);
+                if (prior && group.Any(m => m.PodPresence == ObjectPresence.Missing && m.RecordedNativeId != null) &&
+                    !ledger.ConfirmsOwnership(pass.Evidence[member.Name]))
+                    health.Unknown($"Shard {shard} lacks direct confirmation of slot ownership");
                 if (group.Any(m => m.Live?.PrimaryEndpoint is { } upstream && upstream.Host != member.PodAddress))
                     health.Degrade($"Shard {shard} follows a different primary");
             }

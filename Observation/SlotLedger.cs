@@ -22,6 +22,7 @@ internal sealed class SlotLedger
         var ambiguous = new bool[Count];
         var direct = new string?[Count];
         var competing = new bool[Count];
+        var failed = new HashSet<string>(StringComparer.Ordinal);
         long? maximum = null;
         foreach (var view in views)
         {
@@ -32,12 +33,8 @@ internal sealed class SlotLedger
             // combining epoch-bearing NODES reports from different sessions.
             var claims = cluster.Nodes.ToLookup(n => n.Id);
             foreach (var shard in cluster.Shards.Where(s => s.Slots.Count > 0))
-            {
-                var leaders = shard.Nodes.Where(n => n.Role is "master" or "primary").ToArray();
-                if (leaders is not [var leader] || !claims[leader.Id].Any(n => n.Slots.SequenceEqual(shard.Slots)))
-                    InconsistentViews = true;
-            }
-            foreach (var node in cluster.Nodes.Where(n => n.Flags.Contains("master") || n.Flags.Contains("primary")))
+                if (!Consistent(shard, claims, failed)) InconsistentViews = true;
+            foreach (var node in cluster.Nodes.Where(IsPrimary))
             {
                 if (node.Epoch >= 0 && (!maximum.HasValue || node.Epoch > maximum.Value)) maximum = node.Epoch;
                 // A newer epoch supersedes stale gossip, but never hide two live self-claims.
@@ -59,6 +56,9 @@ internal sealed class SlotLedger
                     }
             }
         }
+        if (failed.Count > 0 && views.Any(v => v.NativeId != null && failed.Contains(v.NativeId) ||
+            v.Cluster!.Nodes.Any(n => failed.Contains(n.Id) && n.Slots.Count != 0)))
+            InconsistentViews = true;
         MaxEpoch = maximum.HasValue ? new Observation<long>.Known(maximum.Value) : new Observation<long>.Unknown("No cluster epoch");
         var missing = new List<SlotRange>();
         var conflicts = new List<int>();
@@ -80,6 +80,34 @@ internal sealed class SlotLedger
             .OrderBy(m => m.Name, StringComparer.Ordinal).ThenBy(m => m.Operation, StringComparer.Ordinal)
             .Select(m => m with { SlotRanges = m.SlotRanges.ToImmutableArray(), Fields = m.Fields.ToImmutableDictionary() })
             .ToImmutableArray();
+    }
+
+    private static bool IsPrimary(ClusterNode node) => node.Flags.Contains("master") || node.Flags.Contains("primary");
+
+    private static bool MatchesOwner(ClusterNode node, IReadOnlyList<SlotRange> slots) =>
+        IsPrimary(node) && !node.Flags.Any(f => f is "fail" or "fail?") && node.Slots.SequenceEqual(slots);
+
+    internal bool ConfirmsOwnership(NodeReadings view) =>
+        view.Cluster is { Info: { State: "ok", SlotsAssigned: Count, SlotsOk: Count, SlotsFail: 0 } } cluster &&
+        view.NativeId is { } id && Owners.TryGetValue(id, out var slots) &&
+        cluster.Nodes.Where(n => n.Id == id).ToArray() is [var self] && MatchesOwner(self, slots);
+
+    private static bool Consistent(ClusterShard shard, ILookup<string, ClusterNode> claims, HashSet<string> failed)
+    {
+        // After failover SHARDS can retain the failed master alongside the new one.
+        // NODES must independently confirm failure and loss of ownership in this same view.
+        var leaders = shard.Nodes.Where(n => n.Role is "master" or "primary").ToArray();
+        if (leaders.Where(n => n.Health == "online").ToArray() is not [var leader] ||
+            claims[leader.Id].ToArray() is not [var owner] || !MatchesOwner(owner, shard.Slots)) return false;
+        foreach (var other in leaders)
+        {
+            if (other == leader) continue;
+            if (other.Health != "fail" || claims[other.Id].ToArray() is not [var old] ||
+                !IsPrimary(old) || !old.Flags.Contains("fail") || old.Slots.Count != 0 ||
+                old.Transitions.Count != 0 || old.Epoch >= owner.Epoch) return false;
+            failed.Add(old.Id);
+        }
+        return true;
     }
 
     private static void Append(List<SlotRange> ranges, int slot)

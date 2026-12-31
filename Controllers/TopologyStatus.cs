@@ -91,7 +91,9 @@ internal sealed partial class TopologyReconciler<T>
                 Incarnation = m.Incarnation,
                 PodUid = m.PodUid,
                 PvcName = m.PvcName,
-                PvcUid = m.PvcUid,
+                // A same-name claim discovered after Pod loss is not proof of the original volume.
+                PvcUid = snapshot?.Cluster != null && seen is { Tier: MemberTier.Core, PodPresence: ObjectPresence.Missing }
+                    && prior?.NativeId != null ? prior.PvcUid : m.PvcUid,
                 NativeId = m.NativeId,
                 RunId = m.RunId ?? (prior?.PodUid != null && prior.PodUid == seen?.PodUid ? prior.RunId : null),
                 ObservedRole = m.ObservedRole ?? prior?.ObservedRole,

@@ -129,12 +129,37 @@ internal sealed partial class Planner
         else Add(new ProjectFilesStep(null));
     }
 
+    private Blocked? CheckRecreation(Desired d)
+    {
+        if (d.Seen is not { Tier: MemberTier.Core } m) return null;
+        // New members can have a status record before their first successful start.
+        if (m.RecordedNativeId == null && !records.Any(r => r.Name == m.Name && r.ObservedRole != null)) return null;
+        if (string.IsNullOrEmpty(m.RecordedNativeId) || string.IsNullOrEmpty(m.RecordedPvcUid) ||
+            m.PvcPresence != ObjectPresence.Present || m.PvcUid != m.RecordedPvcUid ||
+            m.PvcName != names.Pvc(d.Member) || m.Name != names.Pod(d.Member) || m.PvcPhase == "Lost")
+            return new Blocked(PlanBlockKind.RecoveryRequired, "Cannot confirm original member and volume");
+        if (!m.PvcBound) return Wait("Awaiting original volume binding");
+
+        // A recorded role or a gossip claim alone cannot establish promotion.
+        var shard = ct!.Shards.SingleOrDefault(s => s.ShardId == m.ShardId);
+        var owner = Primary(m.ShardId);
+        if (ct.AssignedSlotCount != SlotCount || d.Member.Role != MemberRole.Replica ||
+            shard == null || Known(shard.PrimaryMember) != owner.Name || shard.Slots.Count == 0 ||
+            owner.Live is not { Role: ObservedNodeRole.Primary, NativeId: not null, ClusterState: "ok" } ||
+            !Ready(owner) || owner.Live.NativeId == m.RecordedNativeId)
+            return Ambiguous("Awaiting a confirmed slot-owning primary before recreating a member");
+        return null;
+    }
+
     private PlanDecision? Provision(string kind)
     {
         var missing = desired.Where(d => d.Seen == null || d.Seen.PodPresence == ObjectPresence.Missing).ToArray();
         if (missing.Length == 0) return null;
         if (missing.Any(d => d.Seen is { RecordedPvcUid: not null, PvcPresence: ObjectPresence.Missing }))
             return new Blocked(PlanBlockKind.RecoveryRequired, "Recorded volume is missing");
+        if (ct != null && !Bootstrap)
+            foreach (var d in missing)
+                if (CheckRecreation(d) is { } blocked) return blocked;
         var data = missing.Where(d => d.Member.Tier != MemberTier.Sentinel).ToArray();
         var primary = st == null ? null : desired.Single(d => d.Member.Role == MemberRole.Primary).Seen;
         bool startVoters = st != null && primary?.Live?.Role == ObservedNodeRole.Primary && Ready(primary);
@@ -182,6 +207,11 @@ internal sealed partial class Planner
             var upstream = new ValkeyEndpoint(primary.PodIp!.ToString(), ValkeyConfigRenderer.DataPort);
             if (replica.Live!.Role == ObservedNodeRole.Replica && replica.Live.PrimaryEndpoint == upstream) continue;
             if (ct != null && Slots(replica).Count != 0) return Ambiguous("Replica still owns slots");
+            if (ct != null && !Bootstrap && replica.Tier == MemberTier.Core &&
+                replica.Live.Role == ObservedNodeRole.Primary &&
+                replica.Live.ReplicationOffset is not Observation<long>.Known { Value: 0 } &&
+                records.Any(r => r.Name == replica.Name && r.ObservedRole == "Primary"))
+                return Ambiguous("Waiting for the returning primary to follow the promoted owner");
             if (ct == null)
                 Add(new ReplicaOfStep(replica.Name, replica.Live.RunId, upstream), replica, primary);
             else
