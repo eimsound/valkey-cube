@@ -80,11 +80,24 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         if (primaries.Where(m => votes[0].Host == m.PodAddress && votes[0].Port == ValkeyConfigRenderer.DataPort)
             .ToArray() is not [var primary] || !core.Contains(primary))
             return new Observation<string>.Unknown("No unique data primary matching Sentinel quorum");
+        // Quorum identifies the winner even when it cannot prove the other
+        // copy is disposable. RecoveryRequired keeps both out of Service endpoints.
+        var conflicts = new List<ObservedMember>();
         foreach (var peer in primaries.Where(m => m != primary))
         {
-            if (!TopologyHealth.UnattachedReplica(peer, status, primary))
-                return new Observation<string>.Unknown("Competing data primaries");
-            health.Degrade($"{peer.Name} awaiting replica attachment");
+            var disposition = TopologyHealth.AssessStandalone(peer, status, primary);
+            if (disposition == StandaloneDisposition.Attachable)
+                health.Degrade($"{peer.Name} awaiting replica attachment");
+            else if (disposition == StandaloneDisposition.RecoveryRequired && core.Contains(peer))
+                conflicts.Add(peer);
+            else return new Observation<string>.Unknown("Competing data primaries");
+        }
+        if (conflicts.Count > 0)
+        {
+            if (health.Verdict(fresh: false) is TopologyHealthVerdict.Unknown or TopologyHealthVerdict.RecoveryRequired)
+                return new Observation<string>.Unknown("Uncertain identities among competing data primaries");
+            foreach (var peer in conflicts)
+                health.Recover($"{peer.Name} may contain writes missing from elected primary {primary.Name}");
         }
         return new Observation<string>.Known(primary.Name);
     }

@@ -51,8 +51,9 @@ public class SentinelAttachmentTests
         var decision = SentinelPlanner.Plan("cache", target.Spec, target.Status, observed, Now, new());
         if (!safe)
         {
-            Assert.IsType<Observation<string>.Unknown>(observed.ConsensusPrimaryMember);
-            Blocked(decision, PlanBlockKind.AmbiguousTopology);
+            Assert.Equal(target.Status.CurrentPrimary, Assert.IsType<Observation<string>.Known>(observed.ConsensusPrimaryMember).Value);
+            Assert.Equal(TopologyHealthVerdict.RecoveryRequired, observed.Health);
+            Blocked(decision, PlanBlockKind.RecoveryRequired);
             return;
         }
         var attach = Execute(decision, "ConfigSync").Single<ReplicaOfStep>();
