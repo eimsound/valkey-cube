@@ -19,9 +19,10 @@ internal sealed class TopologyPolicyTracker
     private DateTimeOffset? lastScale, lastFailover, tlsPending;
     private int? shards;
     private static readonly TimeSpan ReaderDrainGrace = TimeSpan.FromSeconds(2);
-    private sealed record DrainIdentity(long? Generation, string? Replacement, string? PodUid, string? Address,
+    private sealed record DrainIdentity(long? Generation, string? PodUid, string? Address,
         string? PvcUid, string? NativeId, string? RunId);
     private readonly HashSet<DrainIdentity> draining = [];
+    private ReadEndpointIdentity? drainWitness;
     private DateTimeOffset? drainedAt;
     private DateTimeOffset? blockedSince;
     private DateTimeOffset? warnedAt;
@@ -31,15 +32,22 @@ internal sealed class TopologyPolicyTracker
         var selectors = (snapshot.Cluster?.Artifacts ?? snapshot.Sentinel!.Artifacts).ServiceSelectors;
         var exiting = (snapshot.Cluster?.Orphans ?? snapshot.Sentinel!.Orphans)
             .Where(m => m.Tier == MemberTier.Reader && m.PodPresence != ObjectPresence.Missing).ToArray();
-        var replacement = snapshot.Endpoints.Replacement;
-        bool verified = replacement != null && selectors != null && (snapshot.Cluster == null || snapshot.Endpoints.ClientPublished) && exiting.All(m =>
-            !m.Serving && TopologyHealth.Ready(m) && selectors.Withdrawn(m, snapshot.Members.Values));
-        var identities = exiting.Select(m => new DrainIdentity(snapshot.Generation, replacement, m.PodUid, m.PodAddress,
+        var replacements = snapshot.Endpoints.Replacements;
+        bool verified = replacements.Count > 0 && selectors != null &&
+            (snapshot.Cluster == null || snapshot.Endpoints.ClientPublished) &&
+            exiting.All(m => !m.Serving && TopologyHealth.Ready(m) && selectors.Withdrawn(m, snapshot.Members.Values));
+        var identities = exiting.Select(m => new DrainIdentity(snapshot.Generation, m.PodUid, m.PodAddress,
             m.PvcUid, m.Live?.NativeId, m.Live?.RunId)).ToHashSet();
         lock (this)
         {
-            // A completed eviction shrinks this batch without restarting its shared grace.
-            if (!verified || identities.Count == 0 || !identities.IsSubsetOf(draining)) drainedAt = null;
+            var witness = drainWitness;
+            if (!verified || identities.Count == 0) witness = null;
+            else if (witness == null || !replacements.Contains(witness))
+                witness = replacements.MinBy(r => r.PodUid, StringComparer.Ordinal);
+
+            // A shrinking batch keeps its grace while the same replacement remains published.
+            if (witness == null || witness != drainWitness || !identities.IsSubsetOf(draining)) drainedAt = null;
+            drainWitness = witness;
             draining.Clear();
             if (verified) draining.UnionWith(identities);
             if (exiting.Length > 0 && !verified)

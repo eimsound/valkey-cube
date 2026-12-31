@@ -66,25 +66,36 @@ public class SentinelReaderScaleToZeroTests
 
         var sent = f.Wire.Sent.ToArray();
         f.Unreachable.Add(readerIndex);
+        var available = replicas;
         if (replicaUnavailable)
         {
-            var replica = original.Single(p => p.Metadata.Name == replicas[0]);
+            // The returning replica sorts ahead of the continuously published witness.
+            var replica = original.Where(p => replicas.Contains(p.Metadata.Name))
+                .OrderBy(p => p.Metadata.Uid, StringComparer.Ordinal).First();
             f.Unreachable.Add(int.Parse(replica.Metadata.Labels[WorkloadLabels.MemberId]));
+            available = replicas.Where(name => name != replica.Metadata.Name).ToArray();
         }
         await TopologyFixture.ScaleReaders(f.Client, f.Target, 0);
         await f.Turn();
-        Assert.Equal(replicaUnavailable ? replicas[1..] : replicas, await Selected(names.Read));
+        Assert.Equal(available, await Selected(names.Read));
         Assert.Equal([primary], await Selected(names.Client));
         var pending = await f.Client.GetAsync<V1Pod>(new("ns", reader.Metadata.Name));
         Assert.Equal(reader.Metadata.Uid, pending.Metadata.Uid);
         Assert.Equal(WorkloadLabels.PendingRole, pending.Metadata.Labels[WorkloadLabels.Role]);
         Assert.Equal("false", pending.Metadata.Labels[WorkloadLabels.Serving]);
 
+        await ReadEndpointSlices.Sync(f.Client, names.Read);
         await f.Turn();
         Assert.Contains(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Uid == reader.Metadata.Uid);
         f.Unreachable.Clear();
         Assert.Equal(TimeSpan.FromSeconds(2), (await f.Turn()).RequeueAfter);
-        f.Clock.Advance(2);
+        Assert.Equal(replicas, await Selected(names.Read));
+        await ReadEndpointSlices.Sync(f.Client, names.Read);
+        f.Clock.Advance(1);
+        Assert.Equal(TimeSpan.FromSeconds(1), (await f.Turn()).RequeueAfter);
+        Assert.Contains(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Uid == reader.Metadata.Uid);
+        Assert.Equal([primary], await Selected(names.Client));
+        f.Clock.Advance(1);
         await f.Turn();
         Assert.Equal(original.Select(p => p.Metadata.Uid).Order(),
             (await f.Client.ListAsync<V1Pod>()).Select(p => p.Metadata.Uid).Order());

@@ -14,12 +14,14 @@ internal sealed record ReadRoute(MemberRole Role, ReadRouteReason Reason, bool A
     internal bool Converged => Available && Reason is ReadRouteReason.ServingReaders or ReadRouteReason.ServingCore;
 }
 
+internal sealed record ReadEndpointIdentity(string PodUid, string Address, string RunId);
+
 // Grants and handoffs use the same evidence. A grant planned in this snapshot
 // cannot count as a selectable destination until its labels are observed.
 internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Changes, ReadRoute Read)
 {
     internal bool ClientPublished { get; init; }
-    internal string? Replacement { get; init; }
+    internal IReadOnlyList<ReadEndpointIdentity> Replacements { get; init; } = [];
 
     internal static EndpointProjection Plan(ObservedClusterTopology? cluster, ObservedSentinelTopology? sentinel,
         int desiredReaders)
@@ -32,7 +34,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
         var selectors = (cluster?.Artifacts ?? sentinel!.Artifacts).ServiceSelectors;
         var current = selectors?.ReadRole;
         bool available = false, published = false;
-        List<string> replacements = [];
+        List<ReadEndpointIdentity> replacements = [];
         bool core = false, reader = false, retiring = false;
 
         var leader = sentinel?.ConsensusPrimaryMember is Observation<string>.Known elected
@@ -71,7 +73,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
                 {
                     available = true;
                     if (!surplus && role == (desiredReaders > 0 ? MemberRole.Reader : MemberRole.Replica))
-                        replacements.Add($"{m.PodUid}/{m.PodAddress}/{m.Live?.RunId}");
+                        replacements.Add(new(m.PodUid, m.PodAddress!, m.Live!.RunId));
                 }
             }
         }
@@ -101,7 +103,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
             new(role, reason, available, core))
         {
             ClientPublished = published,
-            Replacement = replacements.Order(StringComparer.Ordinal).FirstOrDefault()
+            Replacements = replacements
         };
     }
 }
