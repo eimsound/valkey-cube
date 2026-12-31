@@ -90,14 +90,18 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
             v.Replicas.Select(r => r.Endpoint).ToImmutableArray(), v.Sentinels.Select(s => s.Endpoint).ToImmutableArray()) : null;
         return new(node.Server.RunId, node.NativeId, node.Server.Version, role,
             Metric(offset, "No replication offset"), Metric(lag, "No matching offsets"),
-            Metric(ack, "No primary acknowledgement"), replica?.PrimaryEndpoint, node.Replication?.PrimaryLinkStatus,
+            Metric(ack, "No primary acknowledgement"), replica?.PrimaryEndpoint,
+            replica is { State: not "connected" } ? "down" : node.Replication?.PrimaryLinkStatus,
             node.Replication?.SyncInProgress, node.Memory, node.Persistence, node.Credential,
             Drift(node, target), node.AclDigest, desired.AclDrifted(member.Tier == MemberTier.Sentinel, node),
             desired.Rotation(node), node.RemoteCertificate, node.Tls, vote, node.Cluster?.Info.State,
             (node.Cluster?.Nodes ?? []).Select(n => n.Id).Where(IsClusterId).ToImmutableSortedSet(StringComparer.Ordinal))
         {
             AclObservedAt = node.AclObservedAt,
-            AppendOnlyDrift = member.Tier == MemberTier.Sentinel ? null : AppendOnlyDrift(node, target)
+            AppendOnlyDrift = member.Tier == MemberTier.Sentinel ? null : AppendOnlyDrift(node, target),
+            Replication = node.Replication is { } info ? info with { ConnectedReplicaPeers = info.ConnectedReplicaPeers.ToImmutableArray() } : null,
+            KeyspaceEmpty = node.KeyspaceEmpty,
+            HasDownstreamReplicas = node.Role is RoleInfo.Primary { Replicas.Count: > 0 }
         };
     }
 
@@ -179,7 +183,7 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
         return current == desired;
     }
 
-    private static bool TryBytes(string text, out decimal bytes)
+    internal static bool TryBytes(string text, out decimal bytes)
     {
         bytes = default;
         var digits = text.TakeWhile(char.IsAsciiDigit).Count();

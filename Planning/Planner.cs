@@ -63,17 +63,12 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             Live.OperatorCredentialUsed: OperatorCredentialUsed.Primary
         });
     private static string? Known(Observation<string>? value) => (value as Observation<string>.Known)?.Value;
-    private static bool Ready(ObservedMember m) => m is
-    {
-        PodPresence: ObjectPresence.Present, PodReady: true,
-        PodTerminating: false, PodUid: not null, PodIp: not null, PvcBound: true, Live: not null
-    } &&
-        m.Live.Persistence is not ({ Loading: true } or { LastSaveStatus: "err" } or { LastAofWriteStatus: "err" });
+    private static bool Ready(ObservedMember m) => TopologyHealth.Ready(m);
     private static Blocked Wait(string reason) => new(AwaitingPodReadiness, reason, TimeSpan.FromSeconds(5));
     private static Blocked Ambiguous(string reason) => new(AmbiguousTopology, reason);
     private static Blocked Held() => new(ActiveBarrier, "Backup or restore owns the topology barrier");
     private static string? Native(ObservedMember m) => m.Live?.NativeId ?? m.RecordedNativeId;
-    private static MemberExpectation Expect(ObservedMember m) =>
+    internal static MemberExpectation Expect(ObservedMember m) =>
         new(m.Name, Native(m), m.Live?.RunId, m.PodUid, m.PodIp?.ToString(), m.PvcUid);
     private void Add(TransitionStep step, params IEnumerable<ObservedMember> members) =>
         steps.Add(step with { Expectations = members.Select(Expect).ToImmutableArray() });
@@ -95,8 +90,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
                 PodUid = m?.PodUid,
                 NativeId = d.Member.ExpectedNativeId,
                 RunId = m?.Live?.RunId,
-                ObservedRole = st != null && d.Member.Role == MemberRole.Replica && m?.Live?.Role == ObservedNodeRole.Primary
-                    ? null : m?.Live?.Role.ToString(),
+                ObservedRole = st != null && d.Member.Role is MemberRole.Replica or MemberRole.Reader &&
+                    m?.Live?.Role == ObservedNodeRole.Primary && TopologyHealth.UnattachedReplica(m, ss, Primary(null))
+                    ? records.FirstOrDefault(r => r.Name == m.Name)?.ObservedRole : m?.Live?.Role.ToString(),
                 Zone = Known(m?.Zone),
                 Ready = m?.PodReady
             };
@@ -132,7 +128,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (BuildMembership() is { } blocked) return blocked;
         if (Barrier)
         {
-            Labels();
+            steps.AddRange(EndpointProjection.Plan(ct, st));
             if (steps.Count > 0) return Emit("ConfigSync");
             return Held();
         }
@@ -179,24 +175,33 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (AttachReplicas() is { } conflict) return conflict;
         if (steps.Count > 0)
         {
-            if (Bootstrap) Labels(afterAttachment: true);
+            // Set cluster placement roles only. Wait for fresh replication
+            // evidence before authorizing traffic on any member.
+            if (Bootstrap && ct != null)
+                foreach (var d in desired.Where(d => d.Member.Tier == MemberTier.Core))
+                    Add(new SyncRoleLabelStep(d.Member), d.Seen!);
             return Emit(kind);
         }
         // Check voter health on the first consensus pass without overriding
         // the elected primary during membership selection.
         if (Bootstrap || st != null && priorBootstrap == BootstrapState.Started)
         {
-            Labels();
-            if (steps.Count > 0) return Emit(kind);
             if (ct != null && (ct.AssignedSlotCount != SlotCount || Active.Any(m => m.Live?.ClusterState != "ok")))
                 return Wait("Awaiting full slot coverage and healthy cluster state");
             if (st != null && (Known(st.ConsensusPrimaryMember) == null ||
-                !Active.Where(m => m.Tier == MemberTier.Sentinel).All(HealthyVoter)))
+                !Active.Where(m => m.Tier == MemberTier.Sentinel).All(TopologyHealth.HealthyVoter)))
                 return Wait("Awaiting primary consensus and healthy Sentinel voters");
             return new NoOp("Bootstrap converged", CanRetire);
         }
         if (ct != null && (growing || shrinking) && Rebalance(shrinking, surplus) is { } scale) return scale;
         if (surplus.Length > 0) return Decommission(surplus, kind);
+        if (artifacts.ServiceSelectorsMatch == false || artifacts.ServiceSelectorsMatch == null &&
+            (cs?.ReadReplicas ?? ss?.ReadReplicas) is int previous &&
+            ServiceBuilder.ReadRole(previous) != ServiceBuilder.ReadRole(readers))
+        {
+            ProjectInfrastructure();
+            return Emit(kind);
+        }
         if (ct != null && ct.StaleClusterNodeIds.Count > 0)
         {
             foreach (var id in ct.StaleClusterNodeIds.Order(StringComparer.Ordinal))
@@ -208,8 +213,6 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             if (steps.Count > 0) return Emit("ConfigSync");
         }
         if (Drift() is { } drift) return drift;
-        Labels();
-        if (steps.Count > 0) return Emit("ConfigSync");
         return Failback() ?? new NoOp("Desired topology converged", CanRetire);
     }
 
@@ -224,9 +227,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
     private bool HasConfirmedPrimary()
     {
         var leader = Known(st!.ConsensusPrimaryMember);
-        return st.Core.Any(m => m.Name == leader && m.Live?.Role == ObservedNodeRole.Primary) &&
-            st.Core.Where(m => m.Name != leader && m.Live?.Role == ObservedNodeRole.Primary)
-                .All(m => TopologyHealth.UnattachedReplica(m, ss));
+        return st.Core.SingleOrDefault(m => m.Name == leader) is { Live.Role: ObservedNodeRole.Primary } primary &&
+            st.Core.Concat(st.Orphans).Where(m => m.Tier == MemberTier.Core && m != primary && m.Live?.Role == ObservedNodeRole.Primary)
+                .All(m => TopologyHealth.UnattachedReplica(m, ss, primary));
     }
 
     private PlanDecision Recover()
@@ -260,7 +263,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
 
     private PlanDecision Decommission(ObservedMember[] surplus, string kind)
     {
-        if (kind == "ShardScaleIn") Add(new ProjectInfrastructureStep(shards.ToImmutableArray()));
+        if (kind == "ShardScaleIn" || artifacts.ServiceSelectorsMatch == false ||
+            readers == 0 && surplus.Any(m => m.Tier == MemberTier.Reader))
+            ProjectInfrastructure();
         if (surplus.Any(m => m.Tier == MemberTier.Sentinel))
         {
             foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel))
@@ -271,9 +276,19 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         foreach (var m in surplus)
         {
             if (!Ready(m) || ct != null && m.Live!.NativeId == null) return Wait("Verify retiring member identities");
-            if (m.Live!.Role == ObservedNodeRole.Primary && (ct == null || m.ShardId is not int shard || shards.Contains(shard) || Slots(m).Count > 0))
-                return Ambiguous("Cannot decommission an active primary");
-            if (m.Tier == MemberTier.Sentinel && Active.Count(x => x.Tier == MemberTier.Sentinel && HealthyVoter(x)) < sentinel!.Quorum)
+            if (m.Live!.Role == ObservedNodeRole.Primary)
+            {
+                if (st != null && TopologyHealth.UnattachedReplica(m, ss, Primary(null)))
+                {
+                    // A concurrent scale reversal can retire a Pod before its
+                    // first attachment. Confirm demotion before eviction.
+                    steps.Add(SentinelAttachment(m, Primary(null)));
+                    return Emit(kind);
+                }
+                if (ct == null || m.ShardId is not int shard || shards.Contains(shard) || Slots(m).Count > 0)
+                    return Ambiguous("Cannot decommission an active primary");
+            }
+            if (m.Tier == MemberTier.Sentinel && Active.Count(x => x.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(x)) < sentinel!.Quorum)
                 return Wait("Decommission would lose voter quorum");
             if (ct != null && Active.Any(a => a.Live!.KnownClusterNodeIds.Contains(m.Live.NativeId!))) Forget(m.Live.NativeId!);
             Evict(m, PvcLifecycleTransition.WhenScaled);

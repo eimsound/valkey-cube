@@ -197,8 +197,14 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
             new(version, RunIds.GetValueOrDefault(i, $"run{i}"), mode, 60),
             role, Secondary ? OperatorCredentialUsed.Secondary : OperatorCredentialUsed.Primary, AclUserSelection.Hash(acl), users,
             config, voter || cluster ? Id(i) : null,
-            Replication: new("replication", "test", 100, 95, "up", 1, false, upstream, 0, null,
-                [new(new(Ip(i ^ 1), 6379), "online", 95, 1)]),
+            Replication: role switch
+            {
+                RoleInfo.Primary { Offset: 0 } => new("master", "test", 0, null, null, 0, null, null, null, null, []),
+                RoleInfo.Primary => new("master", "test", 100, null, null, 1, null, null, null, null,
+                    [new(new(Ip(i ^ 1), 6379), "online", 95, 1)]),
+                RoleInfo.Replica => new("slave", "test", 95, 95, "up", 0, false, upstream, 0, null, []),
+                _ => null
+            },
             Memory: new(Used, Used, 100),
             Cluster: cluster ? new(new(joined ? "ok" : "fail", assigned, assigned, 0,
                 Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,

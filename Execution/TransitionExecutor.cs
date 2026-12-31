@@ -42,10 +42,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
             {
                 if (plan.Steps.SelectMany(s => s.Expectations).Any(e => !Matches(snapshot, e)) ||
                     !await cursor.IsCurrentAsync(ct)) return ExecutionStatus.PreconditionFailed;
-                var projector = new WorkloadProjector(state.Client, snapshot.Target);
-                foreach (SyncRoleLabelStep label in plan.Steps)
-                    await projector.SyncMemberRoleLabelAsync(label.Member, ct);
-                return ExecutionStatus.Succeeded;
+                return await ApplyEndpointsAsync(snapshot, plan.Steps.Cast<SyncRoleLabelStep>(), ct);
             }
             if (cursor.Active is { Phase: not (Blocked or Preparing) } or { RequestUid: not null })
                 return ExecutionStatus.Blocked;
@@ -56,8 +53,49 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
         return (status, rejection, rejection == null ? TimeSpan.Zero : state.RetryAfter(rejection));
     }
 
+    // Declarative endpoint updates never acquire or replace an operation checkpoint.
+    internal Task<ExecutionStatus> ProjectEndpointsAsync(ExecutionSnapshot snapshot, CancellationToken ct)
+    {
+        var changes = EndpointProjection.Plan(snapshot.Cluster, snapshot.Sentinel);
+        if (changes.Count == 0) return Task.FromResult(ExecutionStatus.Succeeded);
+        return state.RunAsync(snapshot, async cursor =>
+        {
+            if (!await cursor.IsCurrentAsync(ct)) return ExecutionStatus.PreconditionFailed;
+            return await ApplyEndpointsAsync(snapshot, changes, ct);
+        }, ct);
+    }
+
+    private async Task<ExecutionStatus> ApplyEndpointsAsync(ExecutionSnapshot snapshot,
+        IEnumerable<SyncRoleLabelStep> changes, CancellationToken ct)
+    {
+        var projector = new WorkloadProjector(state.Client, snapshot.Target);
+        bool stale = false;
+        foreach (var step in changes)
+        {
+            var expected = step.Expectations.Single();
+            // A role change also withdraws the previous route. If another Pod
+            // changed identity, perform just that withdrawal and defer the grant.
+            if (stale && step.Serving && !snapshot.Members[expected.Member].Serving) continue;
+            try
+            {
+                if (!await projector.TrySyncMemberRoleLabelAsync(step.Member, ct, step.Serving && !stale, expected.PodUid))
+                    stale = true;
+            }
+            catch (Exception e) when (KubeErrorHelper.IsNotFound(e) || KubeErrorHelper.IsConflict(e))
+            {
+                // Other stale endpoints still need withdrawing. No more grants until a fresh observation.
+                stale = true;
+            }
+        }
+        return stale ? ExecutionStatus.PreconditionFailed : ExecutionStatus.Succeeded;
+    }
+
     // Only DP5 can prove an in-flight action converged. A deadline never grants permission to replay.
     public Task<ExecutionStatus> VerifyAsync(ExecutionSnapshot snapshot, PlanningPolicyContext policy, CancellationToken ct) =>
+        ResumeOrVerifyAsync(snapshot, policy, null, ct);
+
+    internal Task<ExecutionStatus> ResumeOrVerifyAsync(ExecutionSnapshot snapshot, PlanningPolicyContext policy,
+        InternalCredentialBundle? credentials, CancellationToken ct) =>
         state.RunAsync(snapshot, async cursor =>
         {
             if (cursor.Active is { Kind: "AclSync", RequestUid: not null } acl && AclExpired(acl))
@@ -87,21 +125,24 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 await cursor.SaveAsync(interrupted, ct);
                 return ExecutionStatus.PreconditionFailed;
             }
-            if (AwaitingProof(snapshot, policy)) return ExecutionStatus.AwaitingObservation;
+            var decision = snapshot.Plan(state.Now, policy with
+            {
+                DispatchedStep = state.TryGetDispatchedStep(snapshot.Target.Uid, op)
+            });
+            if (decision is PlanDecision.Blocked
+                { Kind: PlanBlockKind.DispatchedOperationInFlight or PlanBlockKind.VerificationTimedOut })
+                return ExecutionStatus.AwaitingObservation;
+            if (decision is PlanDecision.PersistReplicaConfig persist)
+            {
+                if (credentials == null) return ExecutionStatus.AwaitingObservation;
+                var result = await PersistReplicaConfigAsync(cursor, snapshot, persist.Attachment, credentials, ct);
+                if (result != ExecutionStatus.Succeeded) return result;
+            }
             var done = op.DeepCopy();
             done.Phase = Succeeded;
             await cursor.SaveAsync(done, ct);
             return ExecutionStatus.Succeeded;
         }, ct);
-
-    private bool AwaitingProof(ExecutionSnapshot snapshot, PlanningPolicyContext policy) =>
-        snapshot.Plan(state.Now, policy with
-        {
-            DispatchedStep = state.TryGetDispatchedStep(snapshot.Target.Uid, snapshot.Operation)
-        }) is PlanDecision.Blocked
-        {
-            Kind: PlanBlockKind.DispatchedOperationInFlight or PlanBlockKind.VerificationTimedOut
-        };
 
     private static bool Matches(ExecutionSnapshot snapshot, MemberExpectation e) =>
         snapshot.Members.TryGetValue(e.Member, out var m) &&
@@ -194,6 +235,9 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
     {
         switch (step)
         {
+            case ReplicaOfStep { RewriteConfig: true } r:
+                op.TargetMember = r.ReplicaMember;
+                break;
             case ControlledClusterFailoverStep f:
                 (op.SourceMember, op.SourceNativeId, op.TargetMember, op.TargetNativeId, op.ExpectedEpoch) =
                     (f.CurrentPrimaryMember, f.ExpectedPrimaryNativeId, f.TargetReplicaMember, f.ExpectedTargetNativeId, f.ExpectedEpoch);
@@ -264,7 +308,8 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
             case EnsureMemberStep s:
                 return await EnsureMemberAsync(cursor, snapshot, projector, s, credentials, ct);
             case SyncRoleLabelStep s:
-                await projector.SyncMemberRoleLabelAsync(s.Member, ct);
+                if (!await projector.TrySyncMemberRoleLabelAsync(s.Member, ct, s.Serving, s.Expectations.SingleOrDefault()?.PodUid))
+                    return ExecutionStatus.PreconditionFailed;
                 break;
             case DeleteReplacedPvcStep s:
                 var old = snapshot.Members.Values.SingleOrDefault(m => m.PvcName == s.PvcName);

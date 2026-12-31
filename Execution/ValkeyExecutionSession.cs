@@ -23,6 +23,8 @@ public interface IValkeyExecutionSession : IDisposable
     Task<bool> LoadingAsync();
     Task<bool?> TiltAsync();
     Task<RoleInfo> RoleAsync();
+    Task<ReplicationInfo> ReplicationAsync();
+    Task<bool> KeyspaceEmptyAsync();
     Task<long> EpochAsync();
     Task<ClusterNode[]> ClusterNodesAsync();
     Task<SlotMigration[]> ClusterGetSlotMigrationsAsync();
@@ -116,6 +118,8 @@ public sealed class LiveValkeyExecutionTransport(IReader reader, string clusterD
         public Task<string> SentinelMyIdAsync() => client.SentinelMyIdAsync(ct);
         public async Task<bool> LoadingAsync() => (await client.InfoAsync("persistence", ct)).Persistence.Loading;
         public async Task<bool?> TiltAsync() => (await client.InfoAsync("sentinel", ct)).Sentinel?.Tilt;
+        public async Task<ReplicationInfo> ReplicationAsync() => (await client.InfoAsync("replication", ct)).Replication;
+        public async Task<bool> KeyspaceEmptyAsync() => (await client.InfoAsync("keyspace", ct)).KeyspaceEmpty;
         public Task<RoleInfo> RoleAsync() => client.RoleAsync(ct);
         public async Task<long> EpochAsync() => (await client.ClusterInfoAsync(ct)).CurrentEpoch;
         public Task<ClusterNode[]> ClusterNodesAsync() => client.ClusterNodesAsync(ct);

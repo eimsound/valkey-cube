@@ -101,7 +101,7 @@ public static class PodBuilder
         if (target.Metrics.Enabled) spec.Containers.Add(Exporter(target, port));
         var annotations = new Dictionary<string, string>(pod.PodAnnotations ?? []) { [WorkloadLabels.StaticConfigHash] = config.StaticHash };
         return PodApplyConfiguration.Create(name, target.Namespace).WithOwnerReferences(target.Owner())
-            .WithLabels(WorkloadLabels.Member(target, member)).WithAnnotations(annotations).WithSpec(spec);
+            .WithLabels(WorkloadLabels.Member(target, member, serving: false)).WithAnnotations(annotations).WithSpec(spec);
     }
 
     private static List<VolumeApplyConfiguration> Volumes(WorkloadTarget target, WorkloadMember member)

@@ -156,7 +156,8 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
             staticDrift, main?.Image, exporter?.Image, imageDrift, templateDrift, pvcName,
             Presence(claim?.Metadata, record?.PvcUid, target.Names.Pvc(member)), claim?.Metadata.Uid,
             claim?.Status?.Phase == "Bound", claim?.Status?.Phase,
-            new Observation<ObservedNodeRuntime>.Unknown("No eligible Pod endpoint"));
+            new Observation<ObservedNodeRuntime>.Unknown("No eligible Pod endpoint"))
+        { Serving = Label(metadata, WorkloadLabels.Serving) == "true" };
     }
 
     private bool TemplateDrifted(V1PodSpec spec, WorkloadMember member)

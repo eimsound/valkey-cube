@@ -67,10 +67,56 @@ internal sealed class TopologyHealth
             .Take(count).Order().ToArray();
     }
 
-    internal static bool UnattachedReplica(ObservedMember member, ValkeySentinelStatus? status) =>
-        member.Live?.ReplicationOffset is Observation<long>.Known { Value: 0 } &&
-        member.Name != status?.CurrentPrimary &&
-        status?.Members?.Any(r => r.Name == member.Name && r.ObservedRole == "Primary") != true;
+    internal static bool UnattachedReplica(ObservedMember member, ValkeySentinelStatus? status, ObservedMember? primary)
+    {
+        if (member == primary || member.Tier == MemberTier.Sentinel || member.Live is not
+            {
+                Role: ObservedNodeRole.Primary, PrimaryEndpoint: null, HasDownstreamReplicas: false,
+                ReplicationOffset: Observation<long>.Known { Value: >= 0 } offset
+            } live) return false;
+
+        var previous = status?.Members?.FirstOrDefault(r => r.Name == member.Name);
+        bool formerPrimary = status?.CurrentPrimary == member.Name || previous?.ObservedRole == "Primary";
+        // AOF reload can produce offset zero with a populated keyspace. The
+        // wire guard always requires a fresh all-database emptiness check.
+        if (live.Replication != null && (live.Replication is not { Role: "master", ConnectedReplicas: 0 } ||
+            live.Replication.PrimaryOffset != offset.Value)) return false;
+        if (offset.Value == 0 && live.KeyspaceEmpty != false)
+            return !formerPrimary || live.KeyspaceEmpty == true && previous?.PvcUid != null &&
+                previous.PvcUid == member.PvcUid && primary != null;
+        return offset.Value > 0 && primary?.Live?.Replication is { Role: "master" } leader &&
+            live.Replication is { } history && leader.ContainsHistoryOf(history);
+    }
+
+    internal static bool HealthyVoter(ObservedMember m) => Ready(m) && m.Live is
+    {
+        NativeId: not null, Vote: { Tilt: false, QuorumAvailable: true } vote
+    } && !vote.MasterFlags.Any(f => f is "s_down" or "o_down" or "disconnected" or "failover_in_progress");
+
+    internal static bool Ready(ObservedMember m) => m is
+    {
+        PodPresence: ObjectPresence.Present, PodReady: true,
+        PodTerminating: false, PodUid: not null, PodIp: not null, GuardFailure: null,
+        PvcPresence: ObjectPresence.Present, PvcBound: true, Live: not null
+    } &&
+        m.Live.Persistence is not ({ Loading: true } or { LastSaveStatus: "err" } or { LastAofWriteStatus: "err" });
+
+    internal static bool ReadyPrimary(ObservedMember member) =>
+        Ready(member) && member.Live is
+        {
+            Role: ObservedNodeRole.Primary, PrimaryEndpoint: null,
+            Replication: null or { Role: "master", PrimaryEndpoint: null }
+        };
+
+    internal static bool Linked(ObservedNodeRuntime? node, string? address) =>
+        node is
+        {
+            Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
+            PrimaryEndpoint: { Port: ValkeyConfigRenderer.DataPort } endpoint
+        } && endpoint.Host == address &&
+        (node.Replication == null ||
+            node.Replication is { Role: "slave", PrimaryLinkStatus: "up", SyncInProgress: false } info &&
+            info.PrimaryEndpoint == endpoint);
 
     internal static bool PermanentLoss(IReadOnlyList<ObservedMember> members) => members.Count > 0 &&
         members.All(m => m.Live == null && (m.PvcPhase == "Lost" ||
@@ -119,6 +165,7 @@ internal sealed class TopologyHealth
                 Degrade($"{name} reader is not a replica");
             if (runtime.Role == ObservedNodeRole.Replica &&
                 (runtime.PrimaryLinkStatus == "down" || runtime.SyncInProgress == true ||
+                 runtime.Replication != null && !Linked(runtime, runtime.PrimaryEndpoint?.Host) ||
                  runtime.ReplicationLagBytes is not Observation<long>.Known lag || lag.Value > policy.MaxLagBytes ||
                  runtime.LastPrimaryAckSeconds is Observation<long>.Known age && age.Value > policy.MaxAckAgeSeconds))
                 Degrade($"{name} replication unhealthy or lag unknown");

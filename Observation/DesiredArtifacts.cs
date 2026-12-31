@@ -21,6 +21,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
     private string? dataAcl;
     private string? voterAcl;
     private bool dataConfigDrifted;
+    private bool serviceSelectorsMatch = true;
     internal InternalCredentialBundle? Credentials { get; private set; }
     internal bool CanProbe => Credentials != null && (!target.Tls.Enabled || bundle != null);
     internal string? StaticHash(MemberTier tier) => hashes.GetValueOrDefault(tier);
@@ -30,10 +31,21 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         Leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
             : new Observation<CertificateIdentity>.Known(new(Leaf.SerialNumber, Leaf.Sha256Fingerprint)),
         users, issues.ToArray().AsReadOnly())
-    { DataConfigDrifted = dataConfigDrifted };
+    { DataConfigDrifted = dataConfigDrifted, ServiceSelectorsMatch = serviceSelectorsMatch };
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
     {
+        foreach (var expected in ServiceBuilder.Build(target).Where(s => s.Name == target.Names.Read || s.Name == target.Names.Client))
+        {
+            try
+            {
+                var service = await reader.GetAsync<V1Service>(new(target.Namespace, expected.Name!), ct);
+                var selector = expected.Spec!.Selector!;
+                serviceSelectorsMatch &= service.Spec?.Selector is { } actual && actual.Count == selector.Count &&
+                    selector.All(pair => actual.TryGetValue(pair.Key, out var value) && value == pair.Value);
+            }
+            catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { serviceSelectorsMatch = false; }
+        }
         var secrets = new Dictionary<string, V1Secret?>();
         async Task<V1Secret?> ReadSecret(string name)
         {

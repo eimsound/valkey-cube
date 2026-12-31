@@ -139,7 +139,20 @@ internal sealed partial class Planner
         }
         if (moves.Count == 0) return null;
         if (shrinking && !MemorySafe(moves, slots))
+        {
+            // Correct only raised ceilings. Never budget against a requested value
+            // until a new sample confirms the live headroom.
+            foreach (var m in Active)
+            {
+                var live = m.Live!;
+                if (!live.DynamicConfigDrift.TryGetValue("maxmemory", out var drift) ||
+                    live.Memory?.MaxMemory is not long current || !drift.RaisesByteLimit(current)) continue;
+                if (steps.Count == 0) ProjectFiles();
+                Add(new DynamicConfigSetStep(m.Name, live.NativeId!, [KeyValuePair.Create("maxmemory", drift.Desired)], false), m);
+            }
+            if (steps.Count > 0) return Emit("ConfigSync");
             return new Blocked(MemoryCeilingExceeded, "Unknown or insufficient memory/RSS headroom for the complete drain");
+        }
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(policy.MaxSlotsPerBatch);
         foreach (var (source, target, values) in OrderVotingChanges(moves, slots, shrinking))

@@ -19,7 +19,11 @@ public enum ObjectPresence { Missing, Present, Conflicting }
 public enum GuardBlockReason { VolumeIncarnationMismatch, NativeIdentityMismatch }
 public enum TopologyHealthVerdict { Unbootstrapped, Healthy, Degraded, Unknown, RecoveryRequired }
 
-public sealed record ConfigDriftEntry(string? Actual, string Desired);
+public sealed record ConfigDriftEntry(string? Actual, string Desired)
+{
+    internal bool RaisesByteLimit(long current) =>
+        current > 0 && ObservationPass.TryBytes(Desired, out var requested) && (requested == 0 || requested > current);
+}
 public sealed record CertificateIdentity(string SerialNumber, string Sha256Fingerprint);
 public sealed record ObservedUser(string Username, string SecretName, string? SecretResourceVersion, bool PasswordAvailable)
 {
@@ -30,6 +34,7 @@ public sealed record ObservedArtifacts(string? AclSecretResourceVersion, string?
     Observation<CertificateIdentity> DesiredCertificate, IReadOnlyList<ObservedUser> Users,
     IReadOnlyList<string> Issues)
 {
+    internal bool? ServiceSelectorsMatch { get; init; }
     internal bool DataConfigDrifted { get; init; }
 }
 
@@ -48,6 +53,9 @@ public sealed record ObservedNodeRuntime(string RunId, string? NativeId, Version
     internal DateTimeOffset? AclObservedAt { get; init; }
     // Changing the on-disk format is unsafe during automatic config convergence.
     public ConfigDriftEntry? AppendOnlyDrift { get; init; }
+    public ReplicationInfo? Replication { get; init; }
+    public bool? KeyspaceEmpty { get; init; }
+    public bool HasDownstreamReplicas { get; init; }
 }
 
 public sealed record ObservedMember(string Name, MemberTier Tier, int? ShardId, int MemberId, int Incarnation,
@@ -58,6 +66,7 @@ public sealed record ObservedMember(string Name, MemberTier Tier, int? ShardId, 
     string PvcName, ObjectPresence PvcPresence, string? PvcUid, bool PvcBound, string? PvcPhase,
     Observation<ObservedNodeRuntime> Runtime)
 {
+    internal bool Serving { get; init; }
     // IPAddress.ScopeId is mutable. Do not expose shared references.
     public IPAddress? PodIp => IPAddress.TryParse(PodAddress, out var ip) ? ip : null;
     internal ObservedNodeRuntime? Live => (Runtime as Observation<ObservedNodeRuntime>.Known)?.Value;
@@ -77,4 +86,9 @@ public sealed record ObservedClusterTopology(IReadOnlyList<ObservedClusterShard>
 public sealed record ObservedSentinelTopology(IReadOnlyList<ObservedMember> Core,
     IReadOnlyList<ObservedMember> Readers, IReadOnlyList<ObservedMember> Voters,
     IReadOnlyList<ObservedMember> Orphans, IReadOnlyList<ObservedMember> RetainedPvcs, Observation<string> ConsensusPrimaryMember,
-    ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons);
+    ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons)
+{
+    internal ObservedMember? AttachmentPrimary => ConsensusPrimaryMember is Observation<string>.Known elected
+        ? Core.SingleOrDefault(m => m.Name == elected.Value)
+        : Health == TopologyHealthVerdict.Unbootstrapped ? Core.SingleOrDefault(m => m.MemberId == 0) : null;
+}

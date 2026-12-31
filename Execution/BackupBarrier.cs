@@ -67,22 +67,15 @@ public sealed partial class PeripheralOperationCoordinator
     {
         var targets = ImmutableArray.CreateBuilder<BackupShardSource>();
         var t = snapshot.Target;
-        static bool Healthy(ObservedMember m) => m is
-        {
-            PodPresence: ObjectPresence.Present, PodReady: true, PodTerminating: false, PodIp: not null,
-            PvcBound: true, PvcUid: { Length: > 0 }, GuardFailure: null, Live: not null
-        } && m.Live.Persistence is not ({ Loading: true } or { LastSaveStatus: "err" } or { LastAofWriteStatus: "err" });
+        static bool Healthy(ObservedMember m) => TopologyHealth.Ready(m) && m.PvcUid is { Length: > 0 };
 
         bool Select(string id, Observation<string> leader, IEnumerable<ObservedMember> members, IReadOnlyList<SlotRange> slots)
         {
             if (leader is not Observation<string>.Known p || !snapshot.Members.TryGetValue(p.Value, out var primary) ||
-                primary.Live?.Role != ObservedNodeRole.Primary) return false;
-            var source = members.Where(m => Healthy(m) && m.Live is
-            {
-                Role: ObservedNodeRole.Replica, PrimaryLinkStatus: "up", SyncInProgress: false,
-                PrimaryEndpoint: { Port: ValkeyConfigRenderer.DataPort } upstream,
-                ReplicationLagBytes: Observation<long>.Known { Value: >= 0 } lag
-            } && lag.Value <= t.Placement.Failback.MaxLagBytes && upstream.Host == primary.PodAddress).OrderBy(m => m.Tier).ThenBy(m => m.Name, StringComparer.Ordinal)
+                !TopologyHealth.ReadyPrimary(primary)) return false;
+            var source = members.Where(m => Healthy(m) && TopologyHealth.Linked(m.Live, primary.PodAddress) &&
+                m.Live?.ReplicationLagBytes is Observation<long>.Known { Value: >= 0 } lag &&
+                lag.Value <= t.Placement.Failback.MaxLagBytes).OrderBy(m => m.Tier).ThenBy(m => m.Name, StringComparer.Ordinal)
                 .FirstOrDefault() ?? (fallback && Healthy(primary) ? primary : null);
             if (source == null) return false;
             targets.Add(new(new(id, source.PodIp!.ToString(), ValkeyConfigRenderer.DataPort, slots.ToImmutableArray(),

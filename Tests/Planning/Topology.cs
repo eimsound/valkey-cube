@@ -46,7 +46,8 @@ internal static class Topology
         return new(name, tier, shard, id, 1, live.NativeId, "pod-" + name, "pvc-" + name, ObjectPresence.Present,
             "pod-" + name, "1", "Running", address, true, false, null, Known($"z{((shard ?? 0) + id) % 3}"),
             role.ToString().ToLowerInvariant(), false, "image", null, false, false, names.Pvc(member),
-            ObjectPresence.Present, "pvc-" + name, true, "Bound", Known(live));
+            ObjectPresence.Present, "pvc-" + name, true, "Bound", Known(live))
+        { Serving = !voter };
     }
 
     public static ObservedClusterTopology Cluster(int count = 3, int readers = 0, int? allocated = null,

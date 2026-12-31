@@ -74,6 +74,13 @@ public sealed class CoordinatorTests
         var projector = new WorkloadProjector(fixture.Client, (await fixture.Snapshot()).Target);
         foreach (var m in full.Shards.SelectMany(s => s.Members))
             await projector.ApplyMemberAsync(new(m.MemberId == 0 ? MemberRole.Primary : MemberRole.Replica, m.MemberId, 1, m.ShardId), fixture.Credentials, ct);
+        var pods = (await fixture.Client.ListAsync<V1Pod>()).ToDictionary(p => p.Metadata.Name);
+        ObservedClusterTopology Observed(bool ready) => Cluster(edit: m => m with
+        {
+            PodUid = pods[m.Name].Metadata.Uid,
+            PodReady = ready || m.MemberId == 0
+        });
+        full = Observed(true);
         var shards = full.Shards.Select(s => new ShardBackupArtifact(s.ShardId.ToString(), "key", 1, "hash", "id", 1, s.Slots)).ToArray();
         ColdRestoreInput input = new("restore", new(1, "backup", "source", Now, shards), new() { Bucket = "bucket" }, "prefix", "digest", "request");
         var ledger = full.SlotsByNativeId.ToDictionary();
@@ -99,7 +106,7 @@ public sealed class CoordinatorTests
         if (loseReply)
         {
             Assert.Equal("Dispatched", (await fixture.Snapshot()).Operation!.Phase);
-            Assert.Equal(ExecutionStatus.Blocked, await Verify(Cluster(edit: m => m.MemberId == 1 ? m with { PodReady = false } : m)));
+            Assert.Equal(ExecutionStatus.Blocked, await Verify(Observed(false)));
             var waiting = (await fixture.Snapshot()).Operation!;
             Assert.Equal("Preparing", waiting.Phase);
             Assert.Null(waiting.CurrentStepId);

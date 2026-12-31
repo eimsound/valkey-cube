@@ -10,7 +10,7 @@ namespace ValkeyCube.Planning;
 
 internal sealed partial class Planner
 {
-    private Blocked? VerifyDispatched()
+    private PlanDecision? VerifyDispatched()
     {
         if (checkpoint is not { Phase: ValkeyOperationPhases.Dispatched or ValkeyOperationPhases.Verifying } op)
             return null;
@@ -20,15 +20,29 @@ internal sealed partial class Planner
         if (health != TopologyHealthVerdict.Unknown &&
             (health != TopologyHealthVerdict.RecoveryRequired || op.Kind == "Recovery" &&
                 policy.DispatchedStep is EvictMemberPodStep or EnsureMemberStep or DeleteReplacedPvcStep) &&
-            ct?.ConflictingSlots.Count is null or 0 && Converged(op)) return null;
+            ct?.ConflictingSlots.Count is null or 0)
+        {
+            // A link proves REPLICAOF, never CONFIG REWRITE. Rebuild the original step
+            // from current identities so the digest also fences recovery after restart.
+            var target = policy.DispatchedStep is ReplicaOfStep { RewriteConfig: true } pending
+                ? pending.ReplicaMember : op.TargetMember;
+            if (st != null && target != null && inventory.TryGetValue(target, out var replica) && Ready(replica) &&
+                st.AttachmentPrimary is { } leader && TopologyHealth.ReadyPrimary(leader) &&
+                TopologyHealth.Linked(replica.Live, leader.PodAddress))
+            {
+                var attachment = SentinelAttachment(replica, leader);
+                if (attachment.StepId == op.CurrentStepId) return new PersistReplicaConfig(attachment);
+            }
+            if (Converged(op)) return null;
+        }
 
         // CRD timestamps are UTC. Never consult the host's local time zone.
         var deadline = op.DeadlineAt is DateTime at ? new DateTimeOffset(at.Ticks, TimeSpan.Zero) : (DateTimeOffset?)null;
         if (deadline <= now)
-            return new(VerificationTimedOut, "Deadline elapsed without proof of convergence. Do not replay");
+            return new Blocked(VerificationTimedOut, "Deadline elapsed without proof of convergence. Do not replay");
         var retry = TimeSpan.FromSeconds(5);
         if (deadline is { } end && end - now < retry) retry = end - now;
-        return new(DispatchedOperationInFlight, "Awaiting proof of the dispatched action", retry);
+        return new Blocked(DispatchedOperationInFlight, "Awaiting proof of the dispatched action", retry);
     }
 
     private bool Converged(ValkeyOperationRecord op)
@@ -50,8 +64,9 @@ internal sealed partial class Planner
         if (policy.DispatchedStep is { } step)
         {
             if (op.CurrentStepId != step.StepId) return false;
-            // Infrastructure has no DP4 readiness signal. Its SSA can always be reconciled again.
-            if (step is ProjectInfrastructureStep) return true;
+            if (step is ProjectInfrastructureStep infrastructure)
+                return infrastructure.ReadRole == null || infrastructure.ReadRole == ServiceBuilder.ReadRole(readers) &&
+                    artifacts.ServiceSelectorsMatch == true;
             if (step is ProjectFilesStep)
                 return !policy.ConfigMapMissing && artifacts.AclSecretResourceVersion != null && artifacts.Issues.Count == 0;
             if (step is EvictMemberPodStep evict)
@@ -79,18 +94,20 @@ internal sealed partial class Planner
                 ControlledSentinelFailoverStep s => Known(st?.ConsensusPrimaryMember) is { } winner && winner != s.CurrentPrimaryMember,
                 ClusterMeetStep s => Get(s.PeerMember)?.Live?.NativeId is { } id &&
                     Get(s.CoordinatorMember)?.Live?.KnownClusterNodeIds.Contains(id) == true,
-                ClusterReplicateStep s => Get(s.ReplicaMember)?.Live?.PrimaryEndpoint is { } endpoint &&
-                    Get(s.PrimaryMember)?.PodAddress == endpoint.Host && endpoint.Port == ValkeyConfigRenderer.DataPort,
-                ReplicaOfStep s => Get(s.ReplicaMember)?.Live is { } node && node.PrimaryEndpoint == s.PrimaryEndpoint,
-                DynamicConfigSetStep s => Get(s.TargetMember)?.Live?.DynamicConfigDrift.Count == 0,
+                ClusterReplicateStep s => TopologyHealth.Linked(Get(s.ReplicaMember)?.Live, Get(s.PrimaryMember)?.PodAddress),
+                ReplicaOfStep { RewriteConfig: false } s => s.PrimaryEndpoint is { Port: ValkeyConfigRenderer.DataPort } endpoint &&
+                    TopologyHealth.Linked(Get(s.ReplicaMember)?.Live, endpoint.Host),
+                DynamicConfigSetStep s => Get(s.TargetMember)?.Live is { } data &&
+                    s.Directives.All(d => !data.DynamicConfigDrift.ContainsKey(d.Key)),
                 SentinelSetStep s => Get(s.VoterMember)?.Live is { } voter &&
                     s.Directives.All(d => !voter.DynamicConfigDrift.ContainsKey(d.Key)),
-                SentinelResetStep s => Get(s.VoterMember) is { } v && HealthyVoter(v) &&
+                SentinelResetStep s => Get(s.VoterMember) is { } v && TopologyHealth.HealthyVoter(v) &&
                     !HasGhosts(v, inventory.Values),
                 AclLoadStep s => Get(s.TargetMember)?.Live?.AclDrifted == false,
                 ClusterForgetStep s => s.SurvivingRecipientMembers.All(name =>
                     Get(name)?.Live?.KnownClusterNodeIds.Contains(s.ForgottenNativeId) == false),
-                SyncRoleLabelStep s => Get(names.Pod(s.Member))?.CurrentRoleLabel == s.Member.Role.ToString().ToLowerInvariant(),
+                SyncRoleLabelStep s => Get(names.Pod(s.Member)) is { } pod &&
+                    pod.CurrentRoleLabel == s.RoleLabel && pod.Serving == s.Serving,
                 _ => false
             };
         }

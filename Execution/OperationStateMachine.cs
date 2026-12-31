@@ -78,8 +78,7 @@ public sealed class ExecutionSnapshot
 
     internal bool IsUnattached(ObservedMember member) =>
         member.Live?.PrimaryEndpoint == null && Sentinel != null &&
-        (Sentinel.ConsensusPrimaryMember as Observation<string>.Known)?.Value != member.Name &&
-        TopologyHealth.UnattachedReplica(member, SentinelStatus);
+        TopologyHealth.UnattachedReplica(member, SentinelStatus, Sentinel.AttachmentPrimary);
 
     internal PlanDecision Plan(DateTimeOffset now, PlanningPolicyContext policy) => Cluster != null
         ? ClusterPlanner.Plan(Target.Names.Name, Target.Cluster!, ClusterStatus, Cluster, now, policy)

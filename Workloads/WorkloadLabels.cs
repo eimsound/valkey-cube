@@ -9,6 +9,8 @@ public static class WorkloadLabels
     public const string Target = Prefix + "target";
     public const string TargetUid = Prefix + "target-uid";
     public const string Tier = Prefix + "tier";
+    public const string Serving = Prefix + "serving";
+    public const string PendingRole = "pending";
     public const string Role = Prefix + "role";
     public const string ShardId = Prefix + "shard-id";
     public const string MemberId = Prefix + "member-id";
@@ -68,7 +70,12 @@ public static class WorkloadLabels
         return labels;
     }
 
-    public static Dictionary<string, string> Member(WorkloadTarget target, WorkloadMember member, bool pod = true)
+    // Cluster core role also drives placement. Serving remains independently gated.
+    public static string RoleValue(WorkloadMember member, bool serving) =>
+        serving || member.Tier == MemberTier.Sentinel || member is { Tier: MemberTier.Core, ShardId: not null }
+            ? member.Role.ToString().ToLowerInvariant() : PendingRole;
+
+    public static Dictionary<string, string> Member(WorkloadTarget target, WorkloadMember member, bool pod = true, bool serving = true)
     {
         var labels = Common(target, pod ? target.Pod(member.Tier).PodLabels : null);
         labels[Tier] = member.Tier.ToString().ToLowerInvariant();
@@ -77,7 +84,8 @@ public static class WorkloadLabels
         labels[Incarnation] = member.Incarnation.ToString();
         if (pod)
         {
-            labels[Role] = member.Role.ToString().ToLowerInvariant();
+            labels[Role] = RoleValue(member, serving);
+            if (serving && member.Tier != MemberTier.Sentinel) labels[Serving] = "true";
             labels[Component] = member.Tier == MemberTier.Sentinel ? "sentinel" : "data";
         }
         return labels;
