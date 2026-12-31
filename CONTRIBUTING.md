@@ -93,13 +93,19 @@ KUBEBUILDER_ASSETS=/path/to/assets dotnet test Tests/ValkeyCube.Tests.csproj --f
 
 ### Kind
 
-Install Docker, `kind` and `kubectl` to run the [end-to-end workflow](.github/workflows/test-e2e.yml) locally.
+To run the [end-to-end workflow](.github/workflows/test-e2e.yml) locally, install Docker with Buildx, `kind`, `kubectl` and Helm 3 alongside Bash, GNU Make and the .NET 11 SDK.
 
 ```sh
 make test-e2e
 ```
 
-Make sets `CUBEBUILDER_E2E=true` and reuses the `valkey-cube-test-e2e` cluster if it exists. Otherwise it creates the cluster and deletes it on exit. Set `KIND_CLUSTER` to choose a different name. [E2eTests](Tests/E2eTests.cs) checks connectivity with `kubectl cluster-info`. It does not deploy the operator.
+`hack/test-e2e.sh` chooses a unique `KIND_CLUSTER` name and creates a fresh cluster with a temporary kubeconfig. It never reuses an existing cluster. On exit it removes the cluster, temporary files and local manager and Valkey image tags.
+
+The script runs `helm lint --strict`, checks the generated CRDs with a server-side dry run and installs the [Helm chart](dist/chart/) with cert-manager disabled. It waits for CRD establishment and the manager rollout, then creates `ValkeyCluster/smoke` with TLS disabled.
+
+Valkey runs with `ulimit -n 1024` and `spec.config.maxclients` unset. [E2eTests](Tests/E2eTests.cs) waits up to five minutes for the `Ready` condition and checks that `status.phase` is `Ready` and `status.readyShards` is `3`.
+
+Set `KIND_NODE_IMAGE` to override the Kind node image or `VALKEY_IMAGE` to change the Valkey base image (default `valkey/valkey:9.2.2`). Use `KIND`, `KUBECTL` and `DOTNET` to override executable paths.
 
 ## Preview the documentation
 
