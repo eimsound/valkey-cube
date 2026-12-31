@@ -307,8 +307,7 @@ namespace ValkeyCube.Api.V1alpha1
             if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
             target.Shards = this.Shards;
             target.ReplicasPerShard = this.ReplicasPerShard;
-            target.ReadReplicas = this.ReadReplicas;
-            target.ReaderScaleMode = this.ReaderScaleMode;
+            target.ReadersPerShard = this.ReadersPerShard;
             target.ShardAutoscaling = (this.ShardAutoscaling is null ? null! : this.ShardAutoscaling.DeepCopy());
             target.Pod = (this.Pod is null ? null! : this.Pod.DeepCopy());
             target.Storage = (this.Storage is null ? null! : this.Storage.DeepCopy());
@@ -341,9 +340,11 @@ namespace ValkeyCube.Api.V1alpha1
             target.Phase = this.Phase;
             target.CurrentShards = this.CurrentShards;
             target.ReadyShards = this.ReadyShards;
-            target.ReadReplicas = this.ReadReplicas;
-            target.ReadyReadReplicas = this.ReadyReadReplicas;
-            target.ReaderSelector = this.ReaderSelector;
+            target.DesiredReaders = this.DesiredReaders;
+            target.CurrentReaders = this.CurrentReaders;
+            target.ReadyReaders = this.ReadyReaders;
+            target.ShardsWithReadyReaders = this.ShardsWithReadyReaders;
+            target.ReaderCoverage = (this.ReaderCoverage is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyShardReaderStatus>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyShardReaderStatus, global::ValkeyCube.Api.V1alpha1.ValkeyShardReaderStatus>(this.ReaderCoverage, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.NextShardId = this.NextShardId;
             target.NextMemberId = this.NextMemberId;
             target.CompletedRestoreUid = this.CompletedRestoreUid;
@@ -931,7 +932,6 @@ namespace ValkeyCube.Api.V1alpha1
             target.PrimaryName = this.PrimaryName;
             target.DataReplicas = this.DataReplicas;
             target.ReadReplicas = this.ReadReplicas;
-            target.ReaderScaleMode = this.ReaderScaleMode;
             target.SentinelReplicas = this.SentinelReplicas;
             target.Quorum = this.Quorum;
             target.DownAfterMilliseconds = this.DownAfterMilliseconds;
@@ -1037,6 +1037,28 @@ namespace ValkeyCube.Api.V1alpha1
         public ValkeyShardAutoscalingSpec DeepCopy()
         {
             var copy = new ValkeyShardAutoscalingSpec();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
+    partial class ValkeyShardReaderStatus : global::KubeMachinery.Schema.IDeepCopyable<ValkeyShardReaderStatus>
+    {
+        public void DeepCopyInto(ValkeyShardReaderStatus target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.ShardId = this.ShardId;
+            target.DesiredReaders = this.DesiredReaders;
+            target.CurrentReaders = this.CurrentReaders;
+            target.ReadyReaders = this.ReadyReaders;
+        }
+
+        public ValkeyShardReaderStatus DeepCopy()
+        {
+            var copy = new ValkeyShardReaderStatus();
             DeepCopyInto(copy);
             return copy;
         }
@@ -1245,7 +1267,6 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::KubeMachinery.Schema.CustomResourceList<global::ValkeyCube.Api.V1alpha1.ValkeyUser>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.Dictionary<global::ValkeyCube.Workloads.MemberTier, string>))]
-    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.Dictionary<int, int>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.Dictionary<string, byte[]>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.Dictionary<string, decimal>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.Dictionary<string, global::System.Text.Json.Nodes.JsonNode>))]
@@ -1262,6 +1283,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<global::System.ValueTuple<string, bool>>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<global::System.ValueTuple<string, string, string>>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<int>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<int?>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<string>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.ICollection<string>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IDictionary<string, byte[]>))]
@@ -1318,6 +1340,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyRestore>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyShardReaderStatus>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyUser>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyUserSpec>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::k8s.Models.V1Condition>))]
@@ -1338,6 +1361,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Text.Json.Nodes.JsonArray))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Text.Json.Nodes.JsonNode[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Text.Json.Nodes.JsonObject))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.ValueTuple<string, string>[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.SecretKeyReference))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackup))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyBackupDestinationSpec))]
@@ -1381,6 +1405,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeySentinel[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyServiceMonitorSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyShardAutoscalingSpec))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyShardReaderStatus))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyStorageSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyTargetReference))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyTlsSpec))]

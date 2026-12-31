@@ -282,9 +282,9 @@ public sealed class TopologyTests
     public async Task SnapshotDetachesMigrationEvidenceAndSeparatesExtraMembers()
     {
         var f = new ObservationFixture();
-        f.Add(new(MemberRole.Reader, 8, 1), Ip(8));
-        f.Add(new(MemberRole.Reader, 9, 1), Ip(9));
-        f.Cluster.Spec!.ReadReplicas = 1;
+        f.Add(new(MemberRole.Reader, 8, 1, 0), Ip(8));
+        f.Add(new(MemberRole.Reader, 9, 1, 0), Ip(9));
+        f.Cluster.Spec!.ReadersPerShard = 1;
         var fields = new Dictionary<string, string> { ["state"] = "running" };
         SlotRange[] slots = [new(4, 7)];
         var task = new SlotMigration("task", "import", slots, "id0", "id2", "running", null, fields);

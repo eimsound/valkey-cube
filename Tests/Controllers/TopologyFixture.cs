@@ -97,32 +97,22 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal Task<V1Secret> Acl() => Client.GetAsync<V1Secret>(new("ns", Target.Names.Acl));
     internal Task<ReconcileResult> Turn() => Controller.ReconcileAsync(new(Key));
 
-    internal static async Task ScaleReaders(InMemoryFakeClient client, WorkloadTarget target, string mode, int count)
+    internal static async Task ScaleReaders(InMemoryFakeClient client, WorkloadTarget target, int count)
     {
-        async Task Update<T>(T root) where T : class, k8s.IKubernetesObject<V1ObjectMeta>
-        {
-            await client.UpdateAsync(root);
-            if (mode == ValkeyReaderScaleModes.Fixed) return;
-            var scale = client.SubResource("scale");
-            var desired = await scale.GetAsync<T, V1Scale>(root);
-            desired.Spec.Replicas = count;
-            await scale.UpdateAsync(root, desired, new() { FieldManager = "kube-controller-manager" });
-        }
-
         var key = new NamespacedName(target.Namespace, target.Names.Name);
         if (target.Names.IsCluster)
         {
             var root = await client.GetAsync<ValkeyCluster>(key);
-            root.Spec!.ReaderScaleMode = mode;
-            if (mode == ValkeyReaderScaleModes.Fixed) root.Spec.ReadReplicas = count;
-            await Update(root);
+            root.Spec!.ReadersPerShard = count;
+            await client.UpdateAsync(root);
         }
         else
         {
             var root = await client.GetAsync<ValkeySentinel>(key);
-            root.Spec!.ReaderScaleMode = mode;
-            if (mode == ValkeyReaderScaleModes.Fixed) root.Spec.ReadReplicas = count;
-            await Update(root);
+            var scale = client.SubResource("scale");
+            var desired = await scale.GetAsync<ValkeySentinel, V1Scale>(root);
+            desired.Spec.Replicas = count;
+            await scale.UpdateAsync(root, desired, new() { FieldManager = "kube-controller-manager" });
         }
     }
 

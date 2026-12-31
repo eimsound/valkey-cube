@@ -25,6 +25,9 @@ namespace ValkeyCube.Api.V1alpha1;
 /// Defines the desired state of a sharded <see cref="ValkeyCluster"/> (Valkey 9.2+).
 /// </summary>
 [KubebuilderXValidation(
+    Rule = "self.shards > 0 && self.readersPerShard <= 2048 / self.shards - 1 - self.replicasPerShard",
+    Message = "shards * (1 + replicasPerShard + readersPerShard) must not exceed 2048")]
+[KubebuilderXValidation(
     Rule = "!has(oldSelf.bootstrap) && !has(self.bootstrap) || (has(oldSelf.bootstrap) && has(self.bootstrap) && self.bootstrap == oldSelf.bootstrap)",
     Message = "bootstrap is immutable after creation")]
 public sealed partial class ValkeyClusterSpec
@@ -38,7 +41,7 @@ public sealed partial class ValkeyClusterSpec
     public int Shards { get; set; } = 3;
 
     /// <summary>
-    /// Core promotable HA replicas per shard (never managed by HPA /scale).
+    /// Core promotable HA replicas per shard.
     /// </summary>
     [JsonPropertyName("replicasPerShard")]
     [KubebuilderDefault(1)]
@@ -46,17 +49,17 @@ public sealed partial class ValkeyClusterSpec
     public int ReplicasPerShard { get; set; } = 1;
 
     /// <summary>
-    /// Total elastic read-only replica Pods across the cluster (non-promotable; mapped to /scale).
+    /// Number of non-promotable read-only replicas on each shard.
     /// </summary>
-    [JsonPropertyName("readReplicas")]
+    [JsonPropertyName("readersPerShard")]
     [KubebuilderDefault(0)]
-    [KubebuilderValidation(Minimum = 0, Maximum = 200)]
-    public int ReadReplicas { get; set; }
+    [KubebuilderValidation(Minimum = 0)]
+    public int ReadersPerShard { get; set; }
 
-    [JsonPropertyName("readerScaleMode")]
-    [KubebuilderDefault(ValkeyReaderScaleModes.Fixed)]
-    [KubebuilderValidation(EnumValues = [ValkeyReaderScaleModes.Fixed, ValkeyReaderScaleModes.HpaDelegated])]
-    public string ReaderScaleMode { get; set; } = ValkeyReaderScaleModes.Fixed;
+    internal bool FitsMemberLimit(int shards) =>
+        shards > 0 && ReadersPerShard <= 2048L / shards - 1 - ReplicasPerShard;
+
+    internal int DesiredReaders() => checked(Shards * ReadersPerShard);
 
     [JsonPropertyName("shardAutoscaling")]
     public ValkeyShardAutoscalingSpec? ShardAutoscaling { get; set; }
@@ -100,6 +103,22 @@ public sealed partial class ValkeyClusterSpec
     public Dictionary<string, string>? Config { get; set; }
 }
 
+public sealed partial class ValkeyShardReaderStatus
+{
+    [JsonPropertyName("shardId")]
+    [KubebuilderValidation(Required = true)]
+    public int ShardId { get; set; }
+
+    [JsonPropertyName("desiredReaders")]
+    public int DesiredReaders { get; set; }
+
+    [JsonPropertyName("currentReaders")]
+    public int CurrentReaders { get; set; }
+
+    [JsonPropertyName("readyReaders")]
+    public int ReadyReaders { get; set; }
+}
+
 /// <summary>
 /// Defines the observed state of <see cref="ValkeyCluster"/>. All fields are nullable for SSA partial status patches.
 /// </summary>
@@ -119,20 +138,26 @@ public sealed partial class ValkeyClusterStatus
     public int? ReadyShards { get; set; }
 
     /// <summary>
-    /// Current non-terminating elastic reader Pods (mapped to /scale statusReplicasPath).
+    /// Total requested Readers across all desired shards.
     /// </summary>
-    [JsonPropertyName("readReplicas")]
-    public int? ReadReplicas { get; set; }
+    [JsonPropertyName("desiredReaders")]
+    public int? DesiredReaders { get; set; }
 
-    [JsonPropertyName("readyReadReplicas")]
-    public int? ReadyReadReplicas { get; set; }
+    /// <summary>Non-terminating Reader Pods, including those pending removal.</summary>
+    [JsonPropertyName("currentReaders")]
+    public int? CurrentReaders { get; set; }
 
-    /// <summary>
-    /// Serialized label selector matching elastic reader Pods only (mapped to /scale labelSelectorPath).
-    /// </summary>
-    [JsonPropertyName("readerSelector")]
-    [KubebuilderValidation(MaxLength = 256)]
-    public string? ReaderSelector { get; set; }
+    /// <summary>Retained Readers verified to follow their own shard primary.</summary>
+    [JsonPropertyName("readyReaders")]
+    public int? ReadyReaders { get; set; }
+
+    /// <summary>Desired shards with at least one ready Reader.</summary>
+    [JsonPropertyName("shardsWithReadyReaders")]
+    public int? ShardsWithReadyReaders { get; set; }
+
+    [JsonPropertyName("readerCoverage")]
+    [KubebuilderValidation(ListType = "map", ListMapKeys = ["shardId"], MaxItems = 2048)]
+    public List<ValkeyShardReaderStatus>? ReaderCoverage { get; set; }
 
     [JsonPropertyName("nextShardId")]
     public int? NextShardId { get; set; }
@@ -175,13 +200,10 @@ public sealed partial class ValkeyClusterStatus
     ShortNames = ["vkc"],
     Scope = ResourceScope.Namespaced)]
 [KubebuilderSubresourceStatus]
-[KubebuilderSubresourceScale(
-    SpecReplicasPath = ".spec.readReplicas",
-    StatusReplicasPath = ".status.readReplicas",
-    LabelSelectorPath = ".status.readerSelector")]
 [KubebuilderPrintColumn(Name = "Shards", Type = "integer", JsonPath = ".spec.shards")]
 [KubebuilderPrintColumn(Name = "Replicas", Type = "integer", JsonPath = ".spec.replicasPerShard")]
-[KubebuilderPrintColumn(Name = "Readers", Type = "integer", JsonPath = ".status.readReplicas")]
+[KubebuilderPrintColumn(Name = "ReadersPerShard", Type = "integer", JsonPath = ".spec.readersPerShard")]
+[KubebuilderPrintColumn(Name = "Readers", Type = "integer", JsonPath = ".status.currentReaders")]
 [KubebuilderPrintColumn(Name = "Phase", Type = "string", JsonPath = ".status.phase")]
 [KubebuilderPrintColumn(Name = "Age", Type = "date", JsonPath = ".metadata.creationTimestamp")]
 public partial class ValkeyCluster : CustomResource<ValkeyClusterSpec, ValkeyClusterStatus>

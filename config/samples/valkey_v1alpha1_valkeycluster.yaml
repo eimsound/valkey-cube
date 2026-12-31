@@ -5,7 +5,7 @@ metadata:
 spec:
   shards: 3
   replicasPerShard: 1
-  readReplicas: 0
+  readersPerShard: 0
   pod:
     image: valkey/valkey:9.2.2
   storage:

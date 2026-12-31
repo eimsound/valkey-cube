@@ -61,9 +61,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public static ValkeyClusterApplyConfiguration ExtractStatus(global::ValkeyCube.Api.V1alpha1.ValkeyCluster resource, string fieldManager) =>
             ExtractFrom(resource, fieldManager, "status");
 
-        public static ValkeyClusterApplyConfiguration ExtractScale(global::ValkeyCube.Api.V1alpha1.ValkeyCluster resource, string fieldManager) =>
-            ExtractFrom(resource, fieldManager, "scale");
-
         public static ValkeyClusterApplyConfiguration ExtractFrom(global::ValkeyCube.Api.V1alpha1.ValkeyCluster resource, string fieldManager, string subresource)
         {
             global::System.ArgumentNullException.ThrowIfNull(resource);
@@ -85,9 +82,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
 
         public static ValkeyClusterApplyConfiguration ExtractStatus(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager) =>
             ExtractFrom(resource, fieldManager, "status");
-
-        public static ValkeyClusterApplyConfiguration ExtractScale(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager) =>
-            ExtractFrom(resource, fieldManager, "scale");
 
         public static ValkeyClusterApplyConfiguration ExtractFrom(global::KubeMachinery.Schema.UnstructuredObject resource, string fieldManager, string subresource)
         {

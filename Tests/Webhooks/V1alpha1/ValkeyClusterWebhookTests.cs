@@ -39,6 +39,40 @@ public sealed class ValkeyClusterWebhookTests
         }
     };
 
+    [Theory]
+    [InlineData(3, 1, -1, false)]
+    [InlineData(1000, 1, 0, true)]
+    [InlineData(1000, 2, 0, false)]
+    [InlineData(3, 1, 680, true)]
+    [InlineData(3, 1, 681, false)]
+    [InlineData(4, 5, 506, true)]
+    [InlineData(4, 5, 507, false)]
+    [InlineData(512, 3, 0, true)]
+    [InlineData(512, 3, 1, false)]
+    [InlineData(3, 1, int.MaxValue, false)]
+    [InlineData(int.MaxValue, int.MaxValue, int.MaxValue, false)]
+    [InlineData(0, 1, 0, false)]
+    public async Task CreateAndUpdateEnforceMemberBudget(int shards, int replicas, int readers, bool valid)
+    {
+        var webhook = new ValkeyClusterWebhook();
+        var obj = CreateValidCluster();
+        obj.Spec.Placement.StrictZoneQuorum = false;
+        obj.Spec.Shards = shards;
+        obj.Spec.ReplicasPerShard = replicas;
+        obj.Spec.ReadersPerShard = readers;
+        if (valid)
+        {
+            Assert.Null(await webhook.ValidateCreateAsync(obj));
+            Assert.Null(await webhook.ValidateUpdateAsync(CreateValidCluster(), obj));
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(obj));
+            Assert.Contains(shards == 0 ? "spec.shards" : readers < 0 ? "spec.readersPerShard" : "2048", error.Message);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateUpdateAsync(CreateValidCluster(), obj));
+        }
+    }
+
     [Fact]
     public async Task ValidateCreateAsync_ValidCluster_Succeeds()
     {

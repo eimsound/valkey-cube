@@ -62,11 +62,6 @@ public sealed partial class ValkeySentinelSpec
     [KubebuilderValidation(Minimum = 0, Maximum = 100)]
     public int ReadReplicas { get; set; }
 
-    [JsonPropertyName("readerScaleMode")]
-    [KubebuilderDefault(ValkeyReaderScaleModes.Fixed)]
-    [KubebuilderValidation(EnumValues = [ValkeyReaderScaleModes.Fixed, ValkeyReaderScaleModes.HpaDelegated])]
-    public string ReaderScaleMode { get; set; } = ValkeyReaderScaleModes.Fixed;
-
     /// <summary>
     /// Number of Sentinel voter Pods (must be odd, minimum 3).
     /// </summary>

@@ -41,7 +41,7 @@ public sealed class TopologyStatusTests
     public async Task FirstReadyWaitsForReadEndpointPublication(bool cluster, int readers)
     {
         using var f = new TopologyFixture(cluster);
-        if (readers > 0) await TopologyFixture.ScaleReaders(f.Client, f.Target, ValkeyReaderScaleModes.Fixed, readers);
+        if (readers > 0) await TopologyFixture.ScaleReaders(f.Client, f.Target, readers);
         if (!cluster)
         {
             var root = await f.Sentinel();

@@ -23,7 +23,10 @@ spec:
     - jsonPath: .spec.replicasPerShard
       name: Replicas
       type: integer
-    - jsonPath: .status.readReplicas
+    - jsonPath: .spec.readersPerShard
+      name: ReadersPerShard
+      type: integer
+    - jsonPath: .status.currentReaders
       name: Readers
       type: integer
     - jsonPath: .status.phase
@@ -291,22 +294,15 @@ spec:
                         type: object
                     type: object
                 type: object
-              readReplicas:
+              readersPerShard:
                 default: 0
-                description: Total elastic read-only replica Pods across the cluster (non-promotable; mapped to /scale).
+                description: Number of non-promotable read-only replicas on each shard.
                 format: int32
-                maximum: 200
                 minimum: 0
                 type: integer
-              readerScaleMode:
-                default: Fixed
-                enum:
-                - Fixed
-                - HpaDelegated
-                type: string
               replicasPerShard:
                 default: 1
-                description: Core promotable HA replicas per shard (never managed by HPA /scale).
+                description: Core promotable HA replicas per shard.
                 format: int32
                 maximum: 5
                 minimum: 1
@@ -476,6 +472,8 @@ spec:
                 type: object
             type: object
             x-kubernetes-validations:
+            - message: 'shards * (1 + replicasPerShard + readersPerShard) must not exceed 2048'
+              rule: 'self.shards > 0 && self.readersPerShard <= 2048 / self.shards - 1 - self.replicasPerShard'
             - message: bootstrap is immutable after creation
               rule: '!has(oldSelf.bootstrap) && !has(self.bootstrap) || (has(oldSelf.bootstrap) && has(self.bootstrap) && self.bootstrap == oldSelf.bootstrap)'
           status:
@@ -513,7 +511,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              currentReaders:
+                description: 'Non-terminating Reader Pods, including those pending removal.'
+                format: int32
+                type: integer
               currentShards:
+                format: int32
+                type: integer
+              desiredReaders:
+                description: Total requested Readers across all desired shards.
                 format: int32
                 type: integer
               members:
@@ -676,18 +682,41 @@ spec:
                 - RecoveryRequired
                 - Terminating
                 type: string
-              readReplicas:
-                description: Current non-terminating elastic reader Pods (mapped to /scale statusReplicasPath).
-                format: int32
-                type: integer
-              readerSelector:
-                description: Serialized label selector matching elastic reader Pods only (mapped to /scale labelSelectorPath).
-                maxLength: 256
-                type: string
-              readyReadReplicas:
+              readerCoverage:
+                items:
+                  properties:
+                    currentReaders:
+                      format: int32
+                      type: integer
+                    desiredReaders:
+                      format: int32
+                      type: integer
+                    readyReaders:
+                      format: int32
+                      type: integer
+                    shardId:
+                      format: int32
+                      type: integer
+                  required:
+                  - currentReaders
+                  - desiredReaders
+                  - readyReaders
+                  - shardId
+                  type: object
+                maxItems: 2048
+                type: array
+                x-kubernetes-list-map-keys:
+                - shardId
+                x-kubernetes-list-type: map
+              readyReaders:
+                description: Retained Readers verified to follow their own shard primary.
                 format: int32
                 type: integer
               readyShards:
+                format: int32
+                type: integer
+              shardsWithReadyReaders:
+                description: Desired shards with at least one ready Reader.
                 format: int32
                 type: integer
               topologyRetries:
@@ -782,8 +811,4 @@ spec:
     served: true
     storage: true
     subresources:
-      scale:
-        labelSelectorPath: .status.readerSelector
-        specReplicasPath: .spec.readReplicas
-        statusReplicasPath: .status.readReplicas
       status: {}

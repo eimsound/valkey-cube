@@ -55,11 +55,9 @@ public class EndpointProjectionTests
     }
 
     [Theory]
-    [InlineData(true, ValkeyReaderScaleModes.Fixed)]
-    [InlineData(true, ValkeyReaderScaleModes.HpaDelegated)]
-    [InlineData(false, ValkeyReaderScaleModes.Fixed)]
-    [InlineData(false, ValkeyReaderScaleModes.HpaDelegated)]
-    public async Task ScaleThroughZeroRequiresObservedOverlapAndRepairsSelectorDrift(bool cluster, string mode)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScaleThroughZeroRequiresObservedOverlapAndRepairsSelectorDrift(bool cluster)
     {
         using var f = new TopologyFixture(cluster);
         await f.Bootstrap();
@@ -76,7 +74,7 @@ public class EndpointProjectionTests
         var service = f.Target.Names.Read;
         var initial = await Endpoints(f, service);
         Assert.Equal(cluster ? 3 : 2, initial.Length);
-        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 2);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, cluster ? 1 : 2);
         await f.Turn();
         Assert.Equal(initial, await Endpoints(f, service));
         Assert.Equal("AwaitingReader", await Reason("ReadServiceAvailable"));
@@ -84,6 +82,7 @@ public class EndpointProjectionTests
         Assert.Equal(initial, await Endpoints(f, service));
         await f.ReadyPods();
         f.Unreachable.Add(7);
+        if (cluster) f.Unreachable.Add(8);
         await f.Turn();
         Assert.Equal(initial, await Endpoints(f, service));
         var first = Assert.Single(await ServingReaders());
@@ -94,7 +93,7 @@ public class EndpointProjectionTests
         f.Unreachable.Clear();
         await f.Turn();
         var readers = await ServingReaders();
-        Assert.Equal(2, readers.Length);
+        Assert.Equal(cluster ? 3 : 2, readers.Length);
         Assert.Equal(readers, await Endpoints(f, service));
 
         async Task AwaitingPublication()
@@ -111,7 +110,7 @@ public class EndpointProjectionTests
 
         // With no selectable destination, preserve only the verified old route.
         f.Unreachable.UnionWith(cluster ? [1, 3, 5] : [1, 2]);
-        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, 0);
         await f.Turn();
         Assert.Equal(readers, await Endpoints(f, service));
         Assert.Equal("AwaitingCoreReplica", await Reason("ReadServiceAvailable"));
@@ -127,7 +126,7 @@ public class EndpointProjectionTests
         await AwaitingPublication();
         Assert.Equal(readers, await ServingReaders());
         await ReadEndpointSlices.Sync(f.Client, service);
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i <= readers.Length; i++)
         {
             await f.Turn();
             Assert.Equal(initial, await Endpoints(f, service));
@@ -143,24 +142,22 @@ public class EndpointProjectionTests
     }
 
     [Theory]
-    [InlineData(true, ValkeyReaderScaleModes.Fixed)]
-    [InlineData(true, ValkeyReaderScaleModes.HpaDelegated)]
-    [InlineData(false, ValkeyReaderScaleModes.Fixed)]
-    [InlineData(false, ValkeyReaderScaleModes.HpaDelegated)]
-    public async Task ConflictingClaimsWithdrawBothServicesAndBlockReaderRetirement(bool cluster, string mode)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConflictingClaimsWithdrawBothServicesAndBlockReaderRetirement(bool cluster)
     {
         using var f = new TopologyFixture(cluster);
         await f.Bootstrap();
-        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 2);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, cluster ? 1 : 2);
         await f.Turn();
         await f.ReadyPods();
         await f.Turn();
         await f.Turn();
         var names = f.Target.Names;
         var readers = await Endpoints(f, names.Read);
-        Assert.Equal(2, readers.Length);
+        Assert.Equal(cluster ? 3 : 2, readers.Length);
         var commands = f.Wire.Sent.ToArray();
-        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, 0);
         f.SplitVotes = true;
         f.ClusterView = (_, view) =>
         {

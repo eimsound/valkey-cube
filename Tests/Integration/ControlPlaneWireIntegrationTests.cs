@@ -126,10 +126,15 @@ public sealed class ControlPlaneWireIntegrationTests
             await Review(sample);
             var update = sample.DeepClone().AsObject();
             if (kind == "ValkeyUser") update["spec"]!["enabled"] = false;
-            else update["spec"]!["readReplicas"] = 2;
+            else update["spec"]![kind == "ValkeyCluster" ? "readersPerShard" : "readReplicas"] = 2;
             await Review(update, old: sample);
         }
         var cluster = Sample("ValkeyCluster");
+        cluster["spec"]!["readersPerShard"] = 680;
+        await Review(cluster);
+        cluster["spec"]!["readersPerShard"] = 681;
+        await Review(cluster, "2048", Sample("ValkeyCluster"));
+        cluster = Sample("ValkeyCluster");
         cluster["spec"]!["pod"]!["image"] = "redis:7.2";
         await Review(cluster, "Redis images");
         cluster = Sample("ValkeyCluster");
@@ -155,12 +160,11 @@ public sealed class ControlPlaneWireIntegrationTests
     }
 
     [Fact]
-    public async Task FiveManagersShareTheClusterAndRespectShardConflicts()
+    public async Task FourManagersShareTheClusterAndRespectShardConflicts()
     {
         using var f = new TopologyFixture(spec: new()
         {
             Tls = new() { Enabled = false },
-            ReaderScaleMode = ValkeyReaderScaleModes.HpaDelegated,
             ShardAutoscaling = new() { Enabled = true, ScaleOutStabilizationSeconds = 60 }
         })
         { Used = 95 };
@@ -194,13 +198,7 @@ public sealed class ControlPlaneWireIntegrationTests
         f.Clock.Advance(2);
         await f.Turn();
         Assert.Contains(f.Events.Events, e => e.Reason == "ShardAutoscaled");
-        var scale = client.SubResource("scale");
-        db = await f.Cluster();
-        var hpa = await scale.GetAsync<ValkeyCluster, V1Scale>(db);
-        Assert.Equal(0, hpa.Status.Replicas);
-        Assert.Equal(WorkloadLabels.FormatReaderSelector("ValkeyCluster", "db"), hpa.Status.Selector);
-        hpa.Spec.Replicas = 3;
-        await scale.UpdateAsync(db, hpa, new() { FieldManager = "kube-controller-manager" });
+        git.WithReadersPerShard(3);
         Task ApplyShards(int count) => client.ApplyAsync(
             ValkeyClusterApplyConfiguration.Create("db", "ns").WithSpec(ValkeyClusterSpecApplyConfiguration.Create().WithShards(count)),
             new() { FieldManager = FieldManagers.ShardAutoscaler, Force = false });
@@ -208,14 +206,14 @@ public sealed class ControlPlaneWireIntegrationTests
         await Task.WhenAll(ApplyGit(), ApplyShards(5));
         db = await f.Cluster();
         Assert.Equal(5, db.Spec!.Shards);
-        Assert.Equal(3, db.Spec.ReadReplicas);
+        Assert.Equal(3, db.Spec.ReadersPerShard);
         git.WithShards(5);
         await ApplyGit();
         var conflict = await Assert.ThrowsAnyAsync<Exception>(() => ApplyShards(6));
         Assert.Equal(HttpStatusCode.Conflict, KubeErrorHelper.GetStatusCode(conflict));
         db = await f.Cluster();
         Assert.Equal(5, db.Spec!.Shards);
-        Assert.Equal(3, db.Spec.ReadReplicas);
+        Assert.Equal(3, db.Spec.ReadersPerShard);
         Assert.Equal("0", db.Spec.Config!["timeout"]);
         Assert.Equal("valkey/valkey:9.2.2", db.Spec.Pod.Image);
         Assert.Equal(op.Id, db.Status!.Operation!.Id);
@@ -223,13 +221,13 @@ public sealed class ControlPlaneWireIntegrationTests
         Assert.Equal(6, db.Status.Members!.Count);
         Assert.Equal(3, db.Status.CurrentShards);
         Assert.Equal(3, db.Status.ReadyShards);
-        Assert.Equal(0, db.Status.ReadReplicas);
-        Assert.Equal(0, db.Status.ReadyReadReplicas);
+        Assert.Equal(0, db.Status.CurrentReaders);
+        Assert.Equal(0, db.Status.ReadyReaders);
         Assert.NotNull(db.Status.ObservedGeneration);
         Assert.NotNull(db.Status.NextShardId);
         Assert.NotNull(db.Status.NextMemberId);
         Assert.NotEmpty(db.Status.Conditions!);
-        foreach (var manager in new[] { "argocd-controller", "kube-controller-manager", FieldManagers.ShardAutoscaler,
+        foreach (var manager in new[] { "argocd-controller", FieldManagers.ShardAutoscaler,
                      FieldManagers.OperationExecutor, FieldManagers.ClusterController })
             Assert.Contains(db.Metadata.ManagedFields, field => field.Manager == manager);
     }

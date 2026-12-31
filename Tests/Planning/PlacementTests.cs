@@ -41,9 +41,9 @@ public class PlacementTests
     public void ConcentratedPrimariesUseOneGuardedSwitchEvenWithColocatedReaders(bool preferFirstHost)
     {
         var spec = HostnamePlacement();
-        spec.ReadReplicas = 2;
+        spec.ReadersPerShard = 2;
         if (preferFirstHost) spec.Placement.PreferredZones = ["node1"];
-        var view = Cluster(readers: 2, edit: OnHost);
+        var view = Cluster(readers: 6, edit: OnHost);
         var target = view.Shards[1].Members[1];
         var policy = new PlanningPolicyContext { HealthHistory = [new(target.Name, Now.AddMinutes(-5), true)] };
         Blocked(Plan(view, spec), Stabilizing);
@@ -54,7 +54,7 @@ public class PlacementTests
         Assert.Equal(target.Name, step.TargetReplicaMember);
         Assert.Equal(view.Shards[1].Members[0].Name, step.CurrentPrimaryMember);
         Assert.Equal(10, step.ExpectedEpoch);
-        var balanced = Cluster(readers: 2, edit: OnHost, promotedShard: 1);
+        var balanced = Cluster(readers: 6, edit: OnHost, promotedShard: 1);
         var stableFormerPrimary = new PlanningPolicyContext { HealthHistory = [new(step.CurrentPrimaryMember, Now.AddMinutes(-5), true)] };
         Assert.IsType<PlanDecision.NoOp>(Plan(balanced, spec, stableFormerPrimary));
         spec.Placement.Failback.Enabled = false;

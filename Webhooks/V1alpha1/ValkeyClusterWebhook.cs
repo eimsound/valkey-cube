@@ -112,9 +112,14 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
             throw new InvalidOperationException("spec.replicasPerShard must be at least 1 for HA failover.");
         }
 
-        if (obj.Spec.ReadReplicas < 0)
+        if (obj.Spec.ReadersPerShard < 0)
         {
-            throw new InvalidOperationException("spec.readReplicas must be non-negative.");
+            throw new InvalidOperationException("spec.readersPerShard must be non-negative.");
+        }
+
+        if (!obj.Spec.FitsMemberLimit(obj.Spec.Shards))
+        {
+            throw new InvalidOperationException("spec.shards * (1 + replicasPerShard + readersPerShard) must not exceed 2048.");
         }
 
         ValkeyAdmissionRules.ValidateWorkloadLabels(obj.Metadata?.Labels, obj.Spec.Pod, obj.Spec.Metrics);

@@ -337,12 +337,6 @@ spec:
                 maximum: 100
                 minimum: 0
                 type: integer
-              readerScaleMode:
-                default: Fixed
-                enum:
-                - Fixed
-                - HpaDelegated
-                type: string
               sentinelConfig:
                 additionalProperties:
                   type: string

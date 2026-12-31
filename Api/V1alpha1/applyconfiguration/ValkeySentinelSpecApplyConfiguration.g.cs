@@ -44,9 +44,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("readReplicas")]
         public int? ReadReplicas { get; set; }
 
-        [global::System.Text.Json.Serialization.JsonPropertyName("readerScaleMode")]
-        public string? ReaderScaleMode { get; set; }
-
         /// <summary>
         /// Number of Sentinel voter Pods (must be odd, minimum 3).
         /// </summary>
@@ -134,12 +131,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeySentinelSpecApplyConfiguration WithReadReplicas(int? value)
         {
             ReadReplicas = value;
-            return this;
-        }
-
-        public ValkeySentinelSpecApplyConfiguration WithReaderScaleMode(string? value)
-        {
-            ReaderScaleMode = value;
             return this;
         }
 

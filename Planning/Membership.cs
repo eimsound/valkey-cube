@@ -84,19 +84,17 @@ internal sealed partial class Planner
             }
         }
 
-        var pool = all.Where(m => m.Tier == MemberTier.Reader &&
-            (ct == null || m.ShardId is int shard && shards.Contains(shard))).Take(readers).ToArray();
-        var loads = shards.ToDictionary(s => s, _ => 0);
-        for (int i = 0; i < readers; i++)
+        int perShard = cluster?.ReadersPerShard ?? sentinel!.ReadReplicas;
+        var partition = ReaderPartition.Select(all, groups.Select(g => g.Shard), perShard);
+        var pool = partition.Retained.ToLookup(m => m.ShardId);
+        foreach (var group in groups)
         {
-            var m = pool.ElementAtOrDefault(i);
-            int? shard = null;
-            if (ct != null)
+            var existing = pool[group.Shard].ToArray();
+            for (int i = 0; i < perShard; i++)
             {
-                shard = m?.ShardId ?? shards.MinBy(s => loads[s]);
-                loads[shard.Value]++;
+                var m = existing.ElementAtOrDefault(i);
+                Include(MemberRole.Reader, group.Shard, m?.MemberId ?? nextMember++, m);
             }
-            Include(MemberRole.Reader, shard, m?.MemberId ?? nextMember++, m);
         }
         var voters = all.Where(m => m.Tier == MemberTier.Sentinel).ToArray();
         for (int i = 0; i < sentinel?.SentinelReplicas; i++)

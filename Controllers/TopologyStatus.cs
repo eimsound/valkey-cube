@@ -105,6 +105,34 @@ internal sealed partial class TopologyReconciler<T>
         return records.OrderBy(m => m.Name, StringComparer.Ordinal).Select(Apply).ToList();
     }
 
+    private static List<ValkeyShardReaderStatusApplyConfiguration> ReaderCoverage(ObservedClusterTopology cluster,
+        ValkeyClusterSpec spec, IReadOnlyList<ValkeyMemberRecordApplyConfiguration> members)
+    {
+        var shards = cluster.Shards.ToDictionary(s => s.ShardId);
+        var desired = members.Where(m => m.Tier == nameof(MemberTier.Core)).Select(m => m.ShardId).OfType<int>().ToHashSet();
+        var retained = cluster.Readers.ToLookup(m => m.ShardId);
+        var current = cluster.Readers.Concat(cluster.Orphans)
+            .Where(m => m.Tier == MemberTier.Reader && Present(m)).ToLookup(m => m.ShardId);
+        var result = new List<ValkeyShardReaderStatusApplyConfiguration>();
+        foreach (var id in desired.Union(current.Select(g => g.Key).OfType<int>()).Order())
+        {
+            var shard = shards.GetValueOrDefault(id);
+            var primary = shard is { Slots.Count: > 0, PrimaryMember: Observation<string>.Known owner }
+                ? shard.Members.SingleOrDefault(m => m.Name == owner.Value) : null;
+            int ready = desired.Contains(id) && primary != null && TopologyHealth.ReadyPrimary(primary) &&
+                primary.Live!.ClusterState == "ok" ? retained[id].Count(m => Ready(m) && TopologyHealth.Ready(m) &&
+                    m.Live!.ClusterState == "ok" && TopologyHealth.Linked(m.Live, primary.PodAddress)) : 0;
+            result.Add(new()
+            {
+                ShardId = id,
+                DesiredReaders = desired.Contains(id) ? spec.ReadersPerShard : 0,
+                CurrentReaders = current[id].Count(),
+                ReadyReaders = ready
+            });
+        }
+        return result;
+    }
+
     private List<ConditionApplyConfiguration> Conditions(V1ObjectMeta meta, List<V1Condition> previous,
         string phase, string reason, string message, List<string> warnings, BootstrapState bootstrap, ExecutionSnapshot? snapshot)
     {
@@ -203,9 +231,17 @@ internal sealed partial class TopologyReconciler<T>
         int nextShard = Math.Max(cs?.NextShardId ?? 0, Math.Max(plan?.NextShardId ?? 0,
             known.Select(m => m.ShardId + 1 ?? 0).DefaultIfEmpty().Max()));
         int Readers(bool ready) => inventory.Count(m => m.Tier == MemberTier.Reader && (ready ? Ready(m) : Present(m)));
-        var readers = snapshot != null ? Readers(false) : cs?.ReadReplicas ?? ss?.ReadReplicas ?? 0;
-        var readyReaders = snapshot != null ? Readers(true) : cs?.ReadyReadReplicas ?? ss?.ReadyReadReplicas ?? 0;
-        var selector = WorkloadLabels.FormatReaderSelector(Kind, meta.Name);
+        var coverage = snapshot?.Cluster is { } observed ? ReaderCoverage(observed, target.Cluster!, members) :
+            cs?.ReaderCoverage?.Select(s => new ValkeyShardReaderStatusApplyConfiguration
+            {
+                ShardId = s.ShardId,
+                DesiredReaders = s.DesiredReaders,
+                CurrentReaders = s.CurrentReaders,
+                ReadyReaders = s.ReadyReaders
+            }).ToList();
+        var readers = snapshot != null ? Readers(false) : cs?.CurrentReaders ?? ss?.ReadReplicas ?? 0;
+        var readyReaders = coverage?.Sum(s => s.ReadyReaders ?? 0) ??
+            (snapshot != null ? Readers(true) : cs?.ReadyReaders ?? ss?.ReadyReadReplicas ?? 0);
         int readyCore = inventory.Count(m => m.Tier == MemberTier.Core && Ready(m));
         int readyVoters = snapshot?.Sentinel?.Voters.Count(Ready) ?? ss?.ReadySentinels ?? 0;
         int readyShards = snapshot?.Cluster?.Shards.Count(s => s.PrimaryMember is Observation<string>.Known &&
@@ -224,9 +260,11 @@ internal sealed partial class TopologyReconciler<T>
             {
                 ObservedGeneration = meta.Generation,
                 Phase = phase,
-                ReadReplicas = readers,
-                ReadyReadReplicas = readyReaders,
-                ReaderSelector = selector,
+                DesiredReaders = target.Cluster.DesiredReaders(),
+                CurrentReaders = readers,
+                ReadyReaders = readyReaders,
+                ShardsWithReadyReaders = coverage?.Count(s => s.ReadyReaders > 0) ?? 0,
+                ReaderCoverage = coverage,
                 Members = members,
                 Conditions = conditions,
                 NextMemberId = nextMember,
@@ -246,7 +284,7 @@ internal sealed partial class TopologyReconciler<T>
                 Phase = phase,
                 ReadReplicas = readers,
                 ReadyReadReplicas = readyReaders,
-                ReaderSelector = selector,
+                ReaderSelector = WorkloadLabels.FormatReaderSelector(Kind, meta.Name),
                 Members = members,
                 Conditions = conditions,
                 NextMemberId = nextMember,
@@ -278,14 +316,15 @@ internal sealed partial class TopologyReconciler<T>
             next.Remove("conditions");
         }
         // SSA preserves map insertion order when a reader or shard is added.
-        if (old["members"] is JsonArray members && next["members"] is JsonArray desiredMembers)
+        foreach (var (field, key) in new[] { ("members", "name"), ("readerCoverage", "shardId") })
         {
-            if (members.Count != desiredMembers.Count) return false;
-            var byName = members.ToDictionary(m => m!["name"]!.GetValue<string>(), StringComparer.Ordinal);
-            if (desiredMembers.Any(m => !JsonNode.DeepEquals(m, byName.GetValueOrDefault(m!["name"]!.GetValue<string>()))))
+            if (old[field] is not JsonArray entries || next[field] is not JsonArray wantedEntries) continue;
+            if (entries.Count != wantedEntries.Count) return false;
+            var byKey = entries.ToDictionary(m => m![key]!.ToString(), StringComparer.Ordinal);
+            if (wantedEntries.Any(m => !JsonNode.DeepEquals(m, byKey.GetValueOrDefault(m![key]!.ToString()))))
                 return false;
-            old.Remove("members");
-            next.Remove("members");
+            old.Remove(field);
+            next.Remove(field);
         }
         return JsonNode.DeepEquals(old, next);
     }

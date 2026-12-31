@@ -23,7 +23,8 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         var reported = voters.Where(TopologyHealth.HealthyVoter).Select(v => v.Live!.Vote!.Master.Host).ToHashSet();
         var core = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Core), spec.DataReplicas + 1, orphans,
             m => m.Live?.Role == ObservedNodeRole.Primary && m.PodAddress != null && reported.Contains(m.PodAddress));
-        var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
+        var (readers, exiting) = ReaderPartition.Select(members, [null], spec.ReadReplicas);
+        orphans.AddRange(exiting);
         pass.Inventory.SeparateRetained(orphans);
         health.Inspect(pass, target, orphans);
         if (core.Length != spec.DataReplicas + 1 || readers.Length != spec.ReadReplicas || voters.Length != spec.SentinelReplicas)

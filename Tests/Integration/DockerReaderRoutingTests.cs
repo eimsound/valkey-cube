@@ -13,18 +13,12 @@ namespace ValkeyCube.Tests.Integration;
 public sealed class DockerReaderRoutingTests
 {
     [DockerFact]
-    public Task ClusterFixed() => Exercise(true, ValkeyReaderScaleModes.Fixed);
+    public Task ClusterPerShard() => Exercise(true);
 
     [DockerFact]
-    public Task ClusterDelegated() => Exercise(true, ValkeyReaderScaleModes.HpaDelegated);
+    public Task SentinelScale() => Exercise(false);
 
-    [DockerFact]
-    public Task SentinelFixed() => Exercise(false, ValkeyReaderScaleModes.Fixed);
-
-    [DockerFact]
-    public Task SentinelDelegated() => Exercise(false, ValkeyReaderScaleModes.HpaDelegated);
-
-    private static async Task Exercise(bool cluster, string mode)
+    private static async Task Exercise(bool cluster)
     {
         await using var f = new DockerRuntime(cluster);
         var target = cluster ? new WorkloadTarget(await f.Cluster()) : new WorkloadTarget(await f.Sentinel());
@@ -51,7 +45,7 @@ public sealed class DockerReaderRoutingTests
             var source = (await Selected(names.Read)).Select(p => p.Metadata.Uid).ToArray();
             var previous = await f.Pods();
             bool switched = false;
-            await TopologyFixture.ScaleReaders(f.Client, target, mode, count);
+            await TopologyFixture.ScaleReaders(f.Client, target, count);
             // Simulate closely spaced watch events during removal and Sentinel rediscovery.
             await f.Until(async () =>
             {
@@ -111,7 +105,7 @@ public sealed class DockerReaderRoutingTests
                 }
                 else
                 {
-                    Assert.Equal(count, selected.Length);
+                    Assert.Equal(cluster ? 3 * count : count, selected.Length);
                     Assert.All(selected, p => Assert.Equal("reader", p.Metadata.Labels[WorkloadLabels.Tier]));
                     if (!cluster)
                     {
@@ -134,8 +128,8 @@ public sealed class DockerReaderRoutingTests
             var before = await f.Pods();
             var readers = before.Where(p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader")
                 .Select(p => p.Metadata.Uid).Order().ToArray();
-            Assert.Equal(2 - count, readers.Length);
-            await TopologyFixture.ScaleReaders(f.Client, target, mode, count);
+            Assert.Equal((2 - count) * (cluster ? 3 : 1), readers.Length);
+            await TopologyFixture.ScaleReaders(f.Client, target, count);
             var unavailable = before.Where(p => cluster
                 ? p.Metadata.Labels[WorkloadLabels.Role] == "primary"
                 : p.Metadata.Labels[WorkloadLabels.Tier] == "sentinel").Take(cluster ? 1 : 2).ToArray();
@@ -163,7 +157,7 @@ public sealed class DockerReaderRoutingTests
             }
             await f.Until(async () => await Phase() == "Ready");
             var selected = await Selected(names.Read);
-            Assert.Equal(2, selected.Length);
+            Assert.Equal(cluster ? 6 : 2, selected.Length);
             Assert.All(selected, p => Assert.Equal("reader", p.Metadata.Labels[WorkloadLabels.Tier]));
         }
     }

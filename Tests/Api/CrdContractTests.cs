@@ -174,6 +174,28 @@ public sealed class CrdContractTests
         Assert.Equal("restoreName", Assert.Single(fields["bootstrap"]!["required"]!.AsArray())!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("valkeyclusters", "readersPerShard")]
+    [InlineData("valkeysentinels", "readReplicas")]
+    public void OnlyOneReaderInputDefaultsToZero(string resource, string input)
+    {
+        var fields = ReadSpecSchema(resource)["properties"]!.AsObject();
+        Assert.Equal(input, Assert.Single(fields.Select(f => f.Key), k => k.StartsWith("read", StringComparison.Ordinal)));
+        Assert.Equal("0", fields[input]!["default"]!.ToString());
+        Assert.Equal("0", fields[input]!["minimum"]!.ToString());
+        Assert.Equal(0, new ValkeyClusterSpec().ReadersPerShard);
+        Assert.Equal(0, new ValkeySentinelSpec().ReadReplicas);
+    }
+
+    [Fact]
+    public void ClusterRolesDoNotGrantScale()
+    {
+        var config = ResolveConfigDirectory();
+        foreach (var path in new[] { Path.Combine(config, "rbac"), Path.Combine(config, "..", "dist", "chart", "templates", "rbac") })
+            foreach (var role in Directory.GetFiles(path, "*.yaml"))
+                Assert.DoesNotContain("valkeyclusters/scale", File.ReadAllText(role), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SentinelCrd_AllowsFullQuorumAndBoundsParallelSyncs()
     {
@@ -199,7 +221,7 @@ public sealed class CrdContractTests
     }
 
     [Fact]
-    public async Task ValkeyCluster_ScaleAndPartialStatusSsa_WorkAgainstGeneratedCrdSchema()
+    public async Task ValkeyCluster_ReaderSpecAndPartialStatusSsa_WorkAgainstGeneratedCrdSchema()
     {
         var crdYaml = await File.ReadAllTextAsync(ResolveCrdPath("valkey.valkey-cube.io_valkeyclusters.yaml"));
         var cluster = new ValkeyCluster
@@ -209,7 +231,7 @@ public sealed class CrdContractTests
             {
                 Shards = 3,
                 ReplicasPerShard = 1,
-                ReadReplicas = 2,
+                ReadersPerShard = 2,
                 Tls = new ValkeyTlsSpec { Enabled = true, SecretName = "prod-tls" }
             }
         };
@@ -221,31 +243,27 @@ public sealed class CrdContractTests
             .Build();
 
         var parent = ValkeyClusterApplyConfiguration.Create("prod-cache", "default");
-        var scale = ScaleApplyConfiguration.Create()
-            .WithSpec(ScaleSpecApplyConfiguration.Create().WithReplicas(4));
-        await client.SubResource("scale").ApplyAsync(
-            parent,
-            scale,
-            new ApplyOptions { FieldManager = "hpa-controller" });
+        await client.ApplyAsync(parent.WithSpec(ValkeyClusterSpecApplyConfiguration.Create().WithReadersPerShard(4)),
+            new ApplyOptions { FieldManager = "argocd-controller", Force = true });
 
         var afterScale = await client.GetAsync<ValkeyCluster>(new NamespacedName("default", "prod-cache"));
-        Assert.Equal(4, afterScale.Spec.ReadReplicas);
+        Assert.Equal(4, afterScale.Spec.ReadersPerShard);
         Assert.Equal(3, afterScale.Spec.Shards);
 
         var partialStatus = ValkeyClusterApplyConfiguration.Create("prod-cache", "default")
             .WithStatus(ValkeyClusterStatusApplyConfiguration.Create()
                 .WithPhase("Ready")
-                .WithReadReplicas(4)
-                .WithReaderSelector("valkey-cube.io/cluster=prod-cache,valkey-cube.io/tier=reader"));
+                .WithDesiredReaders(12)
+                .WithCurrentReaders(4));
         await client.Status().ApplyAsync(
             partialStatus,
             new ApplyOptions { FieldManager = "valkey-cluster-controller" });
 
         var afterStatus = await client.GetAsync<ValkeyCluster>(new NamespacedName("default", "prod-cache"));
         Assert.Equal("Ready", afterStatus.Status?.Phase);
-        Assert.Equal(4, afterStatus.Status?.ReadReplicas);
-        Assert.Equal("valkey-cube.io/cluster=prod-cache,valkey-cube.io/tier=reader", afterStatus.Status?.ReaderSelector);
-        Assert.Equal(4, afterStatus.Spec.ReadReplicas);
+        Assert.Equal(4, afterStatus.Status?.CurrentReaders);
+        Assert.Equal(12, afterStatus.Status?.DesiredReaders);
+        Assert.Equal(4, afterStatus.Spec.ReadersPerShard);
     }
 
     [Fact]
@@ -290,14 +308,17 @@ public sealed class CrdContractTests
     public async Task GeneratedCrdManifests_IncludeScaleStatusCelAndMapListConditions()
     {
         var clusterYaml = await File.ReadAllTextAsync(ResolveCrdPath("valkey.valkey-cube.io_valkeyclusters.yaml"));
-        Assert.Contains("specReplicasPath: .spec.readReplicas", clusterYaml, StringComparison.Ordinal);
-        Assert.Contains("statusReplicasPath: .status.readReplicas", clusterYaml, StringComparison.Ordinal);
-        Assert.Contains("labelSelectorPath: .status.readerSelector", clusterYaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("scale:", clusterYaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("readReplicas", clusterYaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("readerSelector", clusterYaml, StringComparison.Ordinal);
+        Assert.Contains("self.readersPerShard <= 2048 / self.shards - 1 - self.replicasPerShard", clusterYaml, StringComparison.Ordinal);
         Assert.Contains("x-kubernetes-list-type: map", clusterYaml, StringComparison.Ordinal);
         Assert.Contains("x-kubernetes-validations:", clusterYaml, StringComparison.Ordinal);
 
         var sentinelYaml = await File.ReadAllTextAsync(ResolveCrdPath("valkey.valkey-cube.io_valkeysentinels.yaml"));
         Assert.Contains("specReplicasPath: .spec.readReplicas", sentinelYaml, StringComparison.Ordinal);
+        Assert.Contains("statusReplicasPath: .status.readReplicas", sentinelYaml, StringComparison.Ordinal);
+        Assert.Contains("labelSelectorPath: .status.readerSelector", sentinelYaml, StringComparison.Ordinal);
         Assert.Contains("self.sentinelReplicas % 2 == 1", sentinelYaml, StringComparison.Ordinal);
 
         var restoreYaml = await File.ReadAllTextAsync(ResolveCrdPath("valkey.valkey-cube.io_valkeyrestores.yaml"));

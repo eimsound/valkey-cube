@@ -9,12 +9,10 @@ namespace ValkeyCube.Tests.Planning;
 
 public class SentinelReaderScaleToZeroTests
 {
-    [Theory]
-    [InlineData(ValkeyReaderScaleModes.Fixed)]
-    [InlineData(ValkeyReaderScaleModes.HpaDelegated)]
-    public void SelectorRepairAndEvictionRequireSeparateObservations(string mode)
+    [Fact]
+    public void SelectorRepairAndEvictionRequireSeparateObservations()
     {
-        var spec = new ValkeySentinelSpec { ReaderScaleMode = mode, ReadReplicas = 0 };
+        var spec = new ValkeySentinelSpec { ReadReplicas = 0 };
         var status = new ValkeySentinelStatus { ReadReplicas = 0 };
         var view = Sentinel();
         var reader = Node(null, 3, MemberTier.Reader);

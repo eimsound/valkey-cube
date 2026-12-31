@@ -63,7 +63,7 @@ public sealed class ExecutionSnapshot
         Generation = live.Metadata.Generation;
         ClusterStatus = live.Status?.DeepCopy();
         Cluster = observed;
-        Endpoints = EndpointProjection.Plan(Cluster, Sentinel, Target.Cluster!.ReadReplicas);
+        Endpoints = EndpointProjection.Plan(Cluster, Sentinel, Target.Cluster!.DesiredReaders());
         Members = observed.Shards.SelectMany(s => s.Members).Concat(observed.Readers).Concat(observed.Orphans)
             .ToDictionary(m => m.Name);
     }

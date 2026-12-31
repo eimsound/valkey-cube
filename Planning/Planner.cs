@@ -41,8 +41,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
     private readonly ObservedArtifacts artifacts = ct?.Artifacts ?? st!.Artifacts;
     private readonly IReadOnlyList<ValkeyMemberRecord> records = cs?.Members ?? ss?.Members ?? [];
     private readonly int replicas = cluster?.ReplicasPerShard ?? sentinel!.DataReplicas;
-    private readonly int readers = cluster?.ReadReplicas ?? sentinel!.ReadReplicas;
-    private readonly EndpointProjection endpoints = EndpointProjection.Plan(ct, st, cluster?.ReadReplicas ?? sentinel!.ReadReplicas);
+    private readonly int readers = cluster?.DesiredReaders() ?? sentinel!.ReadReplicas;
+    private readonly EndpointProjection endpoints = EndpointProjection.Plan(ct, st, cluster?.DesiredReaders() ?? sentinel!.ReadReplicas);
     private readonly string? restoreName = (cs?.CompletedRestoreUid ?? ss?.CompletedRestoreUid) == null
         ? cluster?.Bootstrap?.RestoreName ?? sentinel?.Bootstrap?.RestoreName : null;
     private int nextShard = cs?.NextShardId ?? 0;
@@ -144,6 +144,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             return new Blocked(ZoneQuorumUnsafe, $"Losing a zone leaves no majority at {shards.Length} primaries");
 
         var surplus = inventory.Values.ExceptBy(desired.Select(d => d.Name), m => m.Name)
+            // A stale record for an already absent Reader has no Pod to evict.
+            .Where(m => m.Tier != MemberTier.Reader || m.PodPresence != ObjectPresence.Missing)
             .OrderBy(m => m.Live?.Role == ObservedNodeRole.Primary).ThenByDescending(m => m.MemberId)
             .ThenBy(m => m.Name, StringComparer.Ordinal).ToArray();
         var shrinking = ct != null && surplus.Any(m => m.Tier == MemberTier.Core && !shards.Contains(m.ShardId!.Value));
@@ -153,7 +155,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             !shrinking && ct.AssignedSlotCount == SlotCount && shards.Length >= 2 && HasSlotSkew());
         var kind = restoreName != null ? "Restore" : Bootstrap ? "Bootstrap" :
             shrinking ? "ShardScaleIn" : growing ? "ShardScaleOut" :
-            (cs?.ReadReplicas ?? ss?.ReadReplicas) < readers || desired.Count(d => d.Member.Tier == MemberTier.Reader && d.Seen != null) < readers ||
+            (cs?.CurrentReaders ?? ss?.ReadReplicas) < readers || desired.Count(d => d.Member.Tier == MemberTier.Reader && d.Seen != null) < readers ||
             surplus.Any(m => m.Tier == MemberTier.Reader) ? "ReaderScale" : "ConfigSync";
 
         if (checkpoint is { Kind: "RollingUpgrade", Phase: "Preparing" or "Dispatched" or "Verifying" } &&

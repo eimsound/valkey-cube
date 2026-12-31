@@ -18,8 +18,6 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var ledger = new SlotLedger(pass.Evidence.Values);
         var members = pass.Inventory.Members;
         var orphans = new List<ObservedMember>();
-        var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
-        if (readers.Length != spec.ReadReplicas) health.Degrade("Reader count differs from spec");
         var core = members.Where(m => m.Tier == MemberTier.Core).ToLookup(m => m.ShardId);
         var shards = new List<ObservedClusterShard>();
         var bootstrap = TopologyHealth.Bootstrap(status);
@@ -29,6 +27,9 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
             .Select(m => m.Name).ToHashSet() ?? [];
         bool OwnsSlots(ObservedMember m) => (m.Live?.NativeId ?? m.RecordedNativeId) is { } id && ledger.Owners.ContainsKey(id);
         var active = TopologyHealth.ActiveShardIds(core.SelectMany(g => g), status?.Members ?? [], spec.Shards, OwnsSlots);
+        var (readers, exiting) = ReaderPartition.Select(members, active.Cast<int?>(), spec.ReadersPerShard);
+        orphans.AddRange(exiting);
+        var byShard = readers.ToLookup(m => m.ShardId);
         orphans.AddRange(core.Where(g => g.Key is not int id || !active.Contains(id)).SelectMany(g => g));
         if (active.Length < spec.Shards) health.Degrade("Awaiting shard provisioning");
         bool ClaimsSlots(ObservedMember m) => OwnsSlots(m) || pass.Evidence.GetValueOrDefault(m.Name)?.Cluster?.Nodes
@@ -36,6 +37,8 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         int lostPrimaries = 0;
         foreach (int shard in active)
         {
+            if (byShard[shard].Count() != spec.ReadersPerShard)
+                health.Degrade($"Shard {shard} reader count differs from spec");
             var all = core[shard].ToArray();
             var previous = all.Where(m => recordedPrimaries.Contains(m.Name) ||
                 m.RecordedNativeId != null && ledger.Owners.ContainsKey(m.RecordedNativeId)).ToArray();
@@ -59,6 +62,8 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
                 if (prior && group.Any(m => m.PodPresence == ObjectPresence.Missing && m.RecordedNativeId != null) &&
                     !ledger.ConfirmsOwnership(pass.Evidence[member.Name]))
                     health.Unknown($"Shard {shard} lacks direct confirmation of slot ownership");
+                if (byShard[shard].Any(m => !TopologyHealth.Linked(m.Live, member.PodAddress)))
+                    health.Degrade($"Shard {shard} reader is not linked to its primary");
                 if (group.Any(m => m.Live?.PrimaryEndpoint is { } upstream && upstream.Host != member.PodAddress))
                     health.Degrade($"Shard {shard} follows a different primary");
             }

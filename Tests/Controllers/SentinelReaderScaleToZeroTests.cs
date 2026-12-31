@@ -36,11 +36,9 @@ public class SentinelReaderScaleToZeroTests
     }
 
     [Theory]
-    [InlineData(ValkeyReaderScaleModes.Fixed, false)]
-    [InlineData(ValkeyReaderScaleModes.Fixed, true)]
-    [InlineData(ValkeyReaderScaleModes.HpaDelegated, false)]
-    [InlineData(ValkeyReaderScaleModes.HpaDelegated, true)]
-    public async Task StalledReaderYieldsToVerifiedCoreBeforeEviction(string mode, bool replicaUnavailable)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StalledReaderYieldsToVerifiedCoreBeforeEviction(bool replicaUnavailable)
     {
         using var f = new TopologyFixture(cluster: false);
         await f.Bootstrap();
@@ -56,7 +54,7 @@ public class SentinelReaderScaleToZeroTests
         var replicas = await Selected(names.Read);
         Assert.Equal(2, replicas.Length);
         var original = await f.Client.ListAsync<V1Pod>();
-        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 1);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, 1);
         await f.Turn();
         await f.ReadyPods();
         var reader = Assert.Single(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader");
@@ -73,7 +71,7 @@ public class SentinelReaderScaleToZeroTests
             var replica = original.Single(p => p.Metadata.Name == replicas[0]);
             f.Unreachable.Add(int.Parse(replica.Metadata.Labels[WorkloadLabels.MemberId]));
         }
-        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, 0);
         await f.Turn();
         Assert.Equal(replicaUnavailable ? replicas[1..] : replicas, await Selected(names.Read));
         Assert.Equal([primary], await Selected(names.Client));

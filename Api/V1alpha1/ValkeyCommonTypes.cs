@@ -33,12 +33,6 @@ public static class ValkeyRetentionPolicies
     public const string Delete = "Delete";
 }
 
-public static class ValkeyReaderScaleModes
-{
-    public const string Fixed = "Fixed";
-    public const string HpaDelegated = "HpaDelegated";
-}
-
 public static class ValkeyAccessModes
 {
     public const string ReadWriteOncePod = "ReadWriteOncePod";

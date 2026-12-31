@@ -10,13 +10,11 @@ namespace ValkeyCube.Tests.Planning;
 public sealed class ReaderRoutingTests
 {
     [Theory]
-    [InlineData(true, ValkeyReaderScaleModes.Fixed)]
-    [InlineData(true, ValkeyReaderScaleModes.HpaDelegated)]
-    [InlineData(false, ValkeyReaderScaleModes.Fixed)]
-    [InlineData(false, ValkeyReaderScaleModes.HpaDelegated)]
-    public void OnlyAnAlreadySelectableVerifiedReaderCanChangeTheRoute(bool cluster, string mode)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyAnAlreadySelectableVerifiedReaderCanChangeTheRoute(bool cluster)
     {
-        var c = Cluster(readers: 2);
+        var c = Cluster(readers: 3);
         var s = Sentinel() with { Readers = [Node(null, 3, MemberTier.Reader), Node(null, 4, MemberTier.Reader)] };
         var observed = Artifacts with { ServiceSelectors = PublishedCore(cluster ? c.Shards[0].Members[1] : s.Core[1]) };
         var first = cluster ? c.Readers[0] : s.Readers[0];
@@ -43,8 +41,8 @@ public sealed class ReaderRoutingTests
         if (cluster) Assert.Equal(MemberRole.Replica, Project(first.With(live with { ClusterState = "fail" })).Read.Role);
 
         var up = cluster
-            ? Plan(c with { Readers = [first, second], Artifacts = observed }, new() { ReadReplicas = 2, ReaderScaleMode = mode })
-            : Plan(s with { Readers = [first, second], Artifacts = observed }, new() { ReadReplicas = 2, ReaderScaleMode = mode });
+            ? Plan(c with { Readers = [first, second, c.Readers[2] with { PodReady = false }], Artifacts = observed }, new() { ReadersPerShard = 1 })
+            : Plan(s with { Readers = [first, second], Artifacts = observed }, new() { ReadReplicas = 2 });
         var change = Assert.IsType<ProjectInfrastructureStep>(Assert.Single(Assert.IsType<PlanDecision.Execute>(up).Plan.Steps));
         Assert.Equal(MemberRole.Reader, change.ReadRole);
         Assert.Equal(ReadRouteReason.SwitchingToReaders, Project(first).Read.Reason);

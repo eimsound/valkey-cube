@@ -26,7 +26,9 @@ public sealed class ValkeyClusterReconcilerTests
             c.Reason == "ServingCore");
         Assert.Equal(3, root.Status!.ReadyShards);
         Assert.Equal(6, root.Status.Members!.Count);
-        Assert.Equal(WorkloadLabels.FormatReaderSelector("ValkeyCluster", "db"), root.Status.ReaderSelector);
+        Assert.Equal(0, root.Status.DesiredReaders);
+        Assert.Equal(0, root.Status.CurrentReaders);
+        Assert.Equal(0, root.Status.ShardsWithReadyReaders);
         Assert.Equal(5, f.Wire.Sent.Count(s => s.StartsWith("meet ")));
         Assert.Equal(3, f.Wire.Sent.Count(s => s.StartsWith("add ")));
         Assert.Equal(3, f.Wire.Sent.Count(s => s.StartsWith("replicate ")));
@@ -68,12 +70,52 @@ public sealed class ValkeyClusterReconcilerTests
     }
 
     [Fact]
+    public async Task ReaderCoverageCountsOnlyVerifiedRetainedReadersOnEachShard()
+    {
+        using var f = new TopologyFixture();
+        await f.Bootstrap();
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, 2);
+        await f.Turn();
+        await f.ReadyPods();
+        var root = await f.Cluster();
+        root.Spec.Maintenance.Paused = true;
+        root.Spec.ReadersPerShard = 1;
+        await f.Client.UpdateAsync(root);
+
+        // Each shard has two live Pods. The retained Reader on shard 1 cannot be verified.
+        var readers = (await f.Client.ListAsync<V1Pod>()).Where(p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader");
+        var unavailable = readers.Where(p => p.Metadata.Labels[WorkloadLabels.ShardId] == "1")
+            .MinBy(p => int.Parse(p.Metadata.Labels[WorkloadLabels.MemberId]))!;
+        f.Unreachable.Add(int.Parse(unavailable.Status.PodIP.Split('.')[3]) - 1);
+        await f.Turn();
+        var status = (await f.Cluster()).Status!;
+        Assert.Equal(3, status.DesiredReaders);
+        Assert.Equal(6, status.CurrentReaders);
+        Assert.Equal(2, status.ReadyReaders);
+        Assert.Equal(2, status.ShardsWithReadyReaders);
+        Assert.All(status.ReaderCoverage!, shard =>
+        {
+            Assert.Equal(1, shard.DesiredReaders);
+            Assert.Equal(2, shard.CurrentReaders);
+            Assert.Equal(shard.ShardId == 1 ? 0 : 1, shard.ReadyReaders);
+        });
+
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, 0);
+        await f.Turn();
+        status = (await f.Cluster()).Status!;
+        Assert.Equal(0, status.DesiredReaders);
+        Assert.Equal(6, status.CurrentReaders);
+        Assert.Equal(0, status.ReadyReaders);
+        Assert.Equal(0, status.ShardsWithReadyReaders);
+    }
+
+    [Fact]
     public async Task ReaderScaleOutPreservesUnreachableMemberHistoryAndSettlesInMapOrder()
     {
         using var f = new TopologyFixture();
         await f.Bootstrap();
         var root = await f.Cluster();
-        root.Spec!.ReadReplicas = 1;
+        root.Spec!.ReadersPerShard = 1;
         await f.Client.UpdateAsync(root);
         f.Unreachable.Add(1);
         await f.Turn();
@@ -90,7 +132,18 @@ public sealed class ValkeyClusterReconcilerTests
         await f.Turn();
         root = await f.Cluster();
         Assert.Equal("Ready", root.Status!.Phase);
-        Assert.Equal(1, root.Status.ReadyReadReplicas);
+        Assert.Equal(3, root.Status.DesiredReaders);
+        Assert.Equal(3, root.Status.CurrentReaders);
+        Assert.Equal(3, root.Status.ReadyReaders);
+        Assert.Equal(3, root.Status.ShardsWithReadyReaders);
+        Assert.Equal([0, 1, 2], root.Status.ReaderCoverage!.Select(s => s.ShardId).Order());
+        Assert.All(root.Status.ReaderCoverage!, s =>
+        {
+            Assert.Equal(1, s.DesiredReaders);
+            Assert.Equal(1, s.CurrentReaders);
+            Assert.Equal(1, s.ReadyReaders);
+        });
+        root.Status.ReaderCoverage!.Reverse();
         // Store the map in append order even when FakeClient reorders entries on apply.
         root.Status.Members = root.Status.Members!.OrderBy(m => m.Tier == "Reader").ToList();
         await f.Client.Status().UpdateAsync(root);

@@ -33,19 +33,16 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public int? Shards { get; set; }
 
         /// <summary>
-        /// Core promotable HA replicas per shard (never managed by HPA /scale).
+        /// Core promotable HA replicas per shard.
         /// </summary>
         [global::System.Text.Json.Serialization.JsonPropertyName("replicasPerShard")]
         public int? ReplicasPerShard { get; set; }
 
         /// <summary>
-        /// Total elastic read-only replica Pods across the cluster (non-promotable; mapped to /scale).
+        /// Number of non-promotable read-only replicas on each shard.
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("readReplicas")]
-        public int? ReadReplicas { get; set; }
-
-        [global::System.Text.Json.Serialization.JsonPropertyName("readerScaleMode")]
-        public string? ReaderScaleMode { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("readersPerShard")]
+        public int? ReadersPerShard { get; set; }
 
         [global::System.Text.Json.Serialization.JsonPropertyName("shardAutoscaling")]
         public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyShardAutoscalingSpecApplyConfiguration? ShardAutoscaling { get; set; }
@@ -101,15 +98,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
             return this;
         }
 
-        public ValkeyClusterSpecApplyConfiguration WithReadReplicas(int? value)
+        public ValkeyClusterSpecApplyConfiguration WithReadersPerShard(int? value)
         {
-            ReadReplicas = value;
-            return this;
-        }
-
-        public ValkeyClusterSpecApplyConfiguration WithReaderScaleMode(string? value)
-        {
-            ReaderScaleMode = value;
+            ReadersPerShard = value;
             return this;
         }
 

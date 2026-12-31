@@ -13,9 +13,9 @@ public class DriftTests
     [Fact]
     public void RollingOrderUsesFreshObservationAndRetainsVolumes()
     {
-        var spec = new ValkeyClusterSpec { ReadReplicas = 1 };
+        var spec = new ValkeyClusterSpec { ReadersPerShard = 1 };
         PlanDecision Next(bool reader = false, bool replica = false, bool syncing = false, bool switched = false) =>
-            Plan(Cluster(readers: 1, promotedShard: switched ? 0 : null, edit: m =>
+            Plan(Cluster(readers: 3, promotedShard: switched ? 0 : null, edit: m =>
                 (m with
                 {
                     ImageDrifted = m.Tier == MemberTier.Reader && reader,
@@ -92,7 +92,7 @@ public class DriftTests
         Assert.Equal("db-vkc-s1-1", acl.Single<AclLoadStep>().TargetMember);
         var missing = Execute(Plan(Cluster(), policy: policy with { ConfigMapMissing = true }), "AclSync");
         Assert.Equal(6, missing.Steps.OfType<AclLoadStep>().Count());
-        var scale = Execute(Plan(Cluster(), new() { ReadReplicas = 1 }, policy), "ReaderScale");
+        var scale = Execute(Plan(Cluster(), new() { ReadersPerShard = 1 }, policy), "ReaderScale");
         Assert.False(scale.CanRetireOperatorSecondaryPassword);
     }
 

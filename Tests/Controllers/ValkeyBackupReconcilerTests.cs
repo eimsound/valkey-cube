@@ -46,13 +46,13 @@ public sealed class ValkeyBackupReconcilerTests
         }
 
         var root = await f.Cluster();
-        root.Spec!.ReadReplicas = 1;
+        root.Spec!.ReadersPerShard = 1;
         await f.Client.UpdateAsync(root);
         await f.Turn();
 
         Assert.Equal("ReaderScale", (await f.Cluster()).Status!.Operation!.Kind);
         var pods = await f.Client.ListAsync<V1Pod>();
-        Assert.Single(pods, p => p.Metadata.Labels.TryGetValue(WorkloadLabels.Tier, out var tier) && tier == "reader");
+        Assert.Equal(3, pods.Count(p => p.Metadata.Labels.TryGetValue(WorkloadLabels.Tier, out var tier) && tier == "reader"));
         Assert.Equal(2, pods.Count(p => p.Status?.Phase == "Succeeded"));
     }
 

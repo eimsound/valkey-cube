@@ -47,7 +47,7 @@ public class ScaleRepairTests
         Assert.Equal(MemberRole.Replica, step.ReadRole);
         var status = new ValkeyClusterStatus
         {
-            ReadReplicas = 0,
+            CurrentReaders = 0,
             Operation = new() { Phase = "Verifying", Kind = "ReaderScale", CurrentStepId = step.StepId }
         };
         var after = Cluster();

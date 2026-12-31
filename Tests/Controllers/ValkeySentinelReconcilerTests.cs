@@ -25,6 +25,10 @@ public sealed class ValkeySentinelReconcilerTests
         Assert.Equal(3, root.Status.ReadySentinels);
         Assert.Equal(2, f.Wire.Sent.Count(s => s.StartsWith("replicaof ")));
         Assert.Equal(WorkloadLabels.FormatReaderSelector("ValkeySentinel", "db"), root.Status.ReaderSelector);
+        var scale = await f.Client.SubResource("scale").GetAsync<ValkeySentinel, V1Scale>(root);
+        Assert.Equal(0, scale.Spec.Replicas);
+        Assert.Equal(0, scale.Status.Replicas);
+        Assert.Equal(root.Status.ReaderSelector, scale.Status.Selector);
         await f.Turn();
         Assert.Equal(root.Metadata.ResourceVersion, (await f.Sentinel()).Metadata.ResourceVersion);
     }

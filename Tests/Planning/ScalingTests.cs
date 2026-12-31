@@ -15,24 +15,183 @@ public class ScalingTests
     private static ValkeyClusterSpec Spec(int count) => new() { Shards = count, Placement = new() { StrictZoneQuorum = false } };
 
     [Fact]
+    public void BootstrapAtMemberLimitIsSymmetricAndDeterministic()
+    {
+        var spec = Spec(4);
+        spec.ReadersPerShard = 510;
+        var empty = Cluster(0);
+        var plan = Execute(Plan(empty, spec), "Bootstrap");
+        var members = plan.DesiredMembers;
+        Assert.Equal(2048, members.Count);
+        Assert.Equal(2048, members.Select(m => m.Name).Distinct().Count());
+        Assert.All(members.GroupBy(m => m.ShardId), shard =>
+        {
+            Assert.Equal(2, shard.Count(m => m.Tier == "Core"));
+            Assert.Equal(510, shard.Count(m => m.Tier == "Reader"));
+        });
+        Assert.Equal(plan.PlanDigest, Execute(Plan(empty, spec), "Bootstrap").PlanDigest);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReaderSelectionIgnoresMissingSurplusButRecreatesMissingDesired(bool cluster)
+    {
+        var low = Node(cluster ? 0 : null, 2, MemberTier.Reader) with
+        {
+            PodPresence = ObjectPresence.Missing,
+            PodUid = null,
+            PodReady = false,
+            Runtime = Unknown<ObservedNodeRuntime>()
+        };
+        var high = Node(low.ShardId, 5, MemberTier.Reader);
+        PlanDecision Decide(int count)
+        {
+            if (!cluster)
+                return Plan(Sentinel() with { Readers = [high], Orphans = [low] }, new() { ReadReplicas = count });
+            var view = Cluster(readers: 6);
+            return Plan(view with
+            {
+                Readers = [high, .. view.Readers.Take(3 * count).Where(m => m.ShardId != 0)],
+                Orphans = [low]
+            }, new() { ReadersPerShard = count });
+        }
+        Assert.IsType<PlanDecision.NoOp>(Decide(1));
+        var restore = Assert.IsType<PlanDecision.Execute>(Decide(2)).Plan.Single<EnsureMemberStep>();
+        Assert.Equal(low.MemberId, restore.Member.MemberId);
+        Assert.Equal(low.ShardId, restore.Member.ShardId);
+    }
+
+    [Fact]
+    public void SkewedReaderCountsRequireReplacementEvenWhenTheTotalMatches()
+    {
+        var spec = new ValkeyClusterSpec { ReadersPerShard = 1 };
+        var view = Cluster(readers: 3);
+        var extra = Node(0, 9, MemberTier.Reader);
+        var skewed = view with { Readers = [extra, view.Readers[1], view.Readers[0]] };
+        var plan = Execute(Plan(skewed, spec), "ReaderScale");
+        var replacement = plan.Single<EnsureMemberStep>().Member;
+        Assert.Equal(MemberRole.Reader, replacement.Role);
+        Assert.Equal(10, replacement.MemberId);
+        Assert.Equal(2, replacement.ShardId);
+        Assert.DoesNotContain(plan.DesiredMembers, m => m.Name == extra.Name);
+        Assert.DoesNotContain(plan.Steps, s => s is EvictMemberPodStep);
+        var reversed = skewed with { Readers = skewed.Readers.Reverse().ToArray() };
+        Assert.Equal(plan.PlanDigest, Execute(Plan(reversed, spec), "ReaderScale").PlanDigest);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingLowIdReaderDoesNotDisplacePresentReader(bool cluster)
+    {
+        var fixture = new ObservationFixture(cluster);
+        int? shard = cluster ? 0 : null;
+        var missing = new WorkloadMember(MemberRole.Reader, 6, 1, shard);
+        fixture.Add(missing, ObservationFixture.Ip(6));
+        fixture.Objects.Remove(fixture.Objects.OfType<k8s.Models.V1Pod>().Last());
+        var record = new ValkeyMemberRecord
+        {
+            Name = fixture.Target.Names.Pod(missing),
+            MemberId = 6,
+            Incarnation = 1,
+            ShardId = shard,
+            Tier = "Reader"
+        };
+        fixture.Add(new(MemberRole.Reader, 7, 1, shard), ObservationFixture.Ip(7));
+        TransitionPlan plan;
+        if (cluster)
+        {
+            fixture.Cluster.Spec.ReadersPerShard = 1;
+            fixture.Cluster.Status = new() { Members = [record] };
+            var view = await fixture.ObserveCluster();
+            Assert.Equal(7, Assert.Single(view.Readers).MemberId);
+            Assert.Equal(6, Assert.Single(view.RetainedPvcs).MemberId);
+            plan = Execute(ClusterPlanner.Plan("cache", fixture.Cluster.Spec, fixture.Cluster.Status, view, Now, new()), "ReaderScale");
+            Assert.Equal([1, 2], plan.Steps.OfType<EnsureMemberStep>().Select(s => s.Member.ShardId));
+        }
+        else
+        {
+            fixture.Sentinel.Spec.ReadReplicas = 1;
+            fixture.Sentinel.Spec.DataReplicas++;
+            fixture.Sentinel.Status = new() { Members = [record] };
+            var view = await fixture.ObserveSentinel();
+            Assert.Equal(7, Assert.Single(view.Readers).MemberId);
+            Assert.Equal(6, Assert.Single(view.RetainedPvcs).MemberId);
+            plan = Execute(SentinelPlanner.Plan("cache", fixture.Sentinel.Spec, fixture.Sentinel.Status, view, Now, new()), "ConfigSync");
+        }
+        Assert.Contains(plan.DesiredMembers, m => m.Tier == "Reader" && m.MemberId == 7);
+        Assert.DoesNotContain(plan.DesiredMembers, m => m.Name == record.Name);
+    }
+
+    [Fact]
+    public async Task ReplacingAShardExcludesOldReadersFromMembershipAndGossip()
+    {
+        var f = new ObservationFixture(populate: false);
+        f.Cluster.Spec.ReadersPerShard = 1;
+        for (int i = 0; i < 6; i++)
+            f.Add(new(i % 2 == 0 ? MemberRole.Primary : MemberRole.Replica, i, 1, i < 4 ? i / 2 : 7), ObservationFixture.Ip(i));
+        f.Add(new(MemberRole.Reader, 6, 1, 2), ObservationFixture.Ip(6));
+        f.Add(new(MemberRole.Reader, 7, 1, 0), ObservationFixture.Ip(7));
+        f.Add(new(MemberRole.Reader, 8, 1, 1), ObservationFixture.Ip(8));
+        var first = await f.ObserveCluster();
+        Assert.Equal([0, 1, 7], first.Shards.Select(s => s.ShardId));
+        Assert.Equal(6, Assert.Single(first.Orphans).MemberId);
+        var add = Execute(ClusterPlanner.Plan("cache", f.Cluster.Spec, null, first, Now, new()), "ReaderScale");
+        var replacement = add.Single<EnsureMemberStep>().Member;
+        Assert.Equal(7, replacement.ShardId);
+        Assert.Equal(9, replacement.MemberId);
+        f.Add(replacement, ObservationFixture.Ip(9));
+        static string Id(int id) => id.ToString("x40");
+        for (int i = 6; i <= 9; i++)
+        {
+            var ip = ObservationFixture.Ip(i);
+            f.Nodes[ip] = f.Nodes[ip] with { NativeId = Id(i) };
+        }
+        var leader = f.Nodes[ObservationFixture.Ip(0)];
+        f.Nodes[ObservationFixture.Ip(0)] = leader with
+        {
+            Cluster = leader.Cluster! with
+            {
+                Nodes = [.. leader.Cluster.Nodes, .. new[] { 6, 7, 8, 9 }.Select(id => new ClusterNode(
+                    Id(id), ObservationFixture.Ip(id), ["slave"], "id0", 4, "connected", [], []))]
+            }
+        };
+        var joined = await f.ObserveCluster();
+        Assert.Equal([7, 8, 9], joined.Readers.Select(m => m.MemberId));
+        Assert.Equal(Id(6), Assert.Single(joined.StaleClusterNodeIds));
+        var projected = joined with { Artifacts = joined.Artifacts with { ServiceSelectors = new(true, MemberRole.Replica) } };
+        var attach = Execute(ClusterPlanner.Plan("cache", f.Cluster.Spec, null, projected, Now, new()), "ReaderScale");
+        Assert.Equal(joined.Readers.Select(m => m.Name), attach.DesiredMembers.Where(m => m.Tier == "Reader").Select(m => m.Name));
+        var step = Assert.Single(attach.Steps.OfType<ClusterReplicateStep>(), s => s.ExpectedReplicaNativeId == Id(9));
+        Assert.Equal("id4", step.ExpectedPrimaryNativeId);
+    }
+
+    [Fact]
     public void ReadersScaleIndependentlyAndRemoveHighestIdsFirst()
     {
-        var spec = new ValkeyClusterSpec { ReadReplicas = 4 };
+        var spec = new ValkeyClusterSpec { ReadersPerShard = 2 };
         var initial = Execute(Plan(Cluster(), spec), "ReaderScale");
         var pool = initial.Steps.OfType<EnsureMemberStep>().Select(s => s.Member).ToArray();
-        Assert.Equal([0, 1, 2, 0], pool.Select(m => m.ShardId));
-        Assert.Equal([2, 3, 4, 5], pool.Select(m => m.MemberId));
-        var joined = Cluster(readers: 4, edit: m => m.Tier == MemberTier.Reader ?
+        Assert.Equal([0, 0, 1, 1, 2, 2], pool.Select(m => m.ShardId));
+        Assert.Equal([2, 3, 4, 5, 6, 7], pool.Select(m => m.MemberId));
+        var joined = Cluster(readers: 6, edit: m => m.Tier == MemberTier.Reader ?
             m.With(m.Runtime() with { Role = ObservedNodeRole.Primary, PrimaryEndpoint = null }) : m);
         var coordinator = joined.Shards[0].Members[0];
         ((HashSet<string>)coordinator.Runtime().KnownClusterNodeIds).ExceptWith(joined.Readers.Select(m => m.Name));
-        var attach = Execute(Plan(joined, spec, status: new() { ReadReplicas = 0 }), "ReaderScale");
-        Assert.Equal(4, attach.Steps.OfType<ClusterMeetStep>().Count());
-        Assert.Equal(4, attach.Steps.OfType<ClusterReplicateStep>().Count());
+        var attach = Execute(Plan(joined, spec, status: new() { CurrentReaders = 0 }), "ReaderScale");
+        Assert.Equal(6, attach.Steps.OfType<ClusterMeetStep>().Count());
+        var replicas = attach.Steps.OfType<ClusterReplicateStep>().ToArray();
+        Assert.Equal(6, replicas.Length);
+        foreach (var reader in joined.Readers)
+        {
+            var step = Assert.Single(replicas, s => s.ReplicaMember == reader.Name);
+            Assert.Equal(joined.Shards.Single(s => s.ShardId == reader.ShardId).Members[0].Name, step.PrimaryMember);
+        }
 
-        var full = Cluster(readers: 4);
-        spec.ReadReplicas = 1;
-        var down = Execute(Plan(full with { Readers = [full.Readers[0]], Orphans = full.Readers.Skip(1).ToArray() }, spec), "ReaderScale");
+        var full = Cluster(readers: 6);
+        spec.ReadersPerShard = 1;
+        var down = Execute(Plan(full with { Readers = full.Readers.Take(3).ToArray(), Orphans = full.Readers.Skip(3).ToArray() }, spec), "ReaderScale");
         Assert.Equal(full.Readers.Reverse().Take(3).Select(m => m.Name), down.Steps.OfType<EvictMemberPodStep>().Select(s => s.MemberName));
         Assert.All(down.Steps.Chunk(2), pair =>
         {
@@ -292,28 +451,24 @@ public class ScalingTests
     }
 
     [Fact]
-    public void ReadersStayPinnedAndOnlyRetiringShardReadersAreReplaced()
+    public void ReadersStayPinnedAsShardsExpandAndContract()
     {
-        var up = new ValkeyClusterSpec { Shards = 5, ReadReplicas = 6 };
+        var up = new ValkeyClusterSpec { Shards = 5, ReadersPerShard = 2 };
         var existing = Cluster(readers: 6);
         var add = Execute(Plan(existing, up), "ShardScaleOut");
         foreach (var reader in existing.Readers)
             Assert.Equal(reader.ShardId, Assert.Single(add.DesiredMembers, m => m.Name == reader.Name).ShardId);
 
-        var down = new ValkeyClusterSpec { ReadReplicas = 5 };
-        var snapshot = Cluster(5, readers: 5, allocated: 3);
-        var replace = Execute(Plan(snapshot, down), "ShardScaleIn");
-        var replacements = replace.Steps.OfType<EnsureMemberStep>().Select(s => s.Member).ToArray();
-        Assert.Equal([7, 8], replacements.Select(m => m.MemberId));
-        Assert.Equal([0, 1], replacements.Select(m => m.ShardId));
-        var joined = snapshot with
-        {
-            Readers = [.. snapshot.Readers, .. replacements.Select(m => Node(m.ShardId, m.MemberId, MemberTier.Reader))]
-        };
-        ((HashSet<string>)snapshot.Shards[0].Members[0].Runtime().KnownClusterNodeIds)
-            .UnionWith(joined.Readers.Select(m => m.Name));
-        var retire = Execute(Plan(joined, down), "ShardScaleIn");
-        foreach (var reader in snapshot.Readers.Skip(3))
+        Assert.Equal([3, 3, 4, 4], add.Steps.OfType<EnsureMemberStep>()
+            .Where(s => s.Member.Role == MemberRole.Reader).Select(s => s.Member.ShardId));
+        var down = new ValkeyClusterSpec { ReadersPerShard = 2 };
+        var migrating = Execute(Plan(Cluster(5, readers: 10), down), "ShardScaleIn");
+        Assert.All(migrating.Steps, s => Assert.IsType<ClusterMigrateSlotsStep>(s));
+        var snapshot = Cluster(5, readers: 10, allocated: 3);
+        var retire = Execute(Plan(snapshot, down), "ShardScaleIn");
+        Assert.Empty(retire.Steps.OfType<EnsureMemberStep>());
+        Assert.Equal(6, retire.DesiredMembers.Count(m => m.Tier == "Reader"));
+        foreach (var reader in snapshot.Readers.Where(m => m.ShardId >= 3))
         {
             Assert.DoesNotContain(retire.DesiredMembers, m => m.Name == reader.Name);
             Assert.Contains(retire.Steps.OfType<ClusterForgetStep>(), s => s.ForgottenNativeId == reader.Name);

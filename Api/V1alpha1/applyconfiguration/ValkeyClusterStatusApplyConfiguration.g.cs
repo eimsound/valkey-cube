@@ -39,19 +39,31 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public int? ReadyShards { get; set; }
 
         /// <summary>
-        /// Current non-terminating elastic reader Pods (mapped to /scale statusReplicasPath).
+        /// Total requested Readers across all desired shards.
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("readReplicas")]
-        public int? ReadReplicas { get; set; }
-
-        [global::System.Text.Json.Serialization.JsonPropertyName("readyReadReplicas")]
-        public int? ReadyReadReplicas { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("desiredReaders")]
+        public int? DesiredReaders { get; set; }
 
         /// <summary>
-        /// Serialized label selector matching elastic reader Pods only (mapped to /scale labelSelectorPath).
+        /// Non-terminating Reader Pods, including those pending removal.
         /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("readerSelector")]
-        public string? ReaderSelector { get; set; }
+        [global::System.Text.Json.Serialization.JsonPropertyName("currentReaders")]
+        public int? CurrentReaders { get; set; }
+
+        /// <summary>
+        /// Retained Readers verified to follow their own shard primary.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("readyReaders")]
+        public int? ReadyReaders { get; set; }
+
+        /// <summary>
+        /// Desired shards with at least one ready Reader.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("shardsWithReadyReaders")]
+        public int? ShardsWithReadyReaders { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("readerCoverage")]
+        public global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyShardReaderStatusApplyConfiguration>? ReaderCoverage { get; set; }
 
         [global::System.Text.Json.Serialization.JsonPropertyName("nextShardId")]
         public int? NextShardId { get; set; }
@@ -110,21 +122,42 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
             return this;
         }
 
-        public ValkeyClusterStatusApplyConfiguration WithReadReplicas(int? value)
+        public ValkeyClusterStatusApplyConfiguration WithDesiredReaders(int? value)
         {
-            ReadReplicas = value;
+            DesiredReaders = value;
             return this;
         }
 
-        public ValkeyClusterStatusApplyConfiguration WithReadyReadReplicas(int? value)
+        public ValkeyClusterStatusApplyConfiguration WithCurrentReaders(int? value)
         {
-            ReadyReadReplicas = value;
+            CurrentReaders = value;
             return this;
         }
 
-        public ValkeyClusterStatusApplyConfiguration WithReaderSelector(string? value)
+        public ValkeyClusterStatusApplyConfiguration WithReadyReaders(int? value)
         {
-            ReaderSelector = value;
+            ReadyReaders = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithShardsWithReadyReaders(int? value)
+        {
+            ShardsWithReadyReaders = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithReaderCoverage(params global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyShardReaderStatusApplyConfiguration[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            ReaderCoverage ??= new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyShardReaderStatusApplyConfiguration>(values.Length);
+            foreach (var item in values)
+            {
+                global::System.ArgumentNullException.ThrowIfNull(item);
+                ReaderCoverage.Add(item);
+            }
             return this;
         }
 

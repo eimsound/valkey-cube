@@ -125,7 +125,7 @@ public class PolicyTests
     public void BarrierPreventsChangesButAllowsRoleProjection()
     {
         var policy = new PlanningPolicyContext { ActiveBackupBarrierUid = "backup" };
-        Blocked(Plan(Cluster(), new() { ReadReplicas = 1 }, policy), ActiveBarrier);
+        Blocked(Plan(Cluster(), new() { ReadersPerShard = 1 }, policy), ActiveBarrier);
         Blocked(Plan(Cluster(promotedShard: 0), policy: policy), ActiveBarrier);
         Blocked(Plan(Sentinel(edit: m => m with { ImageDrifted = true }), policy: policy), ActiveBarrier);
         var sync = Execute(Plan(Cluster(edit: m => m with { CurrentRoleLabel = null }), policy: policy), "ConfigSync");

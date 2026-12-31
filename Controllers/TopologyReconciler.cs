@@ -343,7 +343,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
         int zones = snapshot.Cluster!.Shards.SelectMany(s => s.Members).Select(m => m.Zone)
             .OfType<Observation<string>.Known>().Select(z => z.Value).Distinct().Count();
         if (ShardAutoscalingPlanner.Evaluate(spec.ShardAutoscaling!, spec.Shards, spec.Placement, now, policy, zones)
-            is not ShardRecommendation.Scale(var count) || count == spec.Shards) return false;
+            is not ShardRecommendation.Scale(var count) || count == spec.Shards || !spec.FitsMemberLimit(count)) return false;
         var meta = cluster.Metadata;
         try
         {
