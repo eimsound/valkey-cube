@@ -153,6 +153,17 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (checkpoint is { Kind: "RollingUpgrade", Phase: "Preparing" or "Dispatched" or "Verifying" } &&
             kind == "ConfigSync") kind = "RollingUpgrade";
         if (Provision(kind) is { } provisioning) return provisioning;
+
+        // Endpoint projection already restricts traffic to verified members. Restore
+        // the read route independently, then require a fresh match before eviction.
+        bool retiringOnlyReaders = st != null && !Bootstrap && readers == 0 &&
+            surplus.Length > 0 && surplus.All(m => m.Tier == MemberTier.Reader);
+        if (retiringOnlyReaders && artifacts.ServiceSelectorsMatch != true)
+        {
+            if (artifacts.ServiceSelectorsMatch == null) return Wait("Awaiting Service selector evidence");
+            ProjectInfrastructure();
+            return Emit(kind);
+        }
         if (Active.Any(m => !Ready(m) || (ct != null || m.Tier == MemberTier.Sentinel) && m.Live?.NativeId == null))
             return Wait("Waiting for Ready members with numeric addresses and runtime identities");
         if (desired.Any(d => d.Member.Role == MemberRole.Primary && d.Seen!.Live!.Role != ObservedNodeRole.Primary))
@@ -195,7 +206,13 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             return new NoOp("Bootstrap converged", CanRetire);
         }
         if (ct != null && (growing || shrinking) && Rebalance(shrinking, surplus) is { } scale) return scale;
-        if (surplus.Length > 0) return Decommission(surplus, kind);
+        if (surplus.Length > 0)
+        {
+            if (!retiringOnlyReaders && (kind == "ShardScaleIn" || artifacts.ServiceSelectorsMatch == false ||
+                readers == 0 && surplus.Any(m => m.Tier == MemberTier.Reader)))
+                ProjectInfrastructure();
+            return Decommission(surplus, kind);
+        }
         if (artifacts.ServiceSelectorsMatch == false || artifacts.ServiceSelectorsMatch == null &&
             (cs?.ReadReplicas ?? ss?.ReadReplicas) is int previous &&
             ServiceBuilder.ReadRole(previous) != ServiceBuilder.ReadRole(readers))
@@ -257,9 +274,6 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
 
     private PlanDecision Decommission(ObservedMember[] surplus, string kind)
     {
-        if (kind == "ShardScaleIn" || artifacts.ServiceSelectorsMatch == false ||
-            readers == 0 && surplus.Any(m => m.Tier == MemberTier.Reader))
-            ProjectInfrastructure();
         if (surplus.Any(m => m.Tier == MemberTier.Sentinel))
         {
             foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel))
