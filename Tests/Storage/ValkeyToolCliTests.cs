@@ -468,7 +468,7 @@ public sealed class ValkeyToolCliTests : IDisposable
         await using var server = new S3Stub { ExpectedSessionToken = null };
         var s3 = S3(server, true);
         File.Delete(Path.Combine(dir, "credentials", S3SessionTokenSecretKey));
-        await Run(ValkeyToolExitCode.Storage, Restore(s3, new string('1', 64), false));
+        await Run(RestoreObjectNotFound, Restore(s3, new string('1', 64), false));
         File.WriteAllText(Manifest, "{");
         await Run(Integrity, Upload(s3));
 

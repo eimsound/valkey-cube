@@ -11,6 +11,7 @@ internal sealed class S3Stub : IAsyncDisposable
     public string Endpoint { get; }
     public ConcurrentDictionary<string, byte[]> Objects { get; } = new();
     public ConcurrentQueue<string> Reads { get; } = new();
+    public Func<string, (int Status, string Code)?>? GetError { get; init; }
     public string? ExpectedSessionToken { get; init; } = "session==";
 
     public S3Stub()
@@ -47,11 +48,21 @@ internal sealed class S3Stub : IAsyncDisposable
                 if (!Objects.TryAdd(key, buffer.ToArray())) response.StatusCode = 412;
                 response.ContentLength64 = 0;
             }
-            else if (request.HttpMethod == "GET" && Objects.TryGetValue(key, out var data))
+            else if (request.HttpMethod == "GET")
             {
                 Reads.Enqueue(key);
-                response.ContentLength64 = data.Length;
-                await response.OutputStream.WriteAsync(data);
+                if (GetError?.Invoke(key) is { } error)
+                {
+                    response.StatusCode = error.Status;
+                    response.ContentType = "application/xml";
+                    response.Close(System.Text.Encoding.UTF8.GetBytes($"<Error><Code>{error.Code}</Code><Message>private detail</Message></Error>"), false);
+                }
+                else if (Objects.TryGetValue(key, out var data))
+                {
+                    response.ContentLength64 = data.Length;
+                    await response.OutputStream.WriteAsync(data);
+                }
+                else response.StatusCode = 404;
             }
             else response.StatusCode = 404;
         }
@@ -59,8 +70,7 @@ internal sealed class S3Stub : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        listener.Stop();
-        await server;
         listener.Close();
+        await server;
     }
 }

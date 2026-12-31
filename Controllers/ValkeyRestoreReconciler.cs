@@ -146,6 +146,10 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         DownloadedManifestResult downloaded;
         expected ??= status.VerifiedManifestSha256;
         try { downloaded = await artifacts.DownloadManifestAsync(ns, s3, prefix, expected, ct); }
+        catch (S3ReadException e)
+        {
+            return await Publish("Failed", e.IsNotFound ? "RestoreObjectNotFound" : "ManifestReadFailed", message: e.Message);
+        }
         catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or FormatException)
         {
             return await Publish("Failed", e.Message.Contains("SHA-256", StringComparison.OrdinalIgnoreCase)
@@ -185,14 +189,12 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         foreach (var pod in await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct))
         {
             if (Label(pod, WorkloadLabels.TargetUid) != target.Uid || pod.Metadata.DeletionTimestamp != null ||
-                pod.Spec?.InitContainers?.Any(c => c.Name == "restore") != true) continue;
-            var init = pod.Status?.InitContainerStatuses?.FirstOrDefault(c => c.Name == "restore");
-            var code = init?.State?.Terminated?.ExitCode ?? init?.LastState?.Terminated?.ExitCode;
-            if (code is (int)ValkeyToolExitCode.RestoreConflict or (int)ValkeyToolExitCode.Usage
-                or (int)ValkeyToolExitCode.Integrity or (int)ValkeyToolExitCode.Protocol or (int)ValkeyToolExitCode.Failure)
-                return await Publish("Failed", code == (int)ValkeyToolExitCode.RestoreConflict ? "RestoreConflict" : "RestoreInitFailed",
-                    message: "Restore initContainer reported conflict or fatal error");
-            staging |= init != null && init.State?.Terminated?.ExitCode != 0;
+                pod.Spec?.InitContainers?.Any(c => c.Name == ValkeyToolContract.SubcommandRestore) != true) continue;
+            var init = pod.Status?.InitContainerStatuses?.FirstOrDefault(c => c.Name == ValkeyToolContract.SubcommandRestore);
+            if (init == null) continue;
+            if (InitFailure(pod.Metadata.Name, init) is { } failure)
+                return await Publish("Failed", failure.Reason, message: failure.Message);
+            staging |= init.State?.Terminated?.ExitCode != (int)ValkeyToolExitCode.Success;
         }
 
         var input = new ColdRestoreInput(meta.Name, manifest, s3, prefix, downloaded.ManifestSha256, uid, spec.Spool, toolImage);
@@ -213,6 +215,32 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         var phase = staging ? "Staging" : snapshot.Cluster?.AssignedSlotCount == 16384 ||
             snapshot.Sentinel?.ConsensusPrimaryMember is Observation<string>.Known ? "Verifying" : "Reassembling";
         return await Publish(phase, phase);
+    }
+
+    private static (string Reason, string Message)? InitFailure(string pod, V1ContainerStatus init)
+    {
+        // During CrashLoopBackOff kubelet moves the previous exit to lastState.
+        // Repeated reconciles of the same exit must not consume the retry budget.
+        const int maxRestarts = 3;
+        var end = init.State?.Terminated ?? (init.State?.Running == null ? init.LastState?.Terminated : null);
+        if (end == null) return null;
+        var code = (ValkeyToolExitCode)end.ExitCode;
+        var context = $"Pod {pod} restore init container exited with code {end.ExitCode} ({code})";
+        switch (code)
+        {
+            case ValkeyToolExitCode.RestoreObjectNotFound:
+                var detail = end.Message?.Trim();
+                if (string.IsNullOrEmpty(detail)) detail = "S3 backup object not found. Check the manifest and shard keys.";
+                return ("RestoreObjectNotFound", $"{context}. {detail[..Math.Min(detail.Length, 512)]}");
+            case ValkeyToolExitCode.Storage or ValkeyToolExitCode.Timeout when init.RestartCount >= maxRestarts:
+                return ("RestoreInitRetriesExhausted", $"{context} after {init.RestartCount} restarts. Check S3 connectivity and storage.");
+            case ValkeyToolExitCode.RestoreConflict:
+                return ("RestoreConflict", $"{context}. Existing data does not match the requested restore.");
+            case ValkeyToolExitCode.Usage or ValkeyToolExitCode.Integrity or ValkeyToolExitCode.Protocol or ValkeyToolExitCode.Failure:
+                return ("RestoreInitFailed", context);
+            default:
+                return null;
+        }
     }
 
     private static string? DirectoryPrefix(ValkeyS3DestinationSpec s3, string? key)

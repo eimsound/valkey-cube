@@ -48,12 +48,7 @@ public static class ValkeyToolCli
                     await StorageCommands.UploadAsync(options.Upload(), stdout, ct);
                     break;
                 case SubcommandRestore:
-                    if (!await StorageCommands.RestoreAsync(options.Restore(), ct))
-                    {
-                        await stderr.WriteLineAsync("Existing data does not match the requested restore");
-                        return (int)ValkeyToolExitCode.RestoreConflict;
-                    }
-                    break;
+                    return (int)await StorageCommands.RestoreAsync(options.Restore(), stderr, ct);
                 default:
                     throw new ArgumentException("Unknown subcommand");
             }

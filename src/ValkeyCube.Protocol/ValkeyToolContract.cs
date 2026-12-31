@@ -70,6 +70,7 @@ public enum ValkeyToolExitCode
     Storage = 5,
     RestoreConflict = 6,
     Timeout = 7,
+    RestoreObjectNotFound = 8,
     Cancelled = 130
 }
 
