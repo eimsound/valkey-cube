@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using static ValkeyCube.Protocol.ValkeyReplies;
 
 namespace ValkeyCube.Protocol;
@@ -168,14 +169,51 @@ public readonly record struct SlotRange(int Start, int End)
     internal SlotRange Checked() => Start >= 0 && End >= Start && End <= 16383 ? this : throw Invalid("slot range");
 }
 public sealed record ClusterInfo(string State, long SlotsAssigned, long SlotsOk, long SlotsFail, long CurrentEpoch,
-    IReadOnlyDictionary<string, string> Fields);
+    IReadOnlyDictionary<string, string> Fields)
+{
+    private long? Counter(string name) => Fields.TryGetValue(name, out var text) &&
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    public long? SlotsPFail => Counter("cluster_slots_pfail");
+    public long? NodesPFail => Counter("cluster_nodes_pfail");
+    public long? NodesFail => Counter("cluster_nodes_fail");
+    public long? KnownNodes => Counter("cluster_known_nodes");
+    public long? Size => Counter("cluster_size");
+    public long? MyEpoch => Counter("cluster_my_epoch");
+    public string? ConfigSaveStatus => Fields.GetValueOrDefault("cluster_config_save_status");
+}
+
+public sealed record ClusterNodeAddress(IPAddress Ip, int Port, int BusPort)
+{
+    public ValkeyEndpoint Endpoint => new(Ip.ToString(), Port);
+
+    // NODES uses ip:port@bus-port[,hostname,...], including unbracketed IPv6.
+    internal static ClusterNodeAddress? Parse(string address)
+    {
+        var host = address.AsSpan();
+        if (host.IndexOf(',') is >= 0 and var comma) host = host[..comma];
+        int colon = host.LastIndexOf(':');
+        int at = host.IndexOf('@');
+        return colon > 0 && at > colon && IPAddress.TryParse(host[..colon], out var ip) &&
+            int.TryParse(host[(colon + 1)..at], NumberStyles.None, CultureInfo.InvariantCulture, out var port) &&
+            int.TryParse(host[(at + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var bus) &&
+            port is > 0 and <= 65535 && bus is > 0 and <= 65535 ? new(ip, port, bus) : null;
+    }
+}
+
 public sealed record ClusterNode(string Id, string Address, string[] Flags, string? PrimaryId, long Epoch, string LinkState,
-    IReadOnlyList<SlotRange> Slots, IReadOnlyList<string> Transitions);
+    IReadOnlyList<SlotRange> Slots, IReadOnlyList<string> Transitions)
+{
+    public ClusterNodeAddress? NumericAddress => ClusterNodeAddress.Parse(Address);
+}
 public sealed record ShardNode(string Id, string Role, string? Ip, int? Port, int? TlsPort, string Health,
     long ReplicationOffset, string? Endpoint, string? Hostname);
 public sealed record ClusterShard(string Id, IReadOnlyList<SlotRange> Slots, IReadOnlyList<ShardNode> Nodes);
 public sealed record SlotMigration(string Name, string Operation, IReadOnlyList<SlotRange> SlotRanges, string? SourceNode,
-    string? TargetNode, string State, string? Message, IReadOnlyDictionary<string, string> Fields);
+    string? TargetNode, string State, string? Message, IReadOnlyDictionary<string, string> Fields)
+{
+    public bool IsTerminal => State.ToLowerInvariant() is "completed" or "failed" or "canceled" or "cancelled" or "success";
+}
 public sealed record SentinelInstance(string Name, ValkeyEndpoint Endpoint, string[] Flags, IReadOnlyDictionary<string, string> Fields);
 
 internal static class ValkeyReplies

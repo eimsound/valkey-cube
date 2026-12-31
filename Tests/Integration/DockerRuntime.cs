@@ -258,7 +258,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
     private static async Task<string> Identity() => await Run("id", "-u") + ":" + await Run("id", "-g");
     private string Track(string key) => containers[key] = "cube-" + Guid.NewGuid().ToString("N");
 
-    private static async Task<string> Run(string file, params string[] args)
+    internal static async Task<string> Run(string file, params string[] args)
     {
         var start = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in args) start.ArgumentList.Add(arg);

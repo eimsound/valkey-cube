@@ -5,6 +5,21 @@ namespace ValkeyCube.Protocol.Tests;
 
 public sealed class ReplyTests
 {
+    [Theory]
+    [InlineData("10.0.0.1:6379@16379", "10.0.0.1")]
+    [InlineData("2001:db8::1:6379@16379,host", "2001:db8::1")]
+    [InlineData("cache:6379@16379", null)]
+    [InlineData("10.0.0.1:6379", null)]
+    [InlineData("10.0.0.1:6379@65536", null)]
+    [InlineData("10.0.0.1:0@16379", null)]
+    public void ClusterAddressRetainsBothPortsAndRequiresNumericIp(string address, string? ip)
+    {
+        var node = ValkeyReplies.ParseNode($"id {address} master - 0 0 1 connected");
+        Assert.Equal(address, node.Address);
+        Assert.Equal(ip == null ? null : new ClusterNodeAddress(System.Net.IPAddress.Parse(ip), 6379, 16379),
+            node.NumericAddress);
+    }
+
     [Fact]
     public async Task FailoverPreservesBothShardMastersAndOnlyThePromotedNodesSlotClaim()
     {

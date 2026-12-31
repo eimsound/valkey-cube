@@ -75,7 +75,7 @@ internal sealed class SlotLedger
         Conflicts = conflicts.ToImmutableArray();
         Owners = ranges.ToImmutableSortedDictionary(p => p.Key, p => (IReadOnlyList<SlotRange>)p.Value.ToImmutableArray(), StringComparer.Ordinal);
         Migrations = views.SelectMany(v => v.Cluster!.Migrations)
-            .Where(m => m.State.ToLowerInvariant() is not ("completed" or "failed" or "canceled" or "cancelled" or "success"))
+            .Where(m => !m.IsTerminal)
             .DistinctBy(m => (m.Name, m.Operation, m.SourceNode, m.TargetNode))
             .OrderBy(m => m.Name, StringComparer.Ordinal).ThenBy(m => m.Operation, StringComparer.Ordinal)
             .Select(m => m with { SlotRanges = m.SlotRanges.ToImmutableArray(), Fields = m.Fields.ToImmutableDictionary() })
