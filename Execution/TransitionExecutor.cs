@@ -1,4 +1,6 @@
+using System.Net;
 using ControllerRuntime.Client;
+using KubeMachinery.Meta;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
 using ValkeyCube.Planning;
@@ -144,6 +146,17 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 error = e;
                 result = ExecutionStatus.Failed;
             }
+            catch (KubeApiException e) when (op.Kind == "ConfigSync" && cursor.MutationStarted &&
+                step is EnsureMemberStep ensure && IsPinnedRecreation(snapshot.Target, ensure) &&
+                e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    or HttpStatusCode.UnprocessableEntity or HttpStatusCode.TooManyRequests)
+            {
+                // RecreatePodAsync only writes the Pod POST. A definitive rejection
+                // permits a fresh plan and PVC check. Lost responses stay dispatched.
+                cursor.MutationStarted = false;
+                error = e;
+                result = ExecutionStatus.Failed;
+            }
             catch (Exception e) when (!cursor.MutationStarted && OperationStateMachine.IsTransportFailure(e))
             {
                 error = e;
@@ -199,6 +212,10 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
         }
     }
 
+    private static bool IsPinnedRecreation(WorkloadTarget target, EnsureMemberStep step) =>
+        target.Names.IsCluster && step.Member is { Tier: MemberTier.Core, ExpectedNativeId: not null } &&
+        step.ColdRestore == null;
+
     private async Task<ExecutionStatus> RunStepAsync(Cursor cursor, ExecutionSnapshot snapshot, TransitionStep step,
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct)
     {
@@ -213,8 +230,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 await projector.ApplyFilesAsync(credentials, users, s.InitialSentinelPrimaryIp, ct);
                 break;
             case EnsureMemberStep s:
-                if (t.Names.IsCluster && s.Member is { Tier: MemberTier.Core, ExpectedNativeId: not null } &&
-                    s.ColdRestore == null)
+                if (IsPinnedRecreation(t, s))
                 {
                     var expected = s.Expectations.SingleOrDefault(e => e.Member == t.Names.Pod(s.Member));
                     if (expected?.PvcUid == null || !await projector.RecreatePodAsync(s.Member, credentials,
