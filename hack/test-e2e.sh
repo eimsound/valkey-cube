@@ -6,12 +6,13 @@ kind=${KIND:-kind}
 kubectl=${KUBECTL:-kubectl}
 export KIND_EXPERIMENTAL_PROVIDER=docker
 unset HELM_KUBEAPISERVER HELM_KUBETOKEN HELM_KUBECAFILE HELM_KUBECONTEXT
+unset HELM_KUBEASUSER HELM_KUBEASGROUPS HELM_KUBEINSECURE_SKIP_TLS_VERIFY HELM_KUBETLS_SERVER_NAME
 suffix=$(od -An -N8 -tx1 /dev/urandom | tr -d ' ')
 cluster="valkey-cube-$suffix"
 manager="valkey-cube:$suffix"
 valkey="valkey-low-nofile:$suffix"
 namespace="valkey-cube-system"
-created=false
+cleanup_cluster=false
 installed=false
 tmp=$(mktemp -d)
 export KUBECONFIG="$tmp/kubeconfig"
@@ -21,20 +22,20 @@ kube() {
 }
 
 cleanup() {
-    local status=$?
+    local status=$? cleanup_status=0
     set +e
-    if [[ $created == true ]]; then
+    if [[ $cleanup_cluster == true ]]; then
         if (( status != 0 )) && [[ $installed == true ]]; then
             kube get pods,pvc,valkeyclusters -o wide
             kube describe valkeycluster smoke
             kube logs deployment/valkey-cube-controller-manager --tail=100
             kube get events --sort-by=.lastTimestamp
         fi
-        "$kind" delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG" || status=1
+        "$kind" delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG" || cleanup_status=1
     fi
     docker image rm "$manager" "$valkey" >/dev/null 2>&1
-    rm -rf "$tmp" || status=1
-    exit "$status"
+    rm -rf "$tmp" || cleanup_status=1
+    exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -56,9 +57,10 @@ RUN mv /usr/local/bin/valkey-server /usr/local/bin/valkey-server.real && \
     chmod +x /usr/local/bin/valkey-server
 EOF
 
+# Kind can leave nodes behind if creation fails or is interrupted.
+cleanup_cluster=true
 "$kind" create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s \
     ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"}
-created=true
 kube apply --server-side --dry-run=server -f config/crd/bases
 
 if ! "$kind" load docker-image --name "$cluster" "$manager" "$valkey"; then

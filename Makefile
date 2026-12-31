@@ -73,6 +73,7 @@ lint: generate ## Verify formatting and build with warnings treated as errors.
 
 .PHONY: test
 test: manifests generate ## Run unit tests.
+	bash Tests/test-e2e-cleanup.sh
 	$(DOTNET) test ValkeyCube.slnx
 
 .PHONY: test-e2e
