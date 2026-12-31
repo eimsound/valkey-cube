@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.1.0-preview.7 - 2026-12-31
+
+### Upgrade from preview.6
+
+1. Check replication links and Sentinel quorum. If you manage RBAC separately, verify that the manager can create core API Events in each topology namespace. CRDs, webhook rules and the tool contract are unchanged.
+2. Roll out the preview.7 manager and verify that the separate `valkey-tool` image also uses preview.7. Review `manager.image.digest`, `--valkey-tool-image` and `VALKEY_TOOL_IMAGE` (Helm `manager.env`). Existing Jobs and Pods keep their original images.
+3. Check `Ready`, `Degraded` and the new `ReadServiceAvailable` condition. It reports whether the observed read Service selector matches a verified Ready replica. EndpointSlice updates can lag.
+
+### Fixed
+
+- Cluster and Sentinel wait for a verified replica with observed serving labels before switching reads to dedicated readers. When scaling to zero, verified readers can keep serving until a core replica is selectable. Retirement waits for a fresh check of the core selector. This applies to both `Fixed` and `HpaDelegated`.
+- Before clearing stale Sentinel entries with `SENTINEL RESET`, the operator checks that the remaining healthy voters meet quorum and see one another. Look for `AwaitingSentinelQuorum` during rediscovery. If quorum requires every voter, the operator skips the reset and reports `SentinelCleanupDeferred` under `Degraded`. The topology can remain `Ready`.
+- When several users are disabled or deleted together, the operator issues one `ACL LOAD` per affected member on each retry for the same file. Each requested `CLIENT KILL USER` can run separately without restarting the delay. A disconnect alone cannot confirm revocation.
+- The operator records pending credential rotation Event IDs in the internal ACL Secret and retries delivery in order across manager restarts. If the API blocks Event creation, the current ACL change can finish. The next rotation waits until the operator confirms delivery of `OperatorCredentialRotationCompleted`.
+
 ## 0.1.0-preview.6 - 2026-12-31
 
 ### Upgrade from preview.5

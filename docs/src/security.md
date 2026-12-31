@@ -70,7 +70,9 @@ Application ACLs apply to data Pods, including readers. Sentinel voters use sepa
 
 ### Verify revocation
 
-Both `enabled` and `disconnectOnRevoke` default to `true`. On disable or deletion, the operator reloads stale ACLs. Concurrent deletions share the retry window for loading the same ACL file while Kubernetes projects the Secret. The operator still requests `CLIENT KILL USER` separately for each user unless you set `disconnectOnRevoke: false`.
+Both `enabled` and `disconnectOnRevoke` default to `true`. When several users are disabled or deleted together, the manager runs one `ACL LOAD` per affected member per attempt. Kubernetes can take time to project the updated Secret. If the same processes keep reporting the old ACL, the retry delay increases from 2 seconds to 4, 8, 10 and finally 20 seconds.
+
+Unless you set `disconnectOnRevoke: false`, each revoked user gets a separate `CLIENT KILL USER`. A new deletion can disconnect that user's sessions during the wait without reloading the file or delaying the next attempt. If the ACL already matches, the operator can retry a failed disconnect on its own.
 
 Check the member and confirmation time on these `ValkeyUser` events.
 
@@ -91,4 +93,14 @@ kubectl annotate vkc prod-cluster valkey-cube.io/rotate-operator-credentials=rot
 kubectl describe vkc prod-cluster
 ```
 
-The controller waits for other operations to finish. At `OperatorCredentialRotationStarted` it keeps both passwords until all desired members accept the new one. At `OperatorCredentialRetirementPending` it removes the old password from the Secret. Wait for `OperatorCredentialRotationCompleted` and check `Ready`. Completion requires successful authentication with the new password and a matching single-password ACL on every member. It does not establish that existing sessions have ended.
+The controller waits for other operations to finish. Check the topology's Events for these steps in order.
+
+| Event | What the controller confirmed |
+| --- | --- |
+| `OperatorCredentialRotationStarted` | The internal ACL Secret holds both passwords. |
+| `OperatorCredentialRetirementPending` | All desired members accepted the new password. The controller removed the old password from the Secret. |
+| `OperatorCredentialRotationCompleted` | The controller authenticated to every member with the new password and verified the single-password ACL. Existing sessions may still be open. |
+
+The controller saves each pending Event ID with the corresponding change to the Secret. It retries delivery in order across manager restarts, reusing the same Event name if a response is lost. Events can arrive after the ACL change.
+
+If the API blocks Event creation, the current ACL update can finish and the topology can become `Ready`. **The next rotation waits until the controller confirms delivery of the completion Event.** Check manager logs for `Failed to deliver` and restore the manager's access to create core API Events in the topology namespace. Leave the internal Secret annotations intact. Wait for `OperatorCredentialRotationCompleted` and check `Ready` before requesting another rotation.

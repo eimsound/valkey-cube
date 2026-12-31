@@ -72,7 +72,9 @@ spec:
 
 ### 验证权限撤销
 
-`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。禁用或删除用户时，Operator 会重新加载过期的 ACL。Kubernetes 投射 Secret 期间，并发删除多个用户时，加载同一 ACL 文件的操作共用重试窗口。若未设置 `disconnectOnRevoke: false`，Operator 仍会为每个用户单独执行 `CLIENT KILL USER`。
+`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。Kubernetes 将 Secret 更新投射到 Pod 期间，若同时禁用和删除多个用户，Operator 每轮只在每个受影响的成员上执行一次 `ACL LOAD` 来加载同一份文件。若同一批进程仍上报旧 ACL，管理器依次等待 2、4、8、10、20 秒后重试，之后每次最多等待 20 秒。
+
+除非设置了 `disconnectOnRevoke: false`，Operator 会为每个被撤销权限的用户单独执行 `CLIENT KILL USER`。等待期间若又有用户被删除，Operator 仍可断开该用户的连接，无需重新加载文件，也不会推迟下次重试。若 ACL 已符合预期，Operator 可以单独重试失败的断连操作。
 
 请查看以下 `ValkeyUser` 事件中的成员名和确认时间。
 
@@ -93,4 +95,14 @@ kubectl annotate vkc prod-cluster valkey-cube.io/rotate-operator-credentials=rot
 kubectl describe vkc prod-cluster
 ```
 
-控制器等待其他操作结束后开始轮换。发出 `OperatorCredentialRotationStarted` 时，Secret 中同时保留新旧密码。所有目标成员接受新密码后，控制器从 Secret 移除旧密码并发出 `OperatorCredentialRetirementPending`。请等待 `OperatorCredentialRotationCompleted` 事件并检查 `Ready` 条件。只有在每个成员上用新密码认证成功且确认 ACL 只保留新密码后，轮换才算完成。该事件无法证明已有会话均已断开。
+控制器等待其他操作结束后开始轮换。请按顺序查看拓扑资源上的事件。
+
+| 事件 | 控制器已确认的状态 |
+| --- | --- |
+| `OperatorCredentialRotationStarted` | 内部 ACL Secret 中同时保留新旧密码。 |
+| `OperatorCredentialRetirementPending` | 所有目标成员均已接受新密码，控制器已从 Secret 移除旧密码。 |
+| `OperatorCredentialRotationCompleted` | 控制器已在每个成员上用新密码认证成功，且确认 ACL 只保留新密码。已有会话可能仍未断开。 |
+
+控制器更新 Secret 时一并保存待发送事件的 ID。即使管理器重启，控制器也会按顺序重试。若创建事件的响应丢失，重试时仍使用原事件名称。事件可能在 ACL 更新后才送达。
+
+若 API 阻止创建事件，本次 ACL 更新仍可完成，拓扑也可能已处于 `Ready` 状态。**控制器确认轮换完成事件已送达后，才会开始下一次轮换。** 请在管理器日志中查找 `Failed to deliver`，确认管理器可在拓扑所在的命名空间通过核心 API 创建 Event。保留内部 Secret 上的注解。等到 `OperatorCredentialRotationCompleted` 事件出现并确认 `Ready` 后，再请求下一次轮换。

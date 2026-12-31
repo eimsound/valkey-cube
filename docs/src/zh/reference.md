@@ -25,7 +25,7 @@ Helm Chart 默认为管理器请求 `64Mi` 内存，上限为 `256Mi`。可根�
 | `--webhook-cert-key` | `tls.key` | Webhook 私钥文件 |
 | `--webhook-client-ca-name` | 未设置 | 使用证书目录中的 CA 文件验证客户端 |
 | `--webhook-drain-delay` | `0` | 关闭时继续提供服务的时长，例如 `500ms`、`5s`、`1m` 或 `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` 或 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.6` | 指定备份和恢复镜像 |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` 或 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.7` | 指定备份和恢复镜像 |
 | `--backup-job-ttl-seconds` | 未设置 | 已结束备份 Job 的保留秒数，须为非负整数 |
 
 ## valkey-tool
@@ -94,8 +94,8 @@ valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
 ```sh
 make build
 make test
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.6
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.6
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.7
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.7
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

@@ -13,6 +13,10 @@ Compare `status.observedGeneration` with `metadata.generation`. Read the reasons
 
 For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
 
+For read traffic, check [`ReadServiceAvailable`](scaling.md#scale-readers) and the read Service's EndpointSlices. A reader count of zero is normal when core replicas serve reads. During a handoff, check the condition's reason to see which pool the operator is waiting for.
+
+If Sentinel reports `AwaitingSentinelQuorum`, check that the remaining voters can reach one another without the voter due for reset. If `spec.quorum` requires every voter, stale entries can trigger `SentinelCleanupDeferred` even with `Ready=True`. Check the `Degraded` message before intervening. A manual `SENTINEL RESET` also clears peer discovery and can interrupt quorum.
+
 ### When a topology step fails
 
 If you manage CRDs separately, update the Cluster and Sentinel CRDs before upgrading the manager so Kubernetes can store `status.topologyRetries`.

@@ -13,6 +13,10 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。两种拓扑都通过 `status.readyReadReplicas` 报告已就绪的只读副本数。
 
+要确认读流量去向，请查看 [`ReadServiceAvailable`](scaling.md) 和读 Service 的 EndpointSlice。由核心副本提供读服务时，只读副本数为零也属正常。切换期间，查看该条件的原因即可了解 Operator 正在等待哪组副本就绪。
+
+若 Sentinel 报告 `AwaitingSentinelQuorum`，请确认除待重置节点外，其余投票节点之间能相互通信。若 `spec.quorum` 要求全部节点投票，即使 `Ready=True`，过期记录也可能触发 `SentinelCleanupDeferred`。干预前请查看 `Degraded` 消息。手动执行 `SENTINEL RESET` 也会清空对等节点列表，可能导致票数暂时不足。
+
 ### 拓扑操作失败后何时重试
 
 若单独管理 CRD，请在升级管理器前更新 Cluster 和 Sentinel 的 CRD，以便 Kubernetes 保存 `status.topologyRetries`。
