@@ -163,8 +163,6 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
 
             var (snapshot, policy, now) = await ObservePolicyAsync(credentials.OperatorSecondaryPassword != null);
             var op = snapshot.Operation;
-            bool bootstrap = Initial(resource) || Health(snapshot) == TopologyHealthVerdict.Unbootstrapped;
-            string progressing = bootstrap ? "Bootstrapping" : "Progressing";
 
             async Task<ReconcileResult> Finish(string phase, string reason, string message, double delay,
                 TransitionPlan? plan = null, bool? active = null)
@@ -186,7 +184,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 }
                 if (snapshot.Plan(now, policy) is PlanDecision.Blocked { Kind: PlanBlockKind.VerificationTimedOut } timeout)
                     return await Finish("Degraded", timeout.Kind.ToString(), timeout.Reason, 10);
-                return await Finish(progressing, "AwaitingObservation", "Waiting for the dispatched step to converge", 2);
+                return await Finish("Progressing", "AwaitingObservation", "Waiting for the dispatched step to converge", 2);
             }
 
             if (resource is ValkeyCluster { Spec.ShardAutoscaling.Enabled: true } cluster &&
@@ -219,7 +217,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     metrics?.RecordOperationExecution(Kind, plan.OperationKind, result);
                     bool dispatched = result is ExecutionStatus.AwaitingObservation or ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
                     if (dispatched || result == ExecutionStatus.Succeeded) tracker.Dispatched(plan, now);
-                    return await Finish(failed ? "Degraded" : progressing, plan.OperationKind, rejection?.Message ?? result.ToString(),
+                    return await Finish(failed ? "Degraded" : "Progressing", plan.OperationKind, rejection?.Message ?? result.ToString(),
                         dispatched ? 2 : result is ExecutionStatus.Succeeded or ExecutionStatus.PreconditionFailed ? 1 : 5,
                         dispatched || result == ExecutionStatus.Succeeded ? plan : null,
                         dispatched || result == ExecutionStatus.BlockedByDisruptionBudget ||
@@ -229,10 +227,9 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     {
                         PlanBlockKind.RecoveryRequired => "RecoveryRequired",
                         _ when Health(snapshot) == TopologyHealthVerdict.RecoveryRequired => "RecoveryRequired",
-                        PlanBlockKind.AwaitingBootstrapRestore => "Bootstrapping",
                         PlanBlockKind.AmbiguousTopology or PlanBlockKind.VerificationTimedOut or PlanBlockKind.ZoneQuorumUnsafe
                             or PlanBlockKind.MemoryCeilingExceeded or PlanBlockKind.FlapCircuitOpen => "Degraded",
-                        _ => progressing
+                        _ => "Progressing"
                     };
                     return await Finish(phase, block.Kind.ToString(), block.Reason, block.RequeueAfter?.TotalSeconds ?? 10);
                 case PlanDecision.NoOp noop:
@@ -251,7 +248,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     {
                         TopologyHealthVerdict.Healthy => "Ready",
                         TopologyHealthVerdict.Degraded => "Degraded",
-                        _ => "Bootstrapping"
+                        _ => "Progressing"
                     };
                     var reasons = snapshot.Cluster?.Reasons ?? snapshot.Sentinel!.Reasons;
                     var detail = steady == "Ready" ? "Desired topology converged" :

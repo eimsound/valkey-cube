@@ -108,6 +108,24 @@ public class BootstrapTests
         Assert.IsType<PlanDecision.NoOp>(Decide(ready));
     }
 
+    [Theory]
+    [InlineData("Bootstrapping")]
+    [InlineData("Paused")]
+    [InlineData("Degraded")]
+    public void FirstConsensusHonorsElectedPrimaryAndWaitsForHealthyVoters(string phase)
+    {
+        var status = new ValkeySentinelStatus
+        {
+            Phase = phase,
+            ReadySentinels = 1,
+            Conditions = [new() { Type = "Bootstrapping", Status = "True" }]
+        };
+        var tilted = Sentinel(primary: 1, edit: m => m is { Tier: MemberTier.Sentinel, MemberId: 2 }
+            ? m.With(m.Runtime() with { Vote = m.Runtime().Vote! with { Tilt = true } }) : m);
+        Blocked(Plan(tilted, status: status), PlanBlockKind.AwaitingPodReadiness);
+        Assert.IsType<PlanDecision.NoOp>(Plan(Sentinel(primary: 1), status: status));
+    }
+
     private static PlanningPolicyContext Restore(int count = 3, bool full = false)
     {
         var shards = Enumerable.Range(0, count).Select(i => new ShardBackupArtifact($"source-{i}", "key", 1, "hash",
@@ -207,6 +225,29 @@ public class BootstrapTests
         Assert.Equal("bucket", step.ColdRestore.S3.Bucket);
         Assert.Equal(id, step.StepId);
         Assert.NotEqual(plan.PlanDigest, Execute(Plan(Fresh(3, false), spec, input), "Restore").PlanDigest);
+    }
+
+    [Fact]
+    public void IncompleteCoverageRequiresEvidenceOfUnfinishedBootstrap()
+    {
+        var partial = Fresh(3, true) with
+        {
+            Health = TopologyHealthVerdict.Degraded,
+            AssignedSlotCount = 5462,
+            UnassignedSlotRanges = [new(5462, 16383)],
+            SlotsByNativeId = Cluster().SlotsByNativeId.Take(1).ToDictionary()
+        };
+        Blocked(Plan(partial), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Degraded" }), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new()
+        {
+            Phase = "Bootstrapping",
+            Conditions = [new() { Type = "Bootstrapping", Status = "False" }]
+        }), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Bootstrapping", ReadyShards = 1 }),
+            PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new() { Phase = "Bootstrapping", CompletedRestoreUid = "done" }),
+            PlanBlockKind.AmbiguousTopology);
     }
 
     [Fact]
