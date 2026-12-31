@@ -8,7 +8,10 @@ using static ValkeyCube.Api.V1alpha1.ValkeyOperationPhases;
 
 namespace ValkeyCube.Execution;
 
-public sealed record AclSyncResult(ExecutionStatus Status, IReadOnlyList<string> Applied, IReadOnlyList<string> Failed);
+public sealed record AclSyncResult(ExecutionStatus Status, IReadOnlyList<string> Applied, IReadOnlyList<string> Failed)
+{
+    internal string? OperationId { get; init; }
+}
 
 public sealed partial class PeripheralOperationCoordinator(TransitionExecutor executor, string clusterDomain = "cluster.local")
 {
@@ -88,6 +91,7 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
+        string? operationId = null;
         var applied = ImmutableArray.CreateBuilder<string>();
         var failed = ImmutableArray.CreateBuilder<string>();
         var status = await State.RunAsync(snapshot, async cursor =>
@@ -114,6 +118,7 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
                  snapshot.Operation is { Kind: "AclSync" } previous &&
                  previous.TargetUid == snapshot.Target.Uid && previous.RequestUid == requestId);
             var op = cursor.Start("AclSync", requestId);
+            operationId = op.Id;
             op.DeadlineAt = executor.Deadline;
             await cursor.SaveAsync(op, ct);
             var primary = snapshot.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known;
@@ -147,6 +152,6 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             await cursor.SaveAsync(op, ct);
             return op.Phase == Succeeded ? ExecutionStatus.Succeeded : ExecutionStatus.Failed;
         }, ct);
-        return new(status, applied.ToImmutable(), failed.ToImmutable());
+        return new(status, applied.ToImmutable(), failed.ToImmutable()) { OperationId = operationId };
     }
 }

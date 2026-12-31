@@ -15,7 +15,7 @@ internal sealed class AclReloadRetry
 
     private readonly record struct Member(string Name, string? PodUid, string RunId, string Digest);
     private sealed record Attempt(string Request, string? Dispatch, HashSet<Member> Members,
-        string[] Unavailable, int Delay, DateTimeOffset RetryAt);
+        string[] Unavailable, int Delay, DateTimeOffset LoadedAt);
     private readonly Dictionary<string, Attempt> attempts = [];
 
     private static Member Identity(ObservedMember m) => new(m.Name, m.PodUid, m.Live!.RunId, m.Live.AclDigest);
@@ -32,12 +32,21 @@ internal sealed class AclReloadRetry
         lock (attempts)
         {
             if (!attempts.TryGetValue(snapshot.Target.Uid, out var last) ||
-                last.Request != request || last.Dispatch != op.RequestUid || last.RetryAt <= now ||
+                last.Request != request || last.Dispatch != op.RequestUid ||
                 (op.Phase == "Failed") != (last.Unavailable.Length > 0) ||
                 !last.Unavailable.SequenceEqual(unavailable ?? [])) return 0;
+            // A wall-clock correction must not turn a short retry into an
+            // unbounded wait or carry the old backoff into the next attempt.
+            double elapsed = (now - last.LoadedAt).TotalSeconds;
+            if (elapsed >= last.Delay) return 0;
+            if (elapsed < 0)
+            {
+                attempts.Remove(snapshot.Target.Uid);
+                return 0;
+            }
             foreach (var m in members)
                 if (m.Live == null || !last.Members.Contains(Identity(m))) return 0;
-            return (int)Math.Ceiling((last.RetryAt - now).TotalSeconds);
+            return (int)Math.Ceiling(last.Delay - elapsed);
         }
     }
 
@@ -50,11 +59,12 @@ internal sealed class AclReloadRetry
             // Either controller may own the next attempt at the same file.
             int delay = attempts.TryGetValue(uid, out var last) && last.Request == request &&
                 (dispatch == null || dispatch == request || dispatch == last.Dispatch) &&
-                last.RetryAt.AddSeconds(15) >= now && loaded.IsSubsetOf(last.Members)
+                now >= last.LoadedAt && now - last.LoadedAt <= TimeSpan.FromSeconds(last.Delay + 15) &&
+                loaded.IsSubsetOf(last.Members)
                 ? Math.Min(10, 2 * last.Delay) : 2;
             if (attempts.Count >= 256 && !attempts.ContainsKey(uid))
-                attempts.Remove(attempts.MinBy(entry => entry.Value.RetryAt).Key);
-            attempts[uid] = new(request, dispatch, loaded, unavailable ?? [], delay, now.AddSeconds(delay));
+                attempts.Remove(attempts.MinBy(entry => entry.Value.LoadedAt).Key);
+            attempts[uid] = new(request, dispatch, loaded, unavailable ?? [], delay, now);
         }
     }
 

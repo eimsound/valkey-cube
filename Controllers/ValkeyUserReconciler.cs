@@ -33,7 +33,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
 
     private readonly AclReloadRetry aclRetry = AclReloadRetry.For(client);
     private readonly ConcurrentDictionary<string, Lazy<Task<SyncOutcome>>> syncs = new();
-    private readonly Dictionary<string, (DateTimeOffset RetryAt, int Applied)> verificationRetries = [];
+    private readonly Dictionary<string, (DateTimeOffset ObservedAt, int Applied)> verificationRetries = [];
     private const int VerificationDelay = 2;
     private DateTimeOffset Now => (clock ?? TimeProvider.System).GetUtcNow();
     private readonly IReader reader = apiReader ?? client;
@@ -105,7 +105,7 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             ? await SyncAsync(target, selection, secret, credentials, requestId, resource, ct)
             : await ShareAsync(requestId, () => SyncAsync(target, selection, secret, credentials, requestId, null, ct), ct);
 
-        if (outcome.Reason == "Retry") return After(1);
+        if (outcome.Reason == "Retry") return After(outcome.Delay);
         if (outcome.Reason == "TargetNotReady")
         {
             if (deleting && !await HasDataPodsAsync()) return await client.FinalizerAsync(resource, Finalizer, ct);
@@ -144,6 +144,55 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         finally { syncs.TryRemove(id, out _); }
     }
 
+    // GETUSER cannot prove that CLIENT KILL succeeded. Retain only acknowledgements
+    // followed by a clean observation of the same processes. A recovery checkpoint
+    // can replace the failed ACL operation while the unavailable peers are pending.
+    private readonly record struct Peer(string Name, string? PodUid, string? RunId, string? Digest)
+    {
+        internal static Peer From(ObservedMember m) => new(m.Name, m.PodUid, m.Live?.RunId, m.Live?.AclDigest);
+    }
+
+    private sealed record Disconnects(string Request, HashSet<Peer> Peers)
+    {
+        // Several deleting users can share the desired file but require independent kills.
+        internal readonly Dictionary<string, string> Operations = [];
+    }
+
+    private readonly Dictionary<string, Disconnects> disconnects = [];
+
+    private bool Disconnected(ExecutionSnapshot snapshot, string request, string dispatch, ObservedMember[] data)
+    {
+        var uid = snapshot.Target.Uid;
+        lock (disconnects)
+        {
+            if (!disconnects.TryGetValue(uid, out var previous)) return false;
+            var op = snapshot.Operation;
+            bool known = op?.Kind != "AclSync" || op.TargetUid == uid && op.Phase is "Failed" or "Succeeded" &&
+                op.RequestUid != null && previous.Operations.TryGetValue(op.RequestUid, out var id) && id == op.Id;
+            if (known && previous.Request == request && data.All(m => m.Live?.AclDrifted != true) &&
+                previous.Peers.SetEquals(data.Select(Peer.From)))
+                return previous.Operations.ContainsKey(dispatch);
+            disconnects.Remove(uid);
+            return false;
+        }
+    }
+
+    private void RecordDisconnect(string uid, string request, string dispatch, string operation, ObservedMember[] data)
+    {
+        var peers = data.Select(Peer.From).ToHashSet();
+        lock (disconnects)
+        {
+            if (!disconnects.TryGetValue(uid, out var previous) || previous.Request != request ||
+                !previous.Peers.SetEquals(peers))
+            {
+                if (disconnects.Count >= 256) disconnects.Remove(disconnects.Keys.First());
+                disconnects[uid] = previous = new(request, peers);
+            }
+            if (previous.Operations.Count >= 256) previous.Operations.Remove(previous.Operations.Keys.First());
+            previous.Operations[dispatch] = operation;
+        }
+    }
+
     private async Task<SyncOutcome> SyncAsync(PeripheralTarget target, AclUserSelection selection, V1Secret secret,
         InternalCredentialBundle credentials, string requestId, ValkeyUser? deletion, CancellationToken ct)
     {
@@ -159,7 +208,8 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
         {
             lock (verificationRetries)
             {
-                if (verificationRetries.TryGetValue(id, out var retry) && retry.RetryAt > Now)
+                if (verificationRetries.TryGetValue(id, out var retry) &&
+                    (Now - retry.ObservedAt).TotalSeconds is >= 0 and < VerificationDelay)
                     return new("VerifyingAcl", VerificationDelay, retry.Applied);
                 verificationRetries.Remove(id);
             }
@@ -172,47 +222,84 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
 
         var drifted = data.Where(m => m.Live?.AclDrifted == true).ToArray();
         var unavailable = data.Where(m => m.Live == null).Select(m => m.Name).Order(StringComparer.Ordinal).ToArray();
-        bool canAccept = CanAcceptLiveAcl(target, selection, requestId);
+        var dispatchId = deletion == null ? requestId : $"{deletion.Metadata.Uid}:delete:{deletion.Metadata.ResourceVersion}";
+        if (dispatchId.Length > 64) dispatchId = AclUserSelection.Hash(dispatchId);
+        bool Unapplied(ApplicationUser app) =>
+            selection.Winners[app.Spec.Username].Status?.AppliedRevision != selection.Revision(target.Uid, app);
+        var disabled = selection.Applications.Where(a => !a.Spec.Enabled && a.Spec.DisconnectOnRevoke).ToArray();
+        // A drift repair can load the right ACL and then fail to kill sessions.
+        // Any sibling may have dispatched that repair and reported its failures.
+        bool retryKill = disabled.Length > 0 && selection.Applications.Any(app =>
+            selection.Winners[app.Spec.Username].Status?.FailedMembers?.Any(name =>
+                snapshot.Members.GetValueOrDefault(name) is { PodTerminating: false, Live: not null }) == true);
+        bool pending = deletion?.Spec?.DisconnectOnRevoke == true || disabled.Any(Unapplied) || retryKill;
+        bool acknowledged = Disconnected(snapshot, requestId, dispatchId, data);
+        bool active = op is { Phase: not ("Succeeded" or "Failed") };
+        bool retryAcl = op is { Kind: "AclSync" } && (active || op.Phase == "Failed" && op.RequestUid == requestId);
+        bool canAccept = !pending && !retryAcl && (!active || !selection.Applications.Any(Unapplied));
         SyncOutcome Missing(int delay) =>
             new("AclSyncPending", delay, data.Length - unavailable.Length, unavailable.Take(256).ToList(), true);
 
-        if (deletion == null && drifted.Length == 0 && unavailable.Length == 0 && (completed || canAccept))
+        if (deletion == null && drifted.Length == 0 && unavailable.Length == 0 &&
+            (canAccept || completed && (!pending || acknowledged)))
         {
             aclRetry.Verified(target.Uid);
             return new("AclApplied", 30, data.Length);
         }
 
-        // A missing Pod is not ACL drift. Keep the user pending without
-        // replacing the target's recovery checkpoint to reload healthy peers.
-        if (deletion == null && drifted.Length == 0 && unavailable.Length > 0 &&
-            (completed || canAccept || !selection.Applications.Any(a => !a.Spec.Enabled && a.Spec.DisconnectOnRevoke)))
+        // A stale operation is not a pending revoke. Leave the recovery checkpoint
+        // alone, keep reporting unavailable members and never finalize on a subset.
+        if (unavailable.Length > 0 && drifted.Length == 0 &&
+            (!pending || acknowledged || unavailable.Length == data.Length))
+        {
+            aclRetry.Verified(target.Uid);
             return Missing(5);
+        }
 
-        var dispatchId = deletion == null ? requestId : $"{deletion.Metadata.Uid}:delete:{deletion.Metadata.ResourceVersion}";
-        if (dispatchId.Length > 64) dispatchId = AclUserSelection.Hash(dispatchId);
-        // A topology LOAD cannot stand in for CLIENT KILL. Keep deletion
-        // and pending disconnects tied to their own acknowledged dispatch.
+        // A topology LOAD cannot stand in for CLIENT KILL. Rate-limit stale
+        // projections only, never a needed disconnect on an already matching ACL.
         var required = deletion != null || !canAccept ? dispatchId : null;
-        int remaining = aclRetry.Remaining(snapshot, requestId, drifted, Now, required, unavailable);
+        int remaining = drifted.Length == 0 ? 0 : aclRetry.Remaining(snapshot, requestId, drifted, Now, required, unavailable);
         if (remaining > 0)
             return unavailable.Length == 0 ? new("VerifyingAcl", remaining, data.Length) : Missing(remaining);
 
         var result = await operations.ExecuteAclUserSyncAsync(snapshot, dispatchId, credentials, selection.Applications,
             deletion == null ? [] : [deletion.Spec!], ct);
         metrics?.RecordOperationExecution(workload.Names.Kind, "AclSync", result.Status);
-        if (result.Status == ExecutionStatus.Succeeded ||
-            result.Status == ExecutionStatus.Failed && unavailable.Length > 0 && result.Failed.SequenceEqual(unavailable))
+        bool partial = result.Status == ExecutionStatus.Failed && unavailable.Length > 0 &&
+            result.Failed.SequenceEqual(unavailable) && result.Applied.Count == data.Length - unavailable.Length;
+        if (result.Status == ExecutionStatus.Succeeded || partial)
             aclRetry.Loaded(target.Uid, requestId, dispatchId, drifted, Now, unavailable);
-        if (result.Status != ExecutionStatus.Succeeded)
+        if (result.Status != ExecutionStatus.Succeeded && !(partial && pending))
+        {
+            if (result.Status == ExecutionStatus.AmbiguousOutcomeAwaitingObservation && disabled.Length > 0)
+            {
+                var unconfirmed = data.Select(m => m.Name).Except(result.Applied).Order(StringComparer.Ordinal);
+                return new("AclSyncPending", 5, result.Applied.Count, unconfirmed.Take(256).ToList(), true);
+            }
+            // A barrier or a lost CAS gives no new evidence about a failed disconnect.
+            if (retryKill && result.Failed.Count == 0) return new("Retry", 5);
+            if (unavailable.Length > 0 && result.Failed.Count == 0) return Missing(5);
             return new("AclSyncPending", 5, result.Applied.Count == 0 && result.Failed.Count == 0 ? null : result.Applied.Count,
                 result.Failed.Count == 0 ? null : result.Failed.Take(256).ToList(), result.Status == ExecutionStatus.Failed);
+        }
 
         var fresh = await reader.ResolveAsync(workload.Namespace, reference, ct);
         if (fresh?.Uid != target.Uid || fresh.Paused || fresh.Deleting) return new("Retry", 1);
         var verification = await fresh.ObserveAsync(reader, probe, ct);
-        data = Data(verification);
-        if (data.Length == 0 || data.Any(m => m.Live?.AclDrifted != false) ||
-            !await CurrentAsync(verification, null))
+        var verified = Data(verification);
+        static (string, string?, string?) Process(ObservedMember m) => (m.Name, m.PodUid, m.Live?.RunId);
+        bool clean = verified.Length > 0 && verified.All(m => m.Live?.AclDrifted != true) &&
+            (!pending || data.Select(Process).ToHashSet().SetEquals(verified.Select(Process))) &&
+            await CurrentAsync(verification, null);
+        if (pending && clean && result.OperationId is { } dispatched)
+            RecordDisconnect(target.Uid, requestId, dispatchId, dispatched, verified);
+        if (partial)
+        {
+            if (clean) aclRetry.Verified(target.Uid);
+            return Missing(5);
+        }
+        if (!clean || verified.Any(m => m.Live == null))
         {
             if (deletion == null && verification.Operation is { Id: { } operationId, Phase: "Succeeded" } done &&
                 done.RequestUid == requestId)
@@ -220,13 +307,13 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
                 lock (verificationRetries)
                 {
                     if (verificationRetries.Count >= 256) verificationRetries.Clear();
-                    verificationRetries[operationId] = (Now.AddSeconds(VerificationDelay), result.Applied.Count);
+                    verificationRetries[operationId] = (Now, result.Applied.Count);
                 }
             }
             return new("VerifyingAcl", VerificationDelay, result.Applied.Count);
         }
         aclRetry.Verified(target.Uid);
-        return new("AclApplied", 30, data.Length);
+        return new("AclApplied", 30, verified.Length);
 
         // Observation resolves users and Secrets independently. Check both what it
         // probed and what is current after probing, including password-only rotations.
@@ -244,24 +331,6 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
             var root = await reader.ResolveAsync(workload.Namespace, reference, ct);
             return root?.Uid == target.Uid && root.Version == observed.Version;
         }
-    }
-
-    private static bool CanAcceptLiveAcl(PeripheralTarget target, AclUserSelection selection, string requestId)
-    {
-        var op = target.Operation;
-        bool active = op is { Phase: not ("Succeeded" or "Failed") };
-        if (op is { Kind: "AclSync" } && (active || op.Phase == "Failed" && op.RequestUid == requestId))
-            return false;
-
-        // Keep existing revisions during unrelated barriers. For a new revision,
-        // GETUSER can prove matching permissions but cannot prove CLIENT KILL.
-        foreach (var app in selection.Applications)
-        {
-            if (!active && (app.Spec.Enabled || !app.Spec.DisconnectOnRevoke)) continue;
-            var applied = selection.Winners[app.Spec.Username].Status?.AppliedRevision;
-            if (applied != selection.Revision(target.Uid, app)) return false;
-        }
-        return true;
     }
 
     private static ObservedMember[] Data(ExecutionSnapshot snapshot) =>

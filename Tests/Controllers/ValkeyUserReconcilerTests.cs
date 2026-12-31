@@ -3,6 +3,7 @@ using ControllerRuntime.Client;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
 using ValkeyCube.Observation;
+using ValkeyCube.Protocol;
 using ValkeyCube.Workloads;
 using Xunit;
 using k8s.Models;
@@ -237,19 +238,292 @@ public sealed class ValkeyUserReconcilerTests
         });
     }
 
+    private const string MissingPod = "db-vkc-s0-1";
+
+    private static async Task DisableAlice(PeripheralFixture f)
+    {
+        var user = await f.Read<ValkeyUser>("alice");
+        user.Spec!.Enabled = false;
+        await f.Client.UpdateAsync(user);
+    }
+
+    private static async Task<string> Checkpoint(PeripheralFixture f, string kind, string phase,
+        string? request = null, int deadline = 60)
+    {
+        var root = await f.F.Cluster();
+        root.Status!.Operation = new()
+        {
+            Id = Guid.NewGuid().ToString("N"), Kind = kind, Phase = phase, TargetUid = f.F.Target.Uid,
+            RequestUid = request, DeadlineAt = f.Clock.GetUtcNow().AddSeconds(deadline).UtcDateTime,
+            Attempt = 6, UpdatedAt = f.Clock.GetUtcNow().UtcDateTime, RequestGeneration = root.Metadata.Generation
+        };
+        await f.Client.Status().UpdateAsync(root);
+        return (await f.F.Cluster()).Metadata.ResourceVersion;
+    }
+
+    private static async Task AssertMissing(PeripheralFixture f, string name = "alice")
+    {
+        var status = (await f.Read<ValkeyUser>(name)).Status!;
+        Assert.Equal("AclSyncPending", status.Conditions![0].Reason);
+        Assert.Equal(5, status.AppliedMembers);
+        Assert.Equal(MissingPod, Assert.Single(status.FailedMembers!));
+    }
+
+    [Fact]
+    public async Task AppliedDisableRepairsReachableDriftOnceWhilePodMissing()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f);
+        await f.Run(f.User, "alice");
+        var enabled = Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]);
+        await DisableAlice(f);
+        await f.Run(f.User, "alice");
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(MissingPod));
+        f.F.StaleAcls[2] = enabled;
+        f.F.Wire.OnSend = command =>
+        {
+            if (command == "acl") f.F.StaleAcls.Clear();
+            return Task.CompletedTask;
+        };
+        int before = f.F.Wire.Sent.Count;
+        await f.Run(f.User, "alice");
+        Assert.Contains("kill alice", f.F.Wire.Sent.Skip(before));
+        var root = await f.F.Cluster();
+        Assert.Equal("Failed", root.Status!.Operation!.Phase);
+        int sent = f.F.Wire.Sent.Count;
+        for (int i = 0; i < 4; i++)
+        {
+            f.Clock.Advance(15);
+            await f.Run(f.User, "alice");
+            await AssertMissing(f);
+        }
+        Assert.Equal(sent, f.F.Wire.Sent.Count);
+        Assert.Equal(root.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+    }
+
+    [Theory]
+    [InlineData("Dispatched", 60, true)]
+    [InlineData("Dispatched", -1, true)]
+    [InlineData("Dispatched", 60, false)]
+    [InlineData("Failed", -1, true)]
+    [InlineData("Failed", -1, false)]
+    public async Task StaleAclOperationDoesNotReplaceMissingMemberStatus(string phase, int deadline, bool legacy)
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f);
+        await DisableAlice(f);
+        await f.Run(f.User, "alice");
+        var applied = (await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision;
+        Assert.NotNull(applied);
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(MissingPod));
+        await f.Run(f.User, "alice");
+        var request = legacy ? AclUserSelection.Hash($"alice:{applied}") : (await f.F.Cluster()).Status!.Operation!.RequestUid;
+        var version = await Checkpoint(f, "AclSync", phase, request, deadline);
+        int sent = f.F.Wire.Sent.Count;
+        await f.Run(f.User, "alice", 2);
+        await AssertMissing(f);
+        Assert.Equal(sent, f.F.Wire.Sent.Count);
+        Assert.Equal(version, (await f.F.Cluster()).Metadata.ResourceVersion);
+    }
+
+    [Theory]
+    [InlineData(false, "ConfigSync")]
+    [InlineData(true, "Recovery")]
+    public async Task PartialDisconnectPreservesRecoveryUntilProcessesOrGrantsChange(bool deleting, string kind)
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        await f.Run(f.User, "alice");
+        await f.Run(f.User, "bob");
+        var alice = await f.Read<ValkeyUser>("alice");
+        var enabled = Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]);
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(MissingPod));
+        if (deleting) await f.Client.DeleteAsync(alice);
+        else await DisableAlice(f);
+        int initialLoads = f.F.Wire.Sent.Count(x => x == "acl");
+        await f.Run(f.User, "alice");
+        Assert.Equal(5, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        var failed = await f.F.Cluster();
+        Assert.Equal("Failed", failed.Status!.Operation!.Phase);
+        f.Clock.Advance(20);
+        await f.Run(f.User, "alice");
+        Assert.Equal(failed.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+
+        var recovery = await Checkpoint(f, kind, "Failed");
+        for (int i = 0; i < 4; i++)
+        {
+            f.Clock.Advance(15);
+            await f.Run(f.User, "bob");
+            await f.Run(f.User, "alice");
+            await AssertMissing(f, "bob");
+            if (!deleting) await AssertMissing(f);
+            var pending = await f.Read<ValkeyUser>("alice");
+            Assert.Equal(alice.Status!.AppliedRevision, pending.Status!.AppliedRevision);
+            Assert.NotEmpty(pending.Metadata.Finalizers);
+        }
+        Assert.Equal(recovery, (await f.F.Cluster()).Metadata.ResourceVersion);
+        Assert.Equal(initialLoads + 5, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(5, f.F.Wire.Sent.Count(x => x == "kill alice"));
+
+        f.F.RunIds[2] = "new-process";
+        await f.Run(f.User, "alice");
+        Assert.Equal(10, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        var bob = await f.Read<ValkeyUser>("bob");
+        bob.Spec!.AclRules.Add("+ping");
+        await f.Client.UpdateAsync(bob);
+        await f.Run(f.User, "alice");
+        Assert.Equal(15, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        f.F.StaleAcls[2] = enabled;
+        await f.Run(f.User, "alice");
+        Assert.Equal(20, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        f.F.StaleAcls.Clear();
+        await f.F.Turn();
+        await f.F.ReadyPods();
+        await f.Run(f.User, "alice");
+        Assert.Equal(26, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        if (deleting) Assert.Equal("bob", Assert.Single(await f.Client.ListAsync<ValkeyUser>()).Metadata.Name);
+        else Assert.NotEqual(alice.Status!.AppliedRevision, (await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
+    }
+
+    [Fact]
+    public async Task ConcurrentDeletionsNeedIndependentDisconnectsWithoutAlternatingRetries()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        await f.Run(f.User, "alice");
+        await f.Run(f.User, "bob");
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(MissingPod));
+        await f.Client.DeleteAsync(await f.Read<ValkeyUser>("alice"));
+        await f.Client.DeleteAsync(await f.Read<ValkeyUser>("bob"));
+        for (int i = 0; i < 3; i++)
+        {
+            await f.Run(f.User, "alice");
+            await f.Run(f.User, "bob");
+            f.Clock.Advance(15);
+        }
+        Assert.Equal(5, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        Assert.Equal(5, f.F.Wire.Sent.Count(x => x == "kill bob"));
+        Assert.Equal(2, (await f.Client.ListAsync<ValkeyUser>()).Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReachableKillFailureCannotBeMistakenForAnUnavailableOnlyFailure(bool alreadyApplied)
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f);
+        await f.Run(f.User, "alice");
+        var enabled = Encoding.UTF8.GetString((await f.F.Acl()).Data["users.acl"]);
+        await DisableAlice(f);
+        if (alreadyApplied)
+        {
+            await f.Run(f.User, "alice");
+            f.F.StaleAcls[2] = enabled;
+        }
+        int before = f.F.Wire.Sent.Count;
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(MissingPod));
+        var load = f.F.Wire.OnSend!;
+        f.F.Wire.OnSend = command =>
+        {
+            if (command == "kill alice") throw new Resp3ServerException(new Resp3Value.SimpleError("ERR rejected"));
+            f.F.StaleAcls.Clear();
+            return load(command);
+        };
+        await f.Run(f.User, "alice");
+        Assert.Equal(6, (await f.Read<ValkeyUser>("alice")).Status!.FailedMembers!.Count);
+        f.F.Wire.OnSend = load;
+        await f.Run(f.User, "alice");
+        await AssertMissing(f);
+        f.Clock.Advance(30);
+        await f.Run(f.User, "alice");
+        Assert.Equal(10, f.F.Wire.Sent.Skip(before).Count(x => x == "kill alice"));
+    }
+
+    [Fact]
+    public async Task RestartBetweenKillAndVerificationCannotAcknowledgeReplacement()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f);
+        await DisableAlice(f);
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(MissingPod));
+        var load = f.F.Wire.OnSend!;
+        f.F.Wire.OnSend = async command =>
+        {
+            await load(command);
+            if (command == "kill alice") f.F.RunIds[0] = "new-process";
+        };
+        await f.Run(f.User, "alice");
+        f.F.Wire.OnSend = load;
+        await f.Run(f.User, "alice");
+        await AssertMissing(f);
+        Assert.Equal(10, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        var version = await Checkpoint(f, "Recovery", "Dispatched");
+        await f.Run(f.User, "alice");
+        await AssertMissing(f);
+        Assert.Equal(version, (await f.F.Cluster()).Metadata.ResourceVersion);
+    }
+
+    [Fact]
+    public async Task TopologyFirstDisableStillNeedsClientKill()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f, "bob");
+        await f.Run(f.User, "alice");
+        await DisableAlice(f);
+        await f.F.Turn();
+        Assert.Null((await f.F.Cluster()).Status!.Operation!.RequestUid);
+        Assert.DoesNotContain("kill alice", f.F.Wire.Sent);
+        await f.Run(f.User, "bob");
+        await f.Run(f.User, "alice");
+        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "kill alice"));
+        Assert.Equal("AclApplied", (await f.Read<ValkeyUser>("alice")).Status!.Conditions![0].Reason);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ProjectionLagCannotPingPongBetweenTopologyAndUsers(bool topologyFirst)
+    public async Task BackwardClockJumpResetsAclRetry(bool topologyFirst)
     {
         using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await BindUsers(f);
+        var load = f.F.Wire.OnSend;
+        f.F.Wire.OnSend = null;
+        if (topologyFirst) await f.F.Turn();
+        else await f.Run(f.User, "alice");
+        f.Clock.Advance(-3600);
+        f.F.Wire.OnSend = load;
+        await f.Run(f.User, "alice");
+        Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.NotNull((await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ProjectionLagCannotPingPongBetweenTopologyAndUsers(bool topologyFirst, bool cluster)
+    {
+        using var f = new PeripheralFixture(cluster: cluster);
+        int members = cluster ? 6 : 3;
+        async Task<ValkeyOperationRecord> Operation() => cluster ? (await f.F.Cluster()).Status!.Operation! :
+            (await f.F.Sentinel()).Status!.Operation!;
         await f.F.Bootstrap();
         await BindUsers(f, "bob");
         var load = f.F.Wire.OnSend;
         f.F.Wire.OnSend = null; // The API has the new file, kubelet still mounts the old one.
         if (topologyFirst) await f.F.Turn();
         else await f.Run(f.User, "alice");
-        var first = (await f.F.Cluster()).Status!.Operation!;
+        var first = await Operation();
         Assert.Equal("Succeeded", first.Phase);
 
         // Replay queued events from root checkpoints and sibling status patches.
@@ -262,21 +536,21 @@ public sealed class ValkeyUserReconcilerTests
         }
         await Drain();
         await Drain();
-        Assert.Equal(6, f.F.Wire.Sent.Count(x => x == "acl"));
-        Assert.Equal(first.Id, (await f.F.Cluster()).Status!.Operation!.Id);
+        Assert.Equal(members, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(first.Id, (await Operation()).Id);
         Assert.All(await f.Client.ListAsync<ValkeyUser>(), u => Assert.Null(u.Status!.AppliedRevision));
 
         f.Clock.Advance(2);
         f.F.Wire.OnSend = load;
         await Drain();
         await Drain();
-        Assert.Equal(12, f.F.Wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(2 * members, f.F.Wire.Sent.Count(x => x == "acl"));
         Assert.All(await f.Client.ListAsync<ValkeyUser>(), u =>
         {
             Assert.NotNull(u.Status!.AppliedRevision);
-            Assert.Equal(6, u.Status.AppliedMembers);
+            Assert.Equal(members, u.Status.AppliedMembers);
         });
-        Assert.Equal("Ready", (await f.F.Cluster()).Status!.Phase);
+        Assert.Equal("Ready", cluster ? (await f.F.Cluster()).Status!.Phase : (await f.F.Sentinel()).Status!.Phase);
     }
 
     [Theory]
