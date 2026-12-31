@@ -113,6 +113,8 @@ kubectl wait --for=jsonpath='{.status.phase}'=Succeeded vkr/prod-cluster-restore
 kubectl wait --for=condition=Ready vkc/prod-cluster-restored --timeout=1h
 ```
 
+If a manifest or shard is missing, `ValkeyRestore` fails with `RestoreObjectNotFound`. Check the object key in `status.conditions` against the backup prefix and manifest. Transient S3 GET failures get up to three attempts. If the restore init container still reports a storage error or timeout after three restarts, the controller fails the restore with `RestoreInitRetriesExhausted`.
+
 Create new `ValkeyUser` resources for the restored target. Verify application keys before switching clients.
 
 ## Take CSI snapshots

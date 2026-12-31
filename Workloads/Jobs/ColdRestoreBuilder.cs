@@ -19,6 +19,7 @@ public static class ColdRestoreBuilder
             new() { Name = "restore-spool", MountPath = "/restore-spool" },
             new() { Name = "tmp", MountPath = "/tmp" }
         ]);
+        restore.TerminationMessagePolicy = "FallbackToLogsOnError";
         volumes.Add(ToolTemplate.Spool("restore-spool", options.Spool ?? new()));
         ToolTemplate.AddS3(target, options.S3, options.IsolatedS3Prefix, restore, volumes);
         if (!string.IsNullOrWhiteSpace(options.ExpectedManifestSha256))

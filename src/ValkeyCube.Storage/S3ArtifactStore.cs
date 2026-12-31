@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Amazon.Runtime;
@@ -14,6 +15,14 @@ public sealed record S3StoreOptions(Uri? Endpoint, string Bucket, string? Prefix
 /// <summary>TotalBytes is the sum of the verified shard payload lengths.</summary>
 public sealed record UploadedBackupResult(string ManifestKey, string ManifestSha256, long TotalBytes);
 public sealed record DownloadedManifestResult(BackupManifest Manifest, string ManifestSha256);
+
+public sealed class S3ReadException : IOException
+{
+    public bool IsNotFound { get; }
+
+    internal S3ReadException(string key, string detail, Exception cause, bool isNotFound = false)
+        : base($"S3 object '{key}' {detail}", cause) => IsNotFound = isNotFound;
+}
 
 /// <summary>Keys in manifests are relative to the configured prefix. A backup owns a unique prefix.</summary>
 public sealed class S3ArtifactStore : IDisposable
@@ -129,6 +138,32 @@ public sealed class S3ArtifactStore : IDisposable
         return new(key, verified.ManifestSha256, totalBytes);
     }
 
+    private static bool IsMissingKeyCode(string? code) => code is "NoSuchKey" or "NotFound";
+
+    private static async Task<T> ReadWithRetriesAsync<T>(string key, Func<Task<T>> read, CancellationToken ct)
+    {
+        const int maxAttempts = 3;
+        for (int attempt = 1; ; attempt++)
+        {
+            try { return await read(); }
+            catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound || IsMissingKeyCode(e.ErrorCode))
+            {
+                var code = IsMissingKeyCode(e.ErrorCode) ? $", {e.ErrorCode}" : "";
+                throw new S3ReadException(key, $"not found (HTTP {(int)e.StatusCode}{code})", e, isNotFound: true);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested &&
+                (IsTransient(e) || e is SocketException or TimeoutException or OperationCanceledException))
+            {
+                if (attempt == maxAttempts)
+                {
+                    var reason = e is AmazonServiceException service ? $"HTTP {(int)service.StatusCode}" : "network error";
+                    throw new S3ReadException(key, $"unavailable after {attempt} attempts ({reason})", e);
+                }
+                await Task.Delay(100 << (attempt - 1), ct);
+            }
+        }
+    }
+
     public async Task<DownloadedManifestResult> DownloadManifestAsync(string? expectedManifestSha256 = null,
         CancellationToken ct = default)
     {
@@ -136,7 +171,13 @@ public sealed class S3ArtifactStore : IDisposable
             (expectedManifestSha256.Length != 64 || !expectedManifestSha256.All(char.IsAsciiHexDigit)))
             throw new ArgumentException("Expected a SHA-256 hex digest", nameof(expectedManifestSha256));
 
-        using var response = await client.GetObjectAsync(options.Bucket, Key(ValkeyToolContract.BackupManifestFileName), ct);
+        string key = Key(ValkeyToolContract.BackupManifestFileName);
+        return await ReadWithRetriesAsync(key, () => ReadManifestAsync(key, expectedManifestSha256, ct), ct);
+    }
+
+    private async Task<DownloadedManifestResult> ReadManifestAsync(string key, string? expectedManifestSha256, CancellationToken ct)
+    {
+        using var response = await client.GetObjectAsync(options.Bucket, key, ct);
         if (response.ContentLength > MaxManifestBytes) throw new InvalidDataException("Manifest too large");
         using var body = new MemoryStream();
         byte[] buffer = new byte[65536];
@@ -295,7 +336,10 @@ public sealed class S3ArtifactStore : IDisposable
 
     private async Task ReadVerifiedAsync(ShardBackupArtifact artifact, Stream destination, CancellationToken ct)
     {
-        using var response = await client.GetObjectAsync(options.Bucket, ArtifactKey(artifact), ct);
+        // Once streaming starts, a failed download must discard its partial file.
+        // A fresh init attempt can restart it without replaying bytes into the destination.
+        string key = ArtifactKey(artifact);
+        using var response = await ReadWithRetriesAsync(key, () => client.GetObjectAsync(options.Bucket, key, ct), ct);
         if (response.ContentLength != artifact.Length) throw new InvalidDataException("Object length mismatch");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long remaining = artifact.Length;

@@ -102,7 +102,22 @@ internal static partial class StorageCommands
         }
     }
 
-    public static async Task<bool> RestoreAsync(RestoreOptions options, CancellationToken ct)
+    public static async Task<ValkeyToolExitCode> RestoreAsync(RestoreOptions options, TextWriter stderr, CancellationToken ct)
+    {
+        try
+        {
+            if (await StageAsync(options, ct)) return ValkeyToolExitCode.Success;
+            await stderr.WriteLineAsync("Existing data does not match the requested restore");
+            return ValkeyToolExitCode.RestoreConflict;
+        }
+        catch (S3ReadException e) when (e.IsNotFound && !ct.IsCancellationRequested)
+        {
+            await stderr.WriteLineAsync($"{BinaryName}: restore shard '{options.ShardId}': {e.Message}");
+            return ValkeyToolExitCode.RestoreObjectNotFound;
+        }
+    }
+
+    private static async Task<bool> StageAsync(RestoreOptions options, CancellationToken ct)
     {
         using var store = OpenStore(options.S3);
         DownloadedManifestResult downloaded;

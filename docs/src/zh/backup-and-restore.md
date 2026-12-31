@@ -113,6 +113,8 @@ kubectl wait --for=jsonpath='{.status.phase}'=Succeeded vkr/prod-cluster-restore
 kubectl wait --for=condition=Ready vkc/prod-cluster-restored --timeout=1h
 ```
 
+清单或分片对象缺失时，`ValkeyRestore` 会失败，原因为 `RestoreObjectNotFound`。请对照备份前缀和清单，检查 `status.conditions` 中的对象键。S3 GET 请求遇到临时故障时最多尝试三次。恢复初始化容器重启三次后仍报告存储错误或超时，控制器会将恢复标记为失败，原因为 `RestoreInitRetriesExhausted`。
+
 为恢复后的实例创建新的 `ValkeyUser` 资源。切换客户端前先核对应用数据。
 
 ## 创建 CSI 卷快照
