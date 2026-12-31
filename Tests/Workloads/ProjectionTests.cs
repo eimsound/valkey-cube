@@ -190,8 +190,7 @@ public sealed class ProjectionTests
             case PvcCleanupReason.Deleted: policy.WhenDeleted = "Delete"; break;
         }
         var refs = PvcBuilder.Build(t, member).Metadata!.OwnerReferences;
-        if (reason == PvcCleanupReason.Deleted) Assert.False(Assert.Single(refs!).Controller);
-        else Assert.Null(refs);
+        Assert.Null(refs);
         Assert.Equal(PvcCleanupResult.UidMismatch, await Delete("foreign"));
         Assert.Equal(PvcCleanupResult.Deleted, await Delete(stored.Metadata.Uid));
         Assert.Equal(PvcCleanupResult.AlreadyGone, await Delete(stored.Metadata.Uid));

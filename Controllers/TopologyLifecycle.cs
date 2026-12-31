@@ -49,6 +49,23 @@ internal sealed partial class TopologyReconciler<T>
         return warnings;
     }
 
+    // Include retired claims. A non-controller owner is still a GC dependency.
+    private async Task DetachClaimOwnersAsync(WorkloadTarget target, CancellationToken ct)
+    {
+        var options = new ListOptions
+        {
+            Namespace = target.Namespace,
+            LabelSelectorObject = new() { MatchLabels = WorkloadLabels.Selector(target) }
+        };
+        foreach (var claim in await reader.ListAsync<V1PersistentVolumeClaim>(options, ct))
+        {
+            if (claim.Metadata.OwnerReferences?.Any(o => o.Uid == target.Uid) != true) continue;
+            var patch = new MergeFromPatch(claim, optimisticLock: true);
+            claim.Metadata.OwnerReferences = claim.Metadata.OwnerReferences.Where(o => o.Uid != target.Uid).ToList();
+            await client.PatchAsync(claim, patch, cancellationToken: ct);
+        }
+    }
+
     private async Task<ReconcileResult> FinalizeAsync(T resource, ReconcileRequest request, CancellationToken ct)
     {
         if (!ControllerUtil.ContainsFinalizer(resource, Finalizer))
@@ -57,6 +74,7 @@ internal sealed partial class TopologyReconciler<T>
             return ReconcileResult.Empty;
         }
         var target = Target(resource);
+        await DetachClaimOwnersAsync(target, ct);
         try { await PublishAsync(resource, null, "Terminating", "Deleting", "Removing owned workloads", [], null, false, ct); }
         catch (Exception e) when (KubeErrorHelper.IsNotFound(e) || KubeErrorHelper.IsConflict(e))
         {

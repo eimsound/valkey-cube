@@ -16,8 +16,6 @@ public static class PvcBuilder
                 StorageClassName = storage.StorageClassName,
                 Resources = new() { Requests = new() { ["storage"] = new(storage.Size) } }
             });
-        if (storage.RetentionPolicy.WhenDeleted == ValkeyRetentionPolicies.Delete)
-            claim.WithOwnerReferences(target.Owner(controller: false));
         return claim;
     }
 }

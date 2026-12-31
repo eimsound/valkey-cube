@@ -96,6 +96,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             }
 
             var target = Target(resource);
+            await DetachClaimOwnersAsync(target, ct);
             var tracker = trackers.AddOrUpdate(request.NamespacedName, _ => (target.Uid, new()),
                 (_, old) => old.Uid == target.Uid ? old : (target.Uid, new())).Tracker;
             var maintenance = target.Cluster?.Maintenance ?? target.Sentinel!.Maintenance;

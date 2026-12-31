@@ -40,13 +40,13 @@ public sealed class WorkloadTarget
     public ValkeyPodSpec Pod(MemberTier tier) => Cluster?.Pod ??
         (tier == MemberTier.Sentinel ? Sentinel?.SentinelPod : null) ?? Sentinel!.Pod;
 
-    internal OwnerReferenceApplyConfiguration Owner(bool controller = true) => new()
+    internal OwnerReferenceApplyConfiguration Owner() => new()
     {
         ApiVersion = GroupVersionInfo.GroupVersion.ApiVersion,
         Kind = Names.Kind,
         Name = Names.Name,
         Uid = Uid,
-        Controller = controller,
-        BlockOwnerDeletion = controller
+        Controller = true,
+        BlockOwnerDeletion = true
     };
 }

@@ -10,6 +10,35 @@ namespace ValkeyCube.Tests.Controllers;
 [Collection("Topology status")]
 public sealed class ValkeyClusterFinalizerTests
 {
+    [Fact]
+    public async Task ImmediateDeletionAfterSwitchToRetainDetachesExistingClaims()
+    {
+        using var f = new TopologyFixture();
+        await f.Start();
+        var root = await f.Cluster();
+        root.Spec!.Storage.RetentionPolicy.WhenDeleted = "Delete";
+        await f.Client.UpdateAsync(root);
+        foreach (var claim in await f.Client.ListAsync<V1PersistentVolumeClaim>())
+        {
+            claim.Metadata.OwnerReferences = [new()
+            {
+                ApiVersion = root.ApiVersion, Kind = root.Kind, Name = root.Metadata.Name,
+                Uid = root.Metadata.Uid, Controller = false, BlockOwnerDeletion = false
+            }];
+            await f.Client.UpdateAsync(claim);
+        }
+        root = await f.Cluster();
+        root.Spec!.Storage.RetentionPolicy.WhenDeleted = "Retain";
+        await f.Client.UpdateAsync(root);
+        await f.Client.DeleteAsync(root);
+        await f.Turn();
+        await f.Turn();
+        Assert.Empty(await f.Client.ListAsync<ValkeyCluster>());
+        var claims = await f.Client.ListAsync<V1PersistentVolumeClaim>();
+        Assert.Equal(6, claims.Count);
+        Assert.All(claims, claim => Assert.Empty(claim.Metadata.OwnerReferences ?? []));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
