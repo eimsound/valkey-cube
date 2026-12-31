@@ -35,20 +35,40 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 ### Deploy the operator
 
-Install `kubectl` and cert-manager. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Apply the pre-built manifest from the `v0.1.0-preview.1` GitHub Release to install the operator and all six CRDs.
+Install `kubectl` and cert-manager first. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Choose one method to install the operator and all six CRDs.
+
+**Helm (OCI chart)**
+
+```sh
+helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
+  --version 0.1.0-preview.1 -n valkey-cube-system --create-namespace
+```
+
+Use a values file or [`--set-string` overrides](docs/src/getting-started.md#install-with-helm) to change the manager or tool image. Helm replaces the entire `manager.env` list, so include `VALKEY_TOOL_IMAGE` when overriding it.
+
+**Single-file manifest**
 
 ```sh
 kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
-kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
 ```
 
-Alternatively, deploy the [default overlay](config/default/kustomization.yaml) from the repository root with the .NET 11 SDK, GNU Make and Kustomize.
+The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.1) also includes `valkey-cube-0.1.0-preview.1.tgz` and SHA-256 checksums for both files.
+
+**Kustomize from source**
+
+With the .NET 11 SDK, GNU Make and Kustomize, deploy the [default overlay](config/default/kustomization.yaml) from the repository root.
 
 ```sh
 make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
 ```
 
-The manager uses `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1` for backup and restore. To [build and push your own images](docs/src/reference.md#build-from-source), replace `ghcr.io/eimsound` with your registry and namespace in both image names. [Set `VALKEY_TOOL_IMAGE` on the Deployment](docs/src/getting-started.md#install-the-operator-and-crds) only if you use a different tool image.
+If you [build and push your own images](docs/src/reference.md#build-from-source), set `IMG` to the manager image and [override `VALKEY_TOOL_IMAGE`](docs/src/getting-started.md#override-the-tool-image-optional) for backup and restore.
+
+After installation, wait for the manager to become ready.
+
+```sh
+kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
+```
 
 ### Create a Cluster and grant read access
 

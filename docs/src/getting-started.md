@@ -15,11 +15,27 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 ## Install the operator and CRDs
 
-Choose one of the following methods. Both install all six CRDs, permissions, the manager Deployment and the admission webhook.
+Choose one method to install all six CRDs, permissions, the manager Deployment and the admission webhook.
 
-### Use the GitHub Release manifest
+### Install with Helm
 
-Apply the pre-built manifest for `v0.1.0-preview.1`.
+Install the OCI chart from GHCR. The default chart requires cert-manager for the webhook.
+
+```sh
+helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
+  --version 0.1.0-preview.1 -n valkey-cube-system --create-namespace
+```
+
+To use your own images, set `manager.image.repository`, `manager.image.tag` and `manager.env` in a values file passed with `-f`, or append these flags to `helm install`. Helm replaces the entire `manager.env` list. Include `VALKEY_TOOL_IMAGE` for backup and restore along with any other variables you need.
+
+```sh
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.1' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.1'
+```
+
+### Apply the single-file manifest
+
+Apply `install.yaml` from the [v0.1.0-preview.1 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.1). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.1.tgz` and SHA-256 checksums for both files.
 
 ```sh
 kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
@@ -27,26 +43,28 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 
 ### Deploy with Kustomize from the repository
 
-Install Kustomize and run these commands at the repository root to use the GHCR images. If you mirror the images or [build and push your own](reference.md#build-from-source), replace `ghcr.io/eimsound` in both image names with your registry and namespace. Kustomize writes the manager image to `config/manager/kustomization.yaml`.
+Install Kustomize and run these commands at the repository root. If you mirror the manager image or [build and push your own](reference.md#build-from-source), set `IMG` to its full image name. Kustomize writes it to `config/manager/kustomization.yaml`.
 
 ```sh
 export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.1
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
 
-For a source build, you can replace the two Kustomize commands with `make deploy IMG="$IMG"` to regenerate manifests and apply the full overlay. `make install` installs only the CRDs.
+With the .NET 11 SDK and GNU Make, you can replace the two Kustomize commands with `make deploy IMG="$IMG"` to regenerate manifests and apply the full overlay. `make install` installs only the CRDs.
 
-### Check the deployment
+### Override the tool image (optional)
 
-Skip this command if you use the default GHCR image for backup and restore. For a different tool image, set `TOOL_IMG` to its full image name and override `VALKEY_TOOL_IMAGE` on the Deployment.
+The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
 
 ```sh
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.1
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 
-After either installation, wait for the manager and check the registered resources.
+### Check the deployment
+
+After installation, wait for the manager and check the registered resources.
 
 ```sh
 kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager

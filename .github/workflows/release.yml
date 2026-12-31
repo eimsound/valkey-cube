@@ -24,6 +24,7 @@ jobs:
   verify:
     if: github.event.deleted != true
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -39,7 +40,8 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          # Allow hyphens within prerelease identifiers, but reject a lone "-" suffix.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ || "${TAG#*-}" == "-" ]]; then
             echo "::error::Expected a tag like v1.2.3 or v1.2.3-preview.1"
             exit 1
           fi
@@ -51,8 +53,12 @@ jobs:
             echo "::error::The tag no longer points to the pushed commit"
             exit 1
           fi
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+          if headers=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --include --silent 2>"$RUNNER_TEMP/release-error"); then
             echo "::error::A release for $TAG already exists"
+            exit 1
+          elif [[ ! "$headers" =~ ^HTTP/[^[:space:]]+[[:space:]]404[[:space:]] ]]; then
+            echo "::error::Cannot determine whether a release for $TAG exists"
+            cat "$RUNNER_TEMP/release-error" >&2
             exit 1
           fi
 
@@ -69,12 +75,12 @@ jobs:
             echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.metadata.outputs.revision }}
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '11.0.x'
 
@@ -84,6 +90,7 @@ jobs:
   images:
     needs: verify
     runs-on: ${{ matrix.runner.os }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -100,12 +107,12 @@ jobs:
       STAGING_TAG: build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runner.arch }}
       DIGEST_FILE: ${{ matrix.image.name }}-${{ matrix.runner.arch }}.digest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.revision }}
           persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and smoke test the native image
         env:
@@ -125,7 +132,7 @@ jobs:
             --label "org.opencontainers.image.title=$TITLE" .
           docker run --rm "$IMAGE:$STAGING_TAG" "$SMOKE_ARG"
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -141,7 +148,7 @@ jobs:
           fi
           echo "$digest" > "$DIGEST_FILE"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ matrix.image.name }}-${{ matrix.runner.arch }}
           path: ${{ env.DIGEST_FILE }}
@@ -150,19 +157,20 @@ jobs:
   merge:
     needs: [verify, images]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-*
           path: digests
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -180,40 +188,50 @@ jobs:
           fi
           for name in valkey-cube valkey-tool; do
             image="$PREFIX/$name"
-            sources=()
+            declare -A digests=()
             for arch in amd64 arm64; do
-              digest=$(<"digests/$name-$arch.digest")
-              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-              sources+=("$image@$digest")
+              if ! digest=$(cat "digests/$name-$arch.digest") || [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::Missing or invalid registry digest for $image ($arch)"
+                exit 1
+              fi
+              digests[$arch]=$digest
             done
 
             targets=()
             for tag in "${tags[@]}"; do
               targets+=(--tag "$image:$tag")
             done
-            docker buildx imagetools create "${targets[@]}" "${sources[@]}"
+            docker buildx imagetools create "${targets[@]}" \
+              "$image@${digests[amd64]}" "$image@${digests[arm64]}"
 
             for tag in "${tags[@]}"; do
               echo "Checking $image:$tag"
-              docker buildx imagetools inspect --raw "$image:$tag" | jq -e '
-                [.manifests[].platform | select(.os == "linux") | .architecture] | sort
-                | if . == ["amd64", "arm64"] then . else error("Unexpected Linux architectures: \(.)") end
-              '
+              if ! docker buildx imagetools inspect --raw "$image:$tag" | jq -e \
+                --arg AMD64_DIGEST "${digests[amd64]}" --arg ARM64_DIGEST "${digests[arm64]}" '
+                $AMD64_DIGEST != $ARM64_DIGEST and
+                (.manifests | length == 2 and
+                  any(.[]; .platform.os == "linux" and .platform.architecture == "amd64" and .digest == $AMD64_DIGEST) and
+                  any(.[]; .platform.os == "linux" and .platform.architecture == "arm64" and .digest == $ARM64_DIGEST))
+              '; then
+                echo "::error::Unexpected platforms or child digests for $image:$tag"
+                exit 1
+              fi
             done
           done
 
   installer:
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.revision }}
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '11.0.x'
 
@@ -226,9 +244,10 @@ jobs:
           curl -fsSL --retry 3 -o kustomize.tar.gz \
             "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/$VERSION/kustomize_${VERSION}_linux_amd64.tar.gz"
           echo "$SHA256  kustomize.tar.gz" | sha256sum --check
-          tar -xzf kustomize.tar.gz kustomize
-          ./kustomize version
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf kustomize.tar.gz -C "$RUNNER_TEMP/bin" kustomize
+          "$RUNNER_TEMP/bin/kustomize" version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Build and check the installer
         env:
@@ -243,7 +262,7 @@ jobs:
           fi
           sha256sum install.yaml > install.yaml.sha256
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
           path: |
@@ -251,20 +270,116 @@ jobs:
             dist/install.yaml.sha256
           if-no-files-found: error
 
-  release:
-    needs: [verify, merge, installer]
+  chart:
+    needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.revision }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.1
+
+      - name: Stage, validate and package the Helm chart
+        env:
+          IMAGE_PREFIX: ${{ needs.verify.outputs.prefix }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          STAGE="$RUNNER_TEMP/chart"
+          OUT="$RUNNER_TEMP/packages"
+          mkdir -p "$OUT"
+          cp -R dist/chart "$STAGE"
+
+          # helm package updates Chart.yaml but leaves the image defaults in values.yaml unchanged.
+          if ! yq -e '[.manager.env[] | select(.name == "VALKEY_TOOL_IMAGE")] | length == 1' "$STAGE/values.yaml"; then
+            echo "::error::Expected exactly one VALKEY_TOOL_IMAGE entry in manager.env"
+            exit 1
+          fi
+          yq -i '
+            .manager.image.repository = (strenv(IMAGE_PREFIX) + "/valkey-cube") |
+            .manager.image.tag = strenv(VERSION) |
+            (.manager.env[] | select(.name == "VALKEY_TOOL_IMAGE")).value =
+              (strenv(IMAGE_PREFIX) + "/valkey-tool:" + strenv(VERSION))
+          ' "$STAGE/values.yaml"
+
+          helm lint "$STAGE" --strict
+          rendered="$RUNNER_TEMP/rendered.yaml"
+          helm template valkey-cube "$STAGE" --namespace valkey-cube-system > "$rendered"
+          grep -F "$IMAGE_PREFIX/valkey-cube:$VERSION" "$rendered"
+          grep -F "$IMAGE_PREFIX/valkey-tool:$VERSION" "$rendered"
+          if grep -Fq 'controller:latest' "$rendered"; then
+            echo "::error::Chart still references controller:latest"
+            exit 1
+          fi
+
+          helm package "$STAGE" --version "$VERSION" --app-version "$VERSION" --destination "$OUT"
+          cd "$OUT"
+          CHART_TGZ="valkey-cube-$VERSION.tgz"
+          test -f "$CHART_TGZ"
+          sha256sum "$CHART_TGZ" > "$CHART_TGZ.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helm-chart
+          path: |
+            ${{ runner.temp }}/packages/valkey-cube-${{ needs.verify.outputs.version }}.tgz
+            ${{ runner.temp }}/packages/valkey-cube-${{ needs.verify.outputs.version }}.tgz.sha256
+          if-no-files-found: error
+
+  chart-publish:
+    needs: [verify, chart, merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helm-chart
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.1
+
+      - name: Publish the verified chart to GHCR
+        env:
+          IMAGE_PREFIX: ${{ needs.verify.outputs.prefix }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CHART_TGZ="valkey-cube-$VERSION.tgz"
+          sha256sum --check "$CHART_TGZ.sha256"
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm push "$CHART_TGZ" "oci://${IMAGE_PREFIX}/charts"
+
+  release:
+    needs: [verify, merge, installer, chart, chart-publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: installer
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helm-chart
           path: dist
 
       - name: Create GitHub Release
@@ -275,7 +390,8 @@ jobs:
           REVISION: ${{ needs.verify.outputs.revision }}
           IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
         run: |
-          (cd dist && sha256sum --check install.yaml.sha256)
+          CHART_TGZ="valkey-cube-$VERSION.tgz"
+          (cd dist && sha256sum --check install.yaml.sha256 "$CHART_TGZ.sha256")
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)" != "$REVISION" ]]; then
             echo "::error::Tag $TAG no longer points to the verified commit"
             exit 1
@@ -301,4 +417,5 @@ jobs:
           else
             args+=(--generate-notes)
           fi
-          gh release create "$TAG" dist/install.yaml dist/install.yaml.sha256 "${args[@]}"
+          gh release create "$TAG" dist/install.yaml dist/install.yaml.sha256 \
+            "dist/$CHART_TGZ" "dist/$CHART_TGZ.sha256" "${args[@]}"

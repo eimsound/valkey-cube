@@ -15,11 +15,27 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 ## 安装 Operator 和 CRD
 
-以下两种方式均会安装 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。任选一种即可。
+任选一种方式安装 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。
 
-### 使用 GitHub Release 清单
+### 使用 Helm 安装
 
-直接应用 `v0.1.0-preview.1` 的预构建清单。
+从 GHCR 安装 OCI 格式的 Helm Chart。默认配置需要 cert-manager 为 Webhook 签发证书。
+
+```sh
+helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
+  --version 0.1.0-preview.1 -n valkey-cube-system --create-namespace
+```
+
+如需使用自己的镜像，可以在 values 文件中设置 `manager.image.repository`、`manager.image.tag` 和 `manager.env`，通过 `-f` 指定该文件，也可以在 `helm install` 命令末尾追加以下参数。Helm 会替换整个 `manager.env` 列表，请保留备份和恢复所需的 `VALKEY_TOOL_IMAGE`，并列出其他需要的环境变量。
+
+```sh
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.1' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.1'
+```
+
+### 应用单文件清单
+
+直接应用 [GitHub Release v0.1.0-preview.1](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.1) 中的 `install.yaml`。该版本还提供 Helm Chart 压缩包 `valkey-cube-0.1.0-preview.1.tgz` 和这两个文件的 SHA-256 校验和。
 
 ```sh
 kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
@@ -27,26 +43,28 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 
 ### 使用 Kustomize 部署仓库中的清单
 
-安装 Kustomize，在仓库根目录运行以下命令。默认使用 GHCR 上的镜像。如果将镜像同步到其他仓库或[自行构建并推送镜像](reference.md)，请将两个镜像名称中的 `ghcr.io/eimsound` 替换为自己的镜像仓库地址和命名空间。Kustomize 会把管理器镜像写入 `config/manager/kustomization.yaml`。
+安装 Kustomize，在仓库根目录运行以下命令。如果将管理器镜像同步到其他仓库或[自行构建并推送镜像](reference.md)，请将 `IMG` 设为完整的镜像地址。Kustomize 会把这个地址写入 `config/manager/kustomization.yaml`。
 
 ```sh
 export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.1
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
 
-使用源码构建时，也可以用 `make deploy IMG="$IMG"` 代替上面的两条 Kustomize 命令，重新生成清单并应用完整配置。`make install` 仅安装 CRD。
+安装 .NET 11 SDK 和 GNU Make 后，也可以用 `make deploy IMG="$IMG"` 代替上面的两条 Kustomize 命令，重新生成清单并应用完整配置。`make install` 仅安装 CRD。
 
-### 检查部署
+### 覆盖工具镜像（可选）
 
-如果备份和恢复使用默认的 GHCR 镜像，请跳过这条命令。如果使用其他工具镜像，请将 `TOOL_IMG` 设为实际镜像地址，并在 Deployment 上设置 `VALKEY_TOOL_IMAGE`。
+备份和恢复默认使用 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1`。使用 Helm 安装时，请通过上面的 Chart 配置覆盖工具镜像。使用单文件清单或 Kustomize 时，只有在覆盖 `VALKEY_TOOL_IMAGE` 或自行构建并推送两个镜像时才需要设置 `TOOL_IMG`。请将示例中的镜像地址替换为实际地址。
 
 ```sh
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.1
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 
-无论采用哪种安装方式，都请等待管理器就绪并检查已注册的资源。
+### 检查部署
+
+安装后，等待管理器就绪并检查已注册的资源。
 
 ```sh
 kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager

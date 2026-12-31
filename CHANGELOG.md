@@ -6,6 +6,7 @@
 
 ### Added
 
+- Install the operator with the [Helm chart](dist/chart/) published to `oci://ghcr.io/eimsound/charts/valkey-cube` or the consolidated `install.yaml` release manifest.
 - The operator defines six namespaced resources under `valkey.valkey-cube.io/v1alpha1`. [Samples](config/samples/) cover `ValkeyCluster`, `ValkeySentinel`, `ValkeyUser`, `ValkeyBackup`, `ValkeyScheduledBackup` and `ValkeyRestore`.
 - The operator creates and manages member Pods and persistent volume claims for Cluster shards and Sentinel replication groups. Valkey quorum handles unexpected failover. The operator serializes planned upgrades, primary switches and slot migrations per topology. It retains claims by default on scale-down, replacement and deletion.
 - Both topologies expose `spec.readReplicas` through `/scale` for a separate reader pool. A HorizontalPodAutoscaler can manage that field.
