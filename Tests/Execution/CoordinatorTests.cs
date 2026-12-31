@@ -271,6 +271,27 @@ public sealed class CoordinatorTests
     }
 
     [Fact]
+    public async Task RetryOnlyReloadsDriftedMembersUnlessRevoking()
+    {
+        var coord = Coordinator;
+        Assert.Equal(Succeeded, (await coord.ExecuteAclUserSyncAsync(await f.Snapshot(), "same", f.Credentials, [], [], ct)).Status);
+        wire.Sent.Clear();
+        var lagging = Cluster(edit: m => m.With(m.Runtime() with { AclDrifted = m.MemberId == 1 }));
+        var snapshot = new ExecutionSnapshot(await f.Client.GetAsync<ValkeyCluster>(Fixture.Key), lagging);
+        var result = await coord.ExecuteAclUserSyncAsync(snapshot, "same", f.Credentials, [], [], ct);
+        Assert.Equal(Succeeded, result.Status);
+        Assert.Equal(6, result.Applied.Count);
+        Assert.Equal(["acl", "acl", "acl"], wire.Sent);
+
+        wire.Sent.Clear();
+        result = await coord.ExecuteAclUserSyncAsync(await f.Snapshot(), "same", f.Credentials, [],
+            [new() { Username = "removed", AclRules = ["+get"] }], ct);
+        Assert.Equal(Succeeded, result.Status);
+        Assert.Equal(6, wire.Sent.Count(x => x == "acl"));
+        Assert.Equal(6, wire.Sent.Count(x => x == "kill removed"));
+    }
+
+    [Fact]
     public async Task ConvergedAclAllowsNewRevisionAndExcludesTerminatingMembersAndOrphans()
     {
         wire.OnSend = _ => throw new IOException();

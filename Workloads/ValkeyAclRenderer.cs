@@ -104,8 +104,13 @@ public static class ValkeyAclRenderer
                 throw new ArgumentException(error);
             if (previous == spec.Username) throw new ArgumentException("Duplicate application username");
             previous = spec.Username;
-            result.Append($"user {spec.Username} {(spec.Enabled ? "on" : "off")} {Hash(password)} resetkeys resetchannels -@all ");
-            result.AppendJoin(' ', spec.AclRules).Append(" -@admin -@dangerous\n");
+            result.Append($"user {spec.Username} {(spec.Enabled ? "on" : "off")} {Hash(password)} resetkeys resetchannels -@all");
+            // ACL rules are ordered. Move both safety denies after every possible grant.
+            foreach (var rule in spec.AclRules)
+                if (!rule.Equals("-@admin", StringComparison.OrdinalIgnoreCase) &&
+                    !rule.Equals("-@dangerous", StringComparison.OrdinalIgnoreCase))
+                    result.Append(' ').Append(rule);
+            result.Append(" -@admin -@dangerous\n");
         }
         return result.ToString();
     }

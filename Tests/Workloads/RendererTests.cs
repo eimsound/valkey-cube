@@ -131,6 +131,19 @@ public sealed class RendererTests
     }
 
     [Theory]
+    [InlineData("-@admin", "")]
+    [InlineData("-@DaNgErOuS +@write", " +@write")]
+    [InlineData("-@ADMIN ~app:* -@dangerous +get -get +get -@admin +@write", " ~app:* +get -get +get +@write")]
+    [InlineData("-@dangerous -@admin -@DANGEROUS", "")]
+    public void SafetyDeniesAppearOnceAfterAllGrants(string input, string expected)
+    {
+        var app = new ApplicationUser(new() { Username = "app", AclRules = [.. input.Split(' ')] }, "pw");
+        var acl = ValkeyAclRenderer.RenderData(credentials, false, false, [app]);
+        Assert.EndsWith($" resetkeys resetchannels -@all{expected} -@admin -@dangerous\n", acl);
+        Assert.Equal(input, string.Join(' ', app.Spec.AclRules));
+    }
+
+    [Theory]
     [InlineData("default", "+get")]
     [InlineData("valkey-cube-admin", "+set")]
     [InlineData("app", "+SENTINEL|masters")]
