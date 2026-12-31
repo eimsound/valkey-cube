@@ -73,9 +73,14 @@ public sealed class ValkeyScheduledBackupReconciler(IKubeClient client, Scheme s
             schedule = new(spec.Schedule, spec.Timezone);
             next = schedule.Next(now);
         }
-        catch (Exception e) when (e is FormatException or TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException)
+        catch (FormatException e)
         {
-            return await Publish("InvalidScheduleOrTimezone", ReconcileResult.Empty, true);
+            return await Publish("InvalidSchedule", ReconcileResult.Empty, true, $"spec.schedule: {e.Message}");
+        }
+        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return await Publish("UnknownTimezone", ReconcileResult.Empty, true,
+                $"spec.timezone: Cannot load '{spec.Timezone}'. Use UTC or an IANA time zone name.");
         }
 
         var target = await reader.ResolveAsync(ns, spec.TargetRef, ct);
