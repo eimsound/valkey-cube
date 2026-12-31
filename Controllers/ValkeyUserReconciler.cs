@@ -264,7 +264,8 @@ public sealed class ValkeyUserReconciler(IKubeClient client, Scheme scheme, ILog
 
         // A topology LOAD cannot stand in for CLIENT KILL. Rate-limit stale
         // projections only, never a needed disconnect on an already matching ACL.
-        var required = deletion != null || !canAccept ? dispatchId : null;
+        // Deletions without a pending disconnect can share the file retry too.
+        var required = canAccept ? null : dispatchId;
         int remaining = drifted.Length == 0 ? 0 : aclRetry.Remaining(snapshot, requestId, drifted, Now, required, unavailable);
         if (remaining > 0)
             return unavailable.Length == 0 ? new("VerifyingAcl", remaining, matching) : Missing(remaining);
