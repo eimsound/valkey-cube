@@ -1,0 +1,90 @@
+# Deploy valkey-cube and read a key
+
+## Prepare Kubernetes
+
+Run the deployment commands at the repository root. Use one application namespace for the topology, Secrets and user. The examples use the current namespace.
+
+- Install `kubectl` and Kustomize. Use a Kubernetes account that can install custom resource definitions, cluster roles and validating webhooks. Install cert-manager before applying `config/default`. It issues the webhook certificate even if you supply your own Valkey certificate.
+- Provide a default StorageClass with a CSI driver that supports `ReadWriteOncePod`. Each sample requests six `10Gi` volumes. Check available capacity in each zone.
+- Allow TCP traffic between data Pods on 6379 and Cluster bus traffic on 16379. Sentinel voters use 26379. Allow the manager to reach data Pods and voters. Cluster clients must reach the addresses in slot redirects.
+
+```sh
+kubectl get storageclass
+kubectl get nodes -L topology.kubernetes.io/zone
+```
+
+## Install the operator and CRDs
+
+Set both image names to tags your cluster can pull. [Build and push the images](reference.md) if needed. The default overlay includes all six CRDs, permissions, the manager Deployment and the admission webhook. Kustomize records the manager image in `config/manager/kustomization.yaml`.
+
+```sh
+export IMG=registry.example.org/valkey-cube:0.1.0
+export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+(cd config/manager && kustomize edit set image controller="$IMG")
+kustomize build config/default | kubectl apply -f -
+kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
+kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
+kubectl api-resources --api-group=valkey.valkey-cube.io
+```
+
+If you use the source build, `make install` installs the CRDs alone. `make deploy IMG="$IMG"` regenerates manifests and applies the full overlay. Set `VALKEY_TOOL_IMAGE` on the Deployment after deployment.
+
+## Create one topology
+
+Both samples require mutual TLS. Prepare `ca.crt`, `tls.crt` and `tls.key` for the chosen target. Check the [certificate names](security.md) before creating the Secret. You can replace `secretName` in the sample with `issuerRef` to let cert-manager issue the certificate. In that case, skip the Secret command.
+
+### Cluster
+
+In `config/samples/valkey_v1alpha1_valkeycluster.yaml`, replace `az-a`, `az-b` and `az-c` with three actual zone labels. The sample creates three shards with one core replica each.
+
+```sh
+kubectl create secret generic prod-cluster-tls --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
+kubectl apply -f config/samples/valkey_v1alpha1_valkeycluster.yaml
+kubectl wait --for=condition=Ready vkc/prod-cluster --timeout=10m
+kubectl get vkc prod-cluster -o jsonpath='{.status.readyShards}'
+```
+
+Expect `3` ready shards. Use `prod-cluster-vkc-client:6379` as the Cluster seed.
+
+### Sentinel
+
+The Sentinel sample creates one primary, two core replicas and three voters. Two voters form a quorum for `mymaster`.
+
+```sh
+kubectl create secret generic prod-sentinel-tls --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
+kubectl apply -f config/samples/valkey_v1alpha1_valkeysentinel.yaml
+kubectl wait --for=condition=Ready vks/prod-sentinel --timeout=10m
+kubectl get vks prod-sentinel -o jsonpath='{.status.currentPrimary}'
+```
+
+Check that the output names a primary Pod. Use `prod-sentinel-vks-primary:6379` for data. The [Sentinel discovery Service](topologies.md) listens on 26379.
+
+## Grant read access
+
+Put a nonempty UTF-8 password in a local file named `password` without a trailing newline. Keep this file outside version control. For Sentinel, edit the user sample first. Set `spec.targetRef.kind` to `ValkeySentinel` and `spec.targetRef.name` to `prod-sentinel`. The sample already targets `ValkeyCluster/prod-cluster` for Cluster.
+
+```sh
+kubectl create secret generic app-reader-credentials --from-file=password
+kubectl apply -f config/samples/valkey_v1alpha1_valkeyuser.yaml
+kubectl wait --for=condition=Ready vku/app-reader --timeout=5m
+kubectl get vku app-reader -o jsonpath='{.status.appliedRevision}'
+kubectl get pods -L valkey-cube.io/tier,valkey-cube.io/role
+```
+
+## Test the connection
+
+Run the matching command in a client Pod in the same namespace. Mount the CA certificate and a trusted client certificate and key under `/certs`. Enter the password for `app-reader` at the prompt.
+
+For Cluster, use `-c` to follow redirects.
+
+```sh
+valkey-cli -c -h prod-cluster-vkc-client -p 6379 --tls --cacert /certs/ca.crt --cert /certs/tls.crt --key /certs/tls.key --user app-reader --askpass GET app:check
+```
+
+For Sentinel, connect through the primary Service.
+
+```sh
+valkey-cli -h prod-sentinel-vks-primary -p 6379 --tls --cacert /certs/ca.crt --cert /certs/tls.crt --key /certs/tls.key --user app-reader --askpass GET app:check
+```
+
+An absent key returns `(nil)` in an interactive terminal. The sample grants `+@read` on `~app:*`. If the wait times out, inspect `kubectl describe vku app-reader` and the [topology conditions](operations.md).

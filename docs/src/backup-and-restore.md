@@ -1,0 +1,130 @@
+# Backup and restore
+
+Use `ValkeyBackup` for one run and `ValkeyScheduledBackup` for recurring runs. Choose `Rdb` for an S3 backup that `ValkeyRestore` can load into a new topology. Choose `VolumeSnapshot` for physical copies of CSI volumes. Keep the requests and Secrets in the target namespace.
+
+## Prepare S3 and temporary storage
+
+Create the bucket and a dedicated credentials Secret. Use files containing the access key ID and secret access key. For temporary credentials, add `--from-file=sessionToken`. The controller rejects Secrets that contain `users.acl` or `tls.key`.
+
+```sh
+kubectl create secret generic backup-s3-creds --from-file=accessKeyId --from-file=secretAccessKey
+```
+
+Set `spec.destination.s3.bucket` and `credentialsSecretName`. The default region is `us-east-1`. For an S3 compatible service, set `endpoint` to its absolute HTTP or HTTPS URL without credentials, query or fragment. Set `forcePathStyle: true` if the service expects the bucket in the URL path. It defaults to `false`.
+
+The backup Job shares one spool across all captures. Budget for the sum of all RDB sizes plus the manifest. `spec.destination.spool` defaults to `storageType: EmptyDir` and `sizeLimit: 20Gi`. Choose `EphemeralPvc` with `storageClassName` for a temporary `ReadWriteOncePod` claim. `maxBytes` limits each capture and defaults to the byte value of `sizeLimit`. An explicit limit must be at least 1048576 bytes.
+
+## Capture an RDB backup
+
+Save the following resource as `backup.yaml`. The backup spec is immutable. Give each run a new name.
+
+```yaml
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyBackup
+metadata:
+  name: prod-cluster-backup-01
+spec:
+  targetRef: {kind: ValkeyCluster, name: prod-cluster}
+  method: Rdb
+  consistencyClass: PerShardPointInTime
+  allowPrimaryFallback: false
+  destination:
+    s3:
+      bucket: valkey-backups
+      prefix: prod-cluster/
+      region: us-east-1
+      credentialsSecretName: backup-s3-creds
+    spool:
+      storageType: EmptyDir
+      sizeLimit: 20Gi
+  artifactRetentionPolicy: Retain
+```
+
+The operator records the topology before capture and checks it again before reporting success. This barrier blocks planned topology changes. Each shard has its own capture time. Coordinate application writers if all shards need a common write boundary.
+
+1. A `valkey-tool capture` init container runs for each shard in sequence. It uses diskless `PSYNC` and checks the `VALKEY081` header, CRC64 and byte limit. The operator prefers healthy core replicas, then readers. Set `allowPrimaryFallback: true` to allow capture on a healthy primary when no replica qualifies.
+2. The `verify-rdb` init container runs `valkey-check-rdb` from the configured Valkey image against each file. It mounts the spool read-only and receives no Valkey or S3 credentials.
+3. `valkey-tool upload` writes the shard objects under `<prefix>/<backup-uid>/` and uploads `backup-manifest.json` last. The controller checks the upload summary when present and downloads the manifest to verify it.
+
+```sh
+kubectl apply -f backup.yaml
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded vkb/prod-cluster-backup-01 --timeout=1h
+kubectl get vkb prod-cluster-backup-01 -o yaml
+```
+
+Record `status.manifestPath` and `status.manifestSha256`. Check `status.shardCount` and `status.totalBytes`. If capture fails, inspect `status.jobName` and the corresponding Pod's init container logs.
+
+## Schedule backups
+
+The repository sample runs at 02:00 UTC. Edit `spec.template.destination` to match your bucket and spool, then apply it.
+
+```sh
+kubectl apply -f config/samples/valkey_v1alpha1_valkeyscheduledbackup.yaml
+kubectl get vksb prod-cluster-nightly -o yaml
+```
+
+`spec.schedule` takes five cron fields, such as `"0 2 * * *"`. `timezone` defaults to `UTC`. `concurrencyPolicy` accepts only `Forbid`. `missedRunPolicy: Skip` skips runs at least one minute late. `RunOnce` starts one run for the latest missed time. Set `suspend: true` to stop new runs.
+
+`retentionCount` keeps 7 completed child records by default, including failures. Check `status.activeBackupName` and `status.lastSuccessfulBackupName`. The [artifact policy](operations.md) controls what happens to the stored files when a record expires.
+
+## Restore a new topology
+
+Prepare the [TLS Secret](security.md) for the new DNS names. Create a new target with `spec.bootstrap.restoreName` in the initial manifest. You cannot add or change this field later. Use at least as many shards as the source manifest contains. A Sentinel target accepts one source shard.
+
+Save this example as `restore.yaml` and adjust the zone names.
+
+```yaml
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyCluster
+metadata:
+  name: prod-cluster-restored
+spec:
+  shards: 3
+  placement:
+    preferredZones: [az-a, az-b, az-c]
+  tls:
+    secretName: prod-cluster-restored-tls
+  bootstrap:
+    restoreName: prod-cluster-restore-01
+---
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyRestore
+metadata:
+  name: prod-cluster-restore-01
+spec:
+  targetRef: {kind: ValkeyCluster, name: prod-cluster-restored}
+  backupName: prod-cluster-backup-01
+  mode: BootstrapNewCluster
+```
+
+The immutable restore spec requires either `backupName` for a successful RDB backup or `externalSource` with `s3` and `manifestKey`. For an external backup, supply a key such as `prod-cluster/backup-id/backup-manifest.json` and pin `spec.expectedManifestSha256` to the 64 lowercase hexadecimal digits you recorded. Use `spec.spool` to size temporary storage per restore Pod.
+
+The controller verifies the manifest and records `status.verifiedManifestSha256`. A `valkey-tool restore` init container stages each source shard on an empty primary volume. With AOF enabled, it creates an AOF manifest with the RDB as its base. Otherwise it installs `dump.rdb`. The operator assigns missing slots and records `status.completedRestoreUid` on the target. It can rebalance slots onto additional shards online.
+
+```sh
+kubectl apply -f restore.yaml
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded vkr/prod-cluster-restore-01 --timeout=1h
+kubectl wait --for=condition=Ready vkc/prod-cluster-restored --timeout=1h
+```
+
+Create new `ValkeyUser` resources for the restored target. Verify application keys before switching clients.
+
+## Take CSI snapshots
+
+Install the snapshot CRDs and controller and use a CSI driver with snapshot support. Replace the class name below with a matching `VolumeSnapshotClass`.
+
+```yaml
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyBackup
+metadata:
+  name: prod-cluster-snapshot
+spec:
+  targetRef: {kind: ValkeyCluster, name: prod-cluster}
+  method: VolumeSnapshot
+  consistencyClass: CrashConsistentVolume
+  destination:
+    volumeSnapshot:
+      volumeSnapshotClassName: csi-snapshots
+```
+
+The operator creates a `snapshot.storage.k8s.io/v1` `VolumeSnapshot` for each selected claim. It waits for every snapshot to report `status.readyToUse: true`. The controller does not export clones to S3 despite the `exportCloneToS3` schema field. Plan volume recovery with your CSI driver. `ValkeyRestore` requires an RDB manifest.

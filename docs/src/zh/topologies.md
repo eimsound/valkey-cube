@@ -1,0 +1,142 @@
+# 拓扑配置
+
+`metadata.name` 只能包含小写字母、数字和连字符，须以字母开头，以字母或数字结尾。Cluster 名称最多 48 个字符，Sentinel 名称最多 47 个字符。Operator 在名称后加上成员类型和编号，生成 Pod 名称。
+
+## ValkeyCluster
+
+`spec.shards` 取值为 3 至 1000，默认 3。`spec.replicasPerShard` 取值为 1 至 5，默认 1。每个分片有 1 个主节点和独立的核心副本。按以下配置，6 个核心 Pod 和 3 个只读副本各需一个卷。
+
+```yaml
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyCluster
+metadata:
+  name: cache
+spec:
+  shards: 3
+  replicasPerShard: 1
+  readReplicas: 3
+  placement:
+    preferredZones: [az-a, az-b, az-c]
+    strictZoneQuorum: true
+  tls:
+    secretName: cache-tls
+  config:
+    maxmemory: 2gb
+    maxmemory-policy: allkeys-lru
+```
+
+Operator 优先把新只读副本分配给只读副本最少的分片。`readReplicas` 指整个拓扑的只读副本总数。Cluster 只读副本使用 `cluster-replica-no-failover yes`，不能晋升为主节点。Operator 用 `cluster-allow-replica-migration no` 禁用副本自动迁移。
+
+## ValkeySentinel
+
+`spec.primaryName` 是 Sentinel 监控的主节点组名，默认为 `mymaster`，创建后不能更改。用 `spec.sentinelPod` 和 `spec.sentinelStorage` 单独配置投票节点。省略其中一项时，投票节点沿用对应的 `spec.pod` 或 `spec.storage`。
+
+| `spec` 字段 | 默认值 | 范围或限制 |
+| --- | --- | --- |
+| `dataReplicas` | 2 | 1 至 7 个可晋升的核心副本，不含主节点 |
+| `sentinelReplicas` | 3 | 3、5、7 或 9 个投票节点 |
+| `quorum` | 2 | 超过投票节点总数的一半，且不超过总数 |
+| `downAfterMilliseconds` | 5000 | 1000 至 300000 |
+| `failoverTimeoutMilliseconds` | 60000 | 5000 至 600000 |
+| `parallelSyncs` | 1 | 1 至 16 |
+
+将投票节点增加到 5 个时，须在同一次更新中将 `quorum` 设为至少 3。Sentinel 的核心副本使用 `replica-priority 100`，只读副本使用 `replica-priority 0`，不参与主节点选举。
+
+## Pod 与 Service
+
+将 `<name>` 替换为拓扑名称。当前成员编号和角色见 `status.members`。副本晋升后角色会变，Pod 名称保持不变。
+
+| 资源 | Cluster | Sentinel |
+| --- | --- | --- |
+| 核心 Pod | `<name>-vkc-s<shard>-<id>` | `<name>-vks-data-<id>` |
+| 只读 Pod | `<name>-vkc-r<id>` | `<name>-vks-read-<id>` |
+| 投票 Pod | 无 | `<name>-vks-sent-<id>` |
+| 数据节点无头 Service | `<name>-vkc-peers`，端口 6379 和 16379 | `<name>-vks-peers`，端口 6379 |
+| 客户端入口，端口 6379 | `<name>-vkc-client` 选择所有数据 Pod | `<name>-vks-primary` 只选择主节点 |
+| 读请求，端口 6379 | `<name>-vkc-read` | `<name>-vks-read` |
+| 投票节点，端口 26379 | 无 | `<name>-vks-sent-hl` 用于无头服务解析，`<name>-vks-sentinel` 用于发现主节点 |
+
+`spec.readReplicas` 大于零时，读 Service 选择 `valkey-cube.io/tier=reader`，为零时选择 `valkey-cube.io/role=replica`。Cluster 客户端仍需按键所属的分片路由读请求。详见[只读副本扩缩容](scaling.md)。
+
+## 调度与存储
+
+`spec.placement.topologyKey` 默认为 `topology.kubernetes.io/zone`。在 `preferredZones` 中填写互不重复的可用区标签值。调度器优先选择这些可用区。设置 `strictZoneQuorum: true` 且指定多个可用区时，拓扑分布约束使用 `DoNotSchedule`，其他情况使用 `ScheduleAnyway`。`spreadMaxSkew` 默认为 1。Cluster 还会检查[主节点的实际分布](scaling.md)。
+
+在 `spec.placement` 中用 `nodeSelector`、`tolerations` 和 `priorityClassName` 控制调度。`spec.pod` 支持 `image`、`imagePullPolicy`、`imagePullSecrets`、`resources.requests`、`resources.limits`、`podLabels` 和 `podAnnotations`。拉取策略默认为 `IfNotPresent`。`valkey-cube.io/` 前缀的标签由 Operator 管理。
+
+每个成员的卷申领名为 `<pod>-pvc-<incarnation>`。用 `spec.storage.storageClassName` 指定存储类。`size` 默认为 `10Gi`，`accessMode` 默认为 `ReadWriteOncePod`，也可设为 `ReadWriteOnce`。减少成员数量前先检查[保留策略](operations.md)。
+
+## 配置管理
+
+`spec.persistence.appendOnly` 控制是否写入 AOF 文件，默认为 `true`。`appendFsync` 可选 `always`、`everysec` 或 `"no"`，默认 `everysec`。`saveSchedules` 的每一项包含秒数和变更次数，均为正整数，中间用一个空格分隔，例如 `"900 1"`。Operator 会先清空 RDB 保存计划再添加条目。列表为空或省略时，Valkey 会关闭 RDB 定时保存。
+
+Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。删除覆盖值后恢复表中的默认值。`slowlog` 与 `commandlog` 互为别名的参数只需设置其中一个。
+
+| 数据节点动态参数 | 配置默认值 |
+| --- | --- |
+| `maxmemory` | `0` |
+| `maxmemory-policy` | `noeviction` |
+| `maxmemory-samples` | `5` |
+| `maxmemory-eviction-tenacity` | `10` |
+| `maxclients` | `10000` |
+| `timeout` | `0` |
+| `tcp-keepalive` | `300` |
+| `hz` | `10` |
+| `io-threads` | `1` |
+| `activedefrag` | `no` |
+| `active-defrag-ignore-bytes` | `100mb` |
+| `active-defrag-threshold-lower` | `10` |
+| `active-defrag-threshold-upper` | `100` |
+| `lazyfree-lazy-eviction` | `yes` |
+| `lazyfree-lazy-expire` | `yes` |
+| `lazyfree-lazy-server-del` | `yes` |
+| `lazyfree-lazy-user-del` | `yes` |
+| `lazyfree-lazy-user-flush` | `yes` |
+| `hash-max-listpack-entries` | `512` |
+| `hash-max-listpack-value` | `64` |
+| `list-max-listpack-size` | `-2` |
+| `set-max-intset-entries` | `512` |
+| `set-max-listpack-entries` | `128` |
+| `set-max-listpack-value` | `64` |
+| `zset-max-listpack-entries` | `128` |
+| `zset-max-listpack-value` | `64` |
+| `notify-keyspace-events` | `""` |
+| `slowlog-log-slower-than` | `10000` |
+| `slowlog-max-len` | `128` |
+| `commandlog-execution-slower-than` | `10000` |
+| `commandlog-slow-execution-max-len` | `128` |
+| `repl-backlog-size` | `10mb` |
+| `repl-backlog-ttl` | `3600` |
+| `repl-diskless-sync` | `yes` |
+| `repl-diskless-sync-delay` | `5` |
+| `repl-timeout` | `60` |
+| `cluster-node-timeout` | `15000` |
+| `cluster-manual-failover-timeout` | `5000` |
+| `cluster-slot-migration-log-max-len` | `1000` |
+| `loglevel` | `notice` |
+| `aof-use-rdb-preamble` | `yes` |
+| `auto-aof-rewrite-percentage` | `100` |
+| `auto-aof-rewrite-min-size` | `64mb` |
+
+投票节点的 `spec.sentinelConfig` 只接受 `loglevel` 和 `sentinel deny-scripts-reconfig`。配置表将前者列为动态参数，默认 `notice`，后者为静态参数，默认 `yes`。运行时通过 `SENTINEL SET` 校正法定票数、故障检测时间、故障转移超时和并行同步数。端口、TLS、ACL 文件和复制设置由 Operator 单独管理。
+
+## 滚动升级与主节点回切
+
+修改 `spec.pod.image` 可升级数据 Pod。Operator 依次处理只读副本、核心副本、投票节点和主节点。驱逐 Pod 前会检查投票节点是否达到法定票数。切换主节点前，同组所有核心副本都须完成升级并追上复制进度。Cluster 通过 `CLUSTER FAILOVER` 晋升副本。Sentinel 执行 `SENTINEL FAILOVER <primaryName> COORDINATED`，由 Sentinel 选择新主节点。
+
+`spec.placement.failback.enabled` 默认为 `true`。若各区主节点分布偏差超过限制，Cluster 优先减少偏差。其他情况下，调度条件允许时，Operator 会考虑将主节点切回编号为 0 的核心成员。默认回切条件如下。
+
+```yaml
+spec:
+  placement:
+    failback:
+      enabled: true
+      stabilizationSeconds: 300
+      cooldownSeconds: 900
+      maxLagBytes: 1048576
+      maxAckAgeSeconds: 2
+      flapWindowSeconds: 3600
+      maxFlapsInWindow: 2
+```
+
+候选副本须连续健康 300 秒，复制延迟有明确读数且不超过 1048576 字节，最近一次确认距今不超过 2 秒。故障转移后须等待 900 秒。若 3600 秒内发生两次计划外主节点切换，须等较早的一次移出统计窗口后才能回切。

@@ -1,0 +1,92 @@
+# Scaling
+
+## Assign each field to one writer
+
+With Kubernetes server-side apply, each client identifies itself with a `fieldManager`. Give GitOps a distinct name. Remove delegated fields from its manifests, including explicit zeroes. Check `metadata.managedFields` before switching an existing deployment. If the sole owner drops a field, Kubernetes can restore its default.
+
+| Writer | Fields |
+| --- | --- |
+| GitOps, for example `argocd-controller` | Pod and storage settings, core replica counts, placement, configuration, scaling policies and fixed counts |
+| HorizontalPodAutoscaler, typically `kube-controller-manager` | `spec.readReplicas` through `/scale` |
+| `valkey-shard-autoscaler` | Only `spec.shards` on `ValkeyCluster` |
+| `valkey-operation-executor` | `status.operation` and `status.completedRestoreUid` with resource version checks |
+| `valkey-cluster-controller` and `valkey-sentinel-controller` | Members, counts, phase, conditions, reader selector and allocation counters in status |
+
+`valkey-cluster-role-labels` and `valkey-sentinel-role-labels` update Pod roles. Leave the generated role labels out of GitOps. The executor serializes topology changes, ACL updates, backup barriers and restores for each target.
+
+## Scale readers
+
+Both topologies default to `readerScaleMode: Fixed` and `readReplicas: 0`. Cluster supports 0 to 200 readers. Sentinel supports 0 to 100. Test the scale subresource before attaching an HPA. Account for one extra PVC per reader.
+
+```sh
+kubectl scale valkeycluster/prod-cluster --replicas=3
+kubectl get vkc prod-cluster -o yaml --show-managed-fields
+kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reader
+```
+
+Start with at least one reader before handing control to an HPA. Set `spec.readerScaleMode: HpaDelegated` and omit `spec.readReplicas` in GitOps. Create the HPA separately. For CPU utilization, provide CPU requests for the reader containers and a working resource metrics API. This example targets 60% CPU with 1 to 6 readers.
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: prod-cluster-readers
+spec:
+  scaleTargetRef:
+    apiVersion: valkey.valkey-cube.io/v1alpha1
+    kind: ValkeyCluster
+    name: prod-cluster
+  minReplicas: 1
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+```
+
+`/scale` writes `spec.readReplicas` and reports `status.readReplicas` for readers that have not started termination. `status.readerSelector` matches `valkey-cube.io/kind`, `valkey-cube.io/target` and `valkey-cube.io/tier=reader`. Check `status.readyReadReplicas` for readiness. Scaling leaves core replicas, shards and voters unchanged.
+
+## Scale Cluster shards
+
+Set `spec.shards` yourself or enable `spec.shardAutoscaling` and omit `spec.shards` in GitOps. The autoscaler applies the count without force. A conflict preserves the current value and emits `ShardAutoscalingConflict`. A successful request emits `ShardAutoscaled`. The following example enables the policy with its default thresholds.
+
+```yaml
+spec:
+  config:
+    maxmemory: 2gb
+  shardAutoscaling:
+    enabled: true
+    minShards: 3
+    maxShards: 12
+    memoryScaleOutPercent: 75
+    memoryScaleInPercent: 35
+    cpuScaleOutPercent: 80
+    targetMemoryUtilizationPercent: 70
+    scaleOutStabilizationSeconds: 600
+    scaleInStabilizationSeconds: 3600
+    cooldownSeconds: 1800
+    allowAutomaticScaleIn: false
+```
+
+The policy defaults to disabled. Admission requires `minShards <= shards <= maxShards` when enabled. Keep the scale-in threshold below the scale-out threshold. The controller evaluates a healthy Cluster with no active operation.
+
+For each primary, the controller takes the larger of used memory and resident memory. It divides that value by the smaller of a positive `maxmemory` and the Pod memory limit. If only one limit exists, the controller uses it. A missing limit on both sides or incomplete readings clear the sample history. The controller uses the highest percentage across primaries. It collects no CPU samples for shard scaling, so `cpuScaleOutPercent` cannot trigger a change.
+
+At the defaults, 600 seconds at or above 75% trigger a scale-out recommendation. Automatic scale-in requires `allowAutomaticScaleIn: true` and 3600 seconds at or below 35%. The latest percentage multiplied by the old shard count and divided by the proposed count must stay at or below 70%. After a change, the controller waits 1800 seconds before recommending another. The manager keeps the samples in memory and loses them on restart.
+
+## Check quorum and memory before migration
+
+With `strictZoneQuorum: true`, losing the largest zone must leave a strict majority of voting primaries. The webhook checks a balanced spread across the requested zones. The planner checks observed primary locations before migration.
+
+| Primaries in 3 zones | Survivors | Required | Decision |
+| --- | --- | --- | --- |
+| 1, 1, 1 | 2 | 2 | Allow 3 |
+| 2, 1, 1 | 2 | 3 | Skip 4 |
+| 2, 2, 1 | 3 | 3 | Allow 5 |
+
+The autoscaler can therefore request 5 shards after 3. Set `maxShards` to at least 5 to allow this change. The planner also checks slot coverage and waits for active migrations to finish.
+
+Before any scale-in that moves slots, the planner estimates incoming memory and RSS by the fraction of each source's slots moving to the destination. It counts all incoming transfers and gives no credit for outgoing ones. For each destination, 110% of the larger projected value must fit within 85% of its limit. Missing measurements or insufficient capacity block the drain with `MemoryCeilingExceeded`. Check [PVC retention](operations.md) before removing shards.

@@ -1,0 +1,76 @@
+# TLS and access control
+
+## Choose a certificate source
+
+Both topologies set `spec.tls.enabled` and `spec.tls.requireClientAuth` to `true` by default. Use a certificate that supports server and client authentication. Valkey uses the same certificate for incoming connections and outgoing replication. With mutual TLS, applications need a trusted client certificate and key as well as their Valkey credentials.
+
+For cert-manager, reference an existing issuer. `kind` defaults to `Issuer` and `group` to `cert-manager.io`. This example uses a cluster-wide issuer.
+
+```yaml
+spec:
+  tls:
+    enabled: true
+    requireClientAuth: true
+    issuerRef:
+      name: valkey-ca
+      kind: ClusterIssuer
+      group: cert-manager.io
+    autoReloadIntervalSeconds: 60
+```
+
+For a Cluster named `cache`, the operator requests Certificate `cache-vkc-cert` and Secret `cache-vkc-tls`. Sentinel uses `cache-vks-cert` and `cache-vks-tls`. If you supply both `issuerRef` and `secretName`, cert-manager writes to the named Secret. Check that your issuer supplies `ca.crt`.
+
+To use an existing Secret, omit `issuerRef` and set `spec.tls.secretName`. Store `ca.crt`, `tls.crt` and `tls.key` in the target namespace. Setting `requireClientAuth: false` removes the client certificate requirement. Setting `enabled: false` disables transport encryption.
+
+## Check subject alternative names
+
+The operator verifies each Pod by its full DNS name. For `cache` in namespace `db` with domain `cluster.local`, include these wildcard names or the individual Pod names they cover.
+
+| Members | DNS subject alternative name |
+| --- | --- |
+| Cluster data Pods | `*.cache-vkc-peers.db.svc.cluster.local` |
+| Sentinel data Pods | `*.cache-vks-peers.db.svc.cluster.local` |
+| Sentinel voters | `*.cache-vks-sent-hl.db.svc.cluster.local` |
+
+Add the [Service names](topologies.md) that clients use. For each Service except metrics, the generated certificate includes the short name, `<service>.db.svc` and `<service>.db.svc.cluster.local`. For example, include `cache-vkc-client` for a short seed address. The generated certificate also includes IP address `127.0.0.1` for local connections. A wildcard for Pods does not cover the Service itself.
+
+## Verify certificate renewal
+
+`autoReloadIntervalSeconds` sets `tls-auto-reload-interval`. The default is 60 seconds. The observer disables TLS session resumption and performs a full handshake on data Pods and voters. It compares the leaf serial number and SHA-256 fingerprint with the Secret. If Valkey reports a server serial, that must match too.
+
+A mismatch leaves the member in `PendingReload`. If the mismatch lasts for the reload interval, the planner considers the Pod for a rolling restart. An interval of 0 removes this wait.
+
+## Grant application permissions
+
+Create the [password Secret](getting-started.md) in the target namespace. The operator reads the password as UTF-8 and preserves trailing newlines. `spec.username` and `spec.targetRef` are immutable.
+
+```yaml
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyUser
+metadata:
+  name: app-reader
+spec:
+  targetRef: {kind: ValkeyCluster, name: prod-cluster}
+  username: app-reader
+  enabled: true
+  passwordSecretRef: {name: app-reader-credentials, key: password}
+  aclRules: ["+@read", "~app:*"]
+  disconnectOnRevoke: true
+```
+
+Usernames contain 1 to 64 ASCII letters, digits, dots, underscores or hyphens. The operator reserves the `valkey-cube-` prefix and the names `default`, `operator`, `admin`, `replication`, `repl`, `sentinel`, `sentinel-user`, `sentinel-peer`, `exporter`, `backup`, `restore`, `recovery` and `probe` regardless of case. For duplicate usernames on one target, the oldest valid resource wins. The resource name breaks ties.
+
+Supply 1 to 64 ACL tokens. Each token must exclude whitespace, control characters, quotes, parentheses and backslashes. The webhook rejects inline passwords and hashes, unrestricted `+client` and grants such as `+@all`, `+@admin`, `+@dangerous`, `+config` and `+cluster`. The operator starts with `resetkeys resetchannels -@all`, adds your rules and ends with `-@admin -@dangerous`.
+
+Application ACLs apply to data Pods, including readers. Sentinel voters use separate credentials. Check `status.appliedRevision`, `status.appliedMembers` and `status.failedMembers` after changing the Secret or rules. Both `enabled` and `disconnectOnRevoke` default to `true`. When you disable or delete a user, the operator runs `ACL LOAD` then `CLIENT KILL USER` for that user if disconnection is enabled.
+
+## Rotate the operator password
+
+Use a new request token on the topology for each rotation. The token identifies the request and contains no password.
+
+```sh
+kubectl annotate vkc prod-cluster valkey-cube.io/rotate-operator-credentials=rotation-001 --overwrite
+kubectl describe vkc prod-cluster
+```
+
+The controller waits for other operations to finish. It generates a password and keeps the previous password as a secondary credential. It reloads ACLs and verifies the new login on all desired members before retiring the old password. Look for `OperatorCredentialRotationStarted` and `OperatorCredentialRotationCompleted` events and check the `Ready` condition.

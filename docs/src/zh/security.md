@@ -1,0 +1,78 @@
+# TLS 与访问控制
+
+## 选择证书来源
+
+两种拓扑默认都启用 `spec.tls.enabled: true` 和 `requireClientAuth: true`。证书须支持服务端和客户端认证。Valkey 接受连接和发起复制连接时使用同一张证书。启用双向 TLS 后，应用除 Valkey 账号和密码外，还须提供受信任的客户端证书和私钥。
+
+通过 cert-manager 签发证书时，请引用已有的签发者。`kind` 默认为 `Issuer`，`group` 默认为 `cert-manager.io`。下例使用集群级签发者。
+
+```yaml
+spec:
+  tls:
+    enabled: true
+    requireClientAuth: true
+    issuerRef:
+      name: valkey-ca
+      kind: ClusterIssuer
+      group: cert-manager.io
+    autoReloadIntervalSeconds: 60
+```
+
+对于名为 `cache` 的 Cluster，Operator 申请的 Certificate 名为 `cache-vkc-cert`，证书 Secret 名为 `cache-vkc-tls`。Sentinel 对应的名称为 `cache-vks-cert` 和 `cache-vks-tls`。同时指定 `issuerRef` 和 `secretName` 时，cert-manager 将证书写入指定的 Secret。请确认签发者提供 `ca.crt`。
+
+使用现有 Secret 时，省略 `issuerRef`，设置 `spec.tls.secretName`。Secret 必须位于目标命名空间，包含 `ca.crt`、`tls.crt` 和 `tls.key`。将 `requireClientAuth` 设为 `false` 后，客户端无须提供证书。将 `enabled` 设为 `false` 会关闭传输加密。
+
+## 核对证书的主题备用名称
+
+Operator 使用 Pod 的完整域名验证证书。以命名空间 `db`、实例名 `cache` 和集群域名 `cluster.local` 为例，在证书中加入下表的通配符域名，或逐个列出对应的 Pod 域名。
+
+| 成员 | DNS 主题备用名称 |
+| --- | --- |
+| Cluster 数据 Pod | `*.cache-vkc-peers.db.svc.cluster.local` |
+| Sentinel 数据 Pod | `*.cache-vks-peers.db.svc.cluster.local` |
+| Sentinel 投票节点 | `*.cache-vks-sent-hl.db.svc.cluster.local` |
+
+再加入客户端使用的 [Service 名称](topologies.md)。除指标服务外，自动签发的证书为每个 Service 列出短名称、`<service>.db.svc` 和 `<service>.db.svc.cluster.local`。例如，使用短名称连接 Cluster 时要包含 `cache-vkc-client`。证书还包含本地连接使用的 IP 地址 `127.0.0.1`。Pod 的通配符域名不能匹配 Service 自身的域名。
+
+## 验证证书更新
+
+`autoReloadIntervalSeconds` 设置 `tls-auto-reload-interval`，默认 60 秒。探测时，Operator 禁用 TLS 会话恢复，与数据 Pod 和投票节点分别进行完整握手。Operator 将叶证书的序列号和 SHA-256 指纹与 Secret 比对。如果 Valkey 报告服务端证书序列号，该值也须匹配。
+
+证书不匹配时，成员处于 `PendingReload` 状态。超过重载间隔后仍不匹配，Operator 会将该 Pod 列为滚动重启候选。间隔为 0 时不等待。
+
+## 配置应用权限
+
+在目标命名空间中创建[密码 Secret](getting-started.md)。Operator 按 UTF-8 读取指定键的完整内容，保留末尾换行符。`spec.username` 和 `spec.targetRef` 创建后不可修改。
+
+```yaml
+apiVersion: valkey.valkey-cube.io/v1alpha1
+kind: ValkeyUser
+metadata:
+  name: app-reader
+spec:
+  targetRef: {kind: ValkeyCluster, name: prod-cluster}
+  username: app-reader
+  enabled: true
+  passwordSecretRef: {name: app-reader-credentials, key: password}
+  aclRules: ["+@read", "~app:*"]
+  disconnectOnRevoke: true
+```
+
+用户名长度为 1 至 64 个字符，只允许 ASCII 字母、数字、点、下划线和连字符。Operator 保留了 `valkey-cube-` 前缀及 `default`、`operator`、`admin`、`replication`、`repl`、`sentinel`、`sentinel-user`、`sentinel-peer`、`exporter`、`backup`、`restore`、`recovery`、`probe` 这些名称，不区分大小写。
+
+同一实例上出现重名用户时，控制器采用最早创建的有效资源。创建时间相同时按资源名称排序。
+
+`aclRules` 包含 1 至 64 条规则，每项只能有一个标记，不能包含空白、控制字符、引号、圆括号或反斜杠。Webhook 会拒绝内联密码、密码哈希、未限定子命令的 `+client` 以及 `+@all`、`+@admin`、`+@dangerous`、`+config`、`+cluster` 等授权。Operator 先写入 `resetkeys resetchannels -@all`，再添加用户规则，最后写入 `-@admin -@dangerous`。
+
+应用 ACL 适用于数据 Pod，包括只读副本。Sentinel 投票节点使用独立凭据。更改 Secret 或规则后，检查 `status.appliedRevision`、`status.appliedMembers` 和 `status.failedMembers`。`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。禁用或删除用户时，如果启用了断连，Operator 会先执行 `ACL LOAD`，再执行 `CLIENT KILL USER` 断开该用户的连接。
+
+## 轮换 Operator 密码
+
+每次轮换都在拓扑资源上指定新的请求标识。标识只用于区分请求，不要在其中填写密码。
+
+```sh
+kubectl annotate vkc prod-cluster valkey-cube.io/rotate-operator-credentials=rotation-001 --overwrite
+kubectl describe vkc prod-cluster
+```
+
+控制器等待其他操作结束后生成新密码，暂时保留旧密码作为备用凭据。重新加载 ACL 后，控制器在所有目标成员上验证新密码，验证通过后才移除旧密码。请查看 `OperatorCredentialRotationStarted` 和 `OperatorCredentialRotationCompleted` 事件，并检查 `Ready` 条件。

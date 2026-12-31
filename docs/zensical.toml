@@ -1,0 +1,61 @@
+[project]
+site_name = "valkey-cube"
+site_description = "Run Valkey 9.2+ on Kubernetes with Cluster or Sentinel."
+site_url = "https://eimsound.github.io/valkey-cube/"
+repo_url = "https://github.com/eimsound/valkey-cube"
+repo_name = "eimsound/valkey-cube"
+edit_uri = "edit/main/docs/src/"
+docs_dir = "src"
+site_dir = "site"
+nav = [
+  { "English" = [
+    { "Overview" = "index.md" },
+    { "Getting started" = "getting-started.md" },
+    { "Topologies" = "topologies.md" },
+    { "Scaling" = "scaling.md" },
+    { "Security" = "security.md" },
+    { "Backup and restore" = "backup-and-restore.md" },
+    { "Operations" = "operations.md" },
+    { "Command reference" = "reference.md" },
+  ] },
+  { "简体中文" = [
+    { "概览" = "zh/index.md" },
+    { "快速入门" = "zh/getting-started.md" },
+    { "拓扑配置" = "zh/topologies.md" },
+    { "扩缩容" = "zh/scaling.md" },
+    { "安全配置" = "zh/security.md" },
+    { "备份与恢复" = "zh/backup-and-restore.md" },
+    { "运维" = "zh/operations.md" },
+    { "命令行参考" = "zh/reference.md" },
+  ] },
+]
+
+[project.theme]
+custom_dir = "overrides"
+logo = "assets/logo.svg"
+favicon = "assets/logo.svg"
+font = false
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.top",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "blue"
+accent = "indigo"
+toggle.icon = "lucide/moon"
+toggle.name = "Dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "blue"
+accent = "cyan"
+toggle.icon = "lucide/sun"
+toggle.name = "Light mode"

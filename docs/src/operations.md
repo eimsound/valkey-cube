@@ -1,0 +1,89 @@
+# Operations
+
+## Inspect a topology
+
+```sh
+kubectl describe vkc prod-cluster
+kubectl get vkc prod-cluster -o yaml
+kubectl get pods,pvc -l valkey-cube.io/target=prod-cluster -L valkey-cube.io/tier,valkey-cube.io/role
+kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
+```
+
+Compare `status.observedGeneration` with `metadata.generation`. Read the reasons and messages under `status.conditions`. For an active operation, check `status.operation.kind`, `phase`, `currentStepId` and `message`. A passing TCP probe tells you the Pod accepts connections. Check topology status for missing primaries or unassigned slots.
+
+For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
+
+## Monitor the manager
+
+The default deployment exposes HTTPS `/metrics` on port 8443 through `valkey-cube-controller-manager-metrics-service` in `valkey-cube-system`. Grant the scraper `get` access to the non-resource URL `/metrics` with the `valkey-cube-metrics-reader` ClusterRole. The manager checks authentication and authorization. Its HTTP probes use `/healthz` and `/readyz` on 8081. Readiness also checks webhook startup when the server has handlers.
+
+| Metric | Meaning |
+| --- | --- |
+| `valkey_cube_target_healthy` | 1 for a healthy observation, otherwise 0 |
+| `valkey_cube_target_phase_info` | 1 with the current `phase` label |
+| `valkey_cube_desired_shards` | Requested Cluster shards |
+| `valkey_cube_ready_shards` | Ready Cluster shards |
+| `valkey_cube_ready_members` | Ready members by `tier` of `core`, `reader` or `sentinel` |
+| `valkey_cube_read_replicas` | Current reader count |
+| `valkey_cube_ready_read_replicas` | Ready reader count |
+| `valkey_cube_max_replication_lag_bytes` | Largest known replica lag in bytes |
+| `valkey_cube_operation_in_progress` | 1 during an active operation, otherwise 0 |
+| `valkey_cube_operations_total` | Execution counter by `kind`, `operation_kind` and `status` |
+| `valkey_cube_unplanned_failovers_total` | Observed unplanned primary changes |
+
+Target metrics use `namespace`, `name` and `kind`. The two shard gauges omit `kind`. The lag gauge has no sample when all lag readings are unknown.
+
+## Scrape Valkey Pods
+
+Set `spec.metrics.enabled` to add a `redis_exporter` sidecar to each member. The following settings also request a `monitoring.coreos.com/v1` `ServiceMonitor`. Install its CRD before enabling the monitor.
+
+```yaml
+spec:
+  metrics:
+    enabled: true
+    image: oliver006/redis_exporter:v1.101.1
+    includeClusterSlotStats: false
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+      scrapeTimeout: 10s
+      additionalLabels:
+        release: monitoring
+```
+
+The headless Service is `<name>-vkc-metrics` or `<name>-vks-metrics`. The monitor selects `valkey-cube.io/component=metrics` for this target and scrapes port `metrics` on 9121. Match `additionalLabels` to your Prometheus selector. Use `spec.metrics.resources` to set exporter requests and limits. Per-slot statistics default to off and apply only to Cluster.
+
+## Pause the operator for maintenance
+
+```sh
+kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused":true,"reason":"CSI maintenance"}}}'
+kubectl wait --for=condition=Paused vkc/prod-cluster --timeout=2m
+```
+
+The controller continues observation and preserves the checkpoint for dispatched work. It pauses planned changes. Native failover and previously dispatched work can continue. User, backup and restore controllers wait for the target to resume. Check the desired configuration before resuming because the operator will correct drift.
+
+```sh
+kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused":false,"reason":null}}}'
+kubectl wait --for=condition=Ready vkc/prod-cluster --timeout=10m
+```
+
+## Recover a member volume
+
+When `status.phase` is `RecoveryRequired`, inspect `status.members`, Pod logs and claims before requesting a replacement. The startup guard checks the volume marker against the target UID, Pod name and incarnation. It also checks Cluster node IDs and Sentinel voter IDs. Exit code 78 indicates an unsafe volume. Exit code 79 indicates an invalid native identity.
+
+1. Verify another member holds a usable copy or confirm that you can [restore a backup](backup-and-restore.md). A new empty volume cannot recover the last lost copy. Check `whenReplaced` before proceeding.
+2. Find the affected member's `name`, `incarnation`, `pvcName` and `pvcUid`. Compare the UID with the live claim if it exists. The planner uses the current PVC UID when available and the recorded UID for a missing claim.
+3. Substitute the verified values in the annotation below. The controller checks the member identity, increments the incarnation and provisions a new claim. It waits while a backup or restore holds the topology.
+
+```sh
+kubectl annotate vkc prod-cluster 'valkey-cube.io/replace-member-volume=<member-name>:<incarnation>:<pvc-uid>' --overwrite
+kubectl get vkc prod-cluster -w
+```
+
+After the new member is ready, verify its PVC and replication state. Remove the request with `kubectl annotate vkc prod-cluster valkey-cube.io/replace-member-volume-`.
+
+## Retain volumes and backups
+
+Under `spec.storage.retentionPolicy`, `whenScaled` controls member removal, `whenDeleted` controls topology deletion and `whenReplaced` controls volume replacement. Each defaults to `Retain` and accepts `Delete`. Voters can use a separate `spec.sentinelStorage.retentionPolicy`. The webhook rejects changes to `Delete` during an active operation. With `whenDeleted: Retain`, the operator omits the cascading owner reference on PVCs.
+
+`ValkeyBackup.spec.ttlSeconds` expires the record after completion. Omit it to disable expiry or set it to 3600 seconds or more. `artifactRetentionPolicy` defaults to `Retain`. With `Delete`, removing a backup also requests deletion of its S3 prefix or snapshots. This applies to scheduled record pruning too. The manager's `--backup-job-ttl-seconds` controls finished Jobs separately.

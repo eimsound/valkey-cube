@@ -1,0 +1,91 @@
+# Command reference
+
+## Manager
+
+Run `/manager --help` or `/manager -h` in the manager image. Value options accept `--flag value` or `--flag=value`. A bare boolean flag means `true`. Use `=false` to switch it off. Invalid options exit with code 2.
+
+The table lists binary defaults. The [default deployment](getting-started.md) enables leader election, binds metrics to `:8443` and mounts webhook certificates at `/tmp/k8s-webhook-server/serving-certs`.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--metrics-bind-address` | `0` | Disable metrics at `0` or bind to an address |
+| `--metrics-secure` | `true` | Use HTTPS with authentication and authorization |
+| `--enable-http2` | `false` | Enable HTTP/2 for metrics and webhooks |
+| `--metrics-cert-path` | Unset | Metrics certificate directory |
+| `--metrics-cert-name` | `tls.crt` | Metrics certificate file |
+| `--metrics-cert-key` | `tls.key` | Metrics key file |
+| `--health-probe-bind-address` | `:8081` | Listen for liveness and readiness probes |
+| `--leader-elect` | `false` | Elect a leader with Lease `valkey-cube.valkey-cube.io` |
+| `--leader-election-namespace` | Unset | Select the Lease namespace |
+| `--webhook-port` | `9443` | Listen on ports 1 to 65535 or disable with `-1` |
+| `--webhook-cert-path` | Unset | Webhook certificate directory |
+| `--webhook-cert-name` | `tls.crt` | Webhook certificate file |
+| `--webhook-cert-key` | `tls.key` | Webhook key file |
+| `--webhook-client-ca-name` | Unset | Verify clients with this CA file in the certificate directory |
+| `--webhook-drain-delay` | `0` | Keep serving during shutdown, for example `500ms`, `5s`, `1m` or `00:00:05` |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/valkey-cube/valkey-tool:0.1.0` | Select the backup and restore image |
+| `--backup-job-ttl-seconds` | Unset | Set a nonnegative lifetime for finished backup Jobs |
+
+## valkey-tool
+
+Run `valkey-tool --help` for usage or `valkey-tool --version` for the contract version. Each subcommand requires `--contract-version 1`. Pass each flag and its value as separate arguments. The tool rejects repeated and unknown flags. Brackets mark optional arguments.
+
+### capture
+
+```text
+valkey-tool capture --contract-version 1
+  --endpoint host:port --max-bytes bytes --shard-id id --rdb-path path
+  [--username name --password-file path]
+  [--tls-ca bundle [--tls-cert cert --tls-key key] [--tls-server-name name]]
+  [--valkey-version version] [--idle-timeout-seconds seconds]
+  [--total-timeout-seconds seconds] [--slots ranges] [--object-key filename]
+  [--manifest-path path --backup-uid uid --target-uid uid]
+```
+
+Use a positive byte limit. The tool defaults to Valkey `9.2.0` and names the object `<shard-id>.rdb`. The default timeouts are 30 seconds of inactivity and 3600 seconds in total. The TLS server name defaults to the endpoint host. Pass nonoverlapping slot numbers or ranges within 0 to 16383, such as `0-99,120,200-299`. To prepare an upload, write each RDB beside the shared manifest under its object name.
+
+### upload
+
+```text
+valkey-tool upload --contract-version 1 --manifest-path path
+  --s3-bucket bucket --s3-prefix prefix
+  [--part-size bytes] [--max-concurrency count] [--result-path path]
+```
+
+The default part size is 16 MiB and the minimum is 5 MiB. Concurrency defaults to 4 and accepts 1 to 64. `--result-path` selects a file for the upload summary.
+
+### restore
+
+```text
+valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
+  --data-dir directory --appendonly true|false
+  --s3-bucket bucket --s3-prefix prefix
+  [--expected-manifest-sha256 hash]
+```
+
+Use a regular spool file outside the data directory. The hash contains 64 hexadecimal digits. Exit code 6 means existing data conflicts with the requested restore. Check the volume identity before retrying.
+
+### S3 options for upload and restore
+
+```text
+[--s3-endpoint uri] [--s3-region region] [--s3-force-path-style true|false]
+[--s3-credentials-file file-or-directory]
+```
+
+Provide a nonempty prefix for the backup directory. The default region is `us-east-1` and path style defaults to `false`. The credentials path accepts a directory with the [S3 Secret keys](backup-and-restore.md) or a `key=value` file. Without a path, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment. `AWS_SESSION_TOKEN` is optional.
+
+## Build from source
+
+Install the .NET 11 SDK, Make and Docker. The build uses `Cubebuilder.KubeMachinery`, `Cubebuilder.ControllerRuntime` and `Cubebuilder.ControllerTools.Cli` at version `0.1.0-preview.1` directly from NuGet.org. You can build without a local NuGet feed. Run these commands at the repository root and replace the registry names with your own.
+
+```sh
+make build
+make test
+export IMG=registry.example.org/valkey-cube:0.1.0
+export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+make docker-build-all
+docker push "$IMG"
+docker push "$TOOL_IMG"
+```
+
+`make build` regenerates manifests and code before building `ValkeyCube.slnx`. For local Native AOT binaries, install the native compiler and linker for your platform and run `make publish-all`. The manager output goes to `bin/publish` and the tool output to `bin/publish-tool`. Follow the [deployment steps](getting-started.md) with the image tags above.

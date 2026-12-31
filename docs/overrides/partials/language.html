@@ -1,0 +1,4 @@
+{% set chinese = page and page.url and page.url[:3] == "zh/" %}
+{% import "partials/languages/en.html" as en %}
+{% import "partials/languages/zh.html" as zh %}
+{% macro t(key) %}{{ (zh.t(key) if chinese else "") or en.t(key) or key }}{% endmacro %}

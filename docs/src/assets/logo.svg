@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <title>valkey-cube</title>
+  <path fill="#92f5e5" d="M24 1 45 12 24 23 3 12Z"/>
+  <path fill="#19b7bb" d="M2 15 22 25.5V35L2 24.5Zm0 13L22 38.5V47L2 36.5Z"/>
+  <path fill="#123e69" d="M46 15 26 25.5V35l20-10.5Zm0 13L26 38.5V47l20-10.5Z"/>
+</svg>

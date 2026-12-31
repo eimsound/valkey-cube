@@ -1,0 +1,90 @@
+# 部署 valkey-cube 并读取键值
+
+## 准备 Kubernetes 环境
+
+在仓库根目录运行部署命令。以下示例在当前命名空间中创建拓扑、Secret 和用户。
+
+- 安装 `kubectl` 和 Kustomize。Kubernetes 账号须有权安装自定义资源定义、集群角色和验证 Webhook。应用 `config/default` 前先安装 cert-manager。即使自行提供 Valkey 证书，Webhook 仍需 cert-manager 签发证书。
+- 默认 StorageClass 的 CSI 驱动须支持 `ReadWriteOncePod`。每个拓扑示例都会申请 6 个 `10Gi` 的卷。请检查各可用区的剩余容量。
+- 放行数据 Pod 之间的 TCP 6379 端口和 Cluster 总线的 16379 端口。Sentinel 投票节点使用 26379 端口。管理器须能连接数据 Pod 和投票节点，Cluster 客户端还须能访问槽重定向返回的地址。
+
+```sh
+kubectl get storageclass
+kubectl get nodes -L topology.kubernetes.io/zone
+```
+
+## 安装 Operator 和 CRD
+
+将两个镜像地址改为集群能拉取的版本。需要自行构建时，请参阅[构建和推送镜像](reference.md)。默认配置包含 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。Kustomize 会把管理器镜像写入 `config/manager/kustomization.yaml`。
+
+```sh
+export IMG=registry.example.org/valkey-cube:0.1.0
+export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+(cd config/manager && kustomize edit set image controller="$IMG")
+kustomize build config/default | kubectl apply -f -
+kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
+kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
+kubectl api-resources --api-group=valkey.valkey-cube.io
+```
+
+使用源码构建时，`make install` 可单独安装 CRD。`make deploy IMG="$IMG"` 会重新生成清单并应用完整配置。部署后在 Deployment 上设置 `VALKEY_TOOL_IMAGE`。
+
+## 创建一个拓扑
+
+两个示例都启用双向 TLS。请为所选实例准备 `ca.crt`、`tls.crt` 和 `tls.key`，并在创建 Secret 前核对[证书中的域名](security.md)。也可以把示例中的 `secretName` 换成 `issuerRef`，交由 cert-manager 签发证书，此时跳过创建 Secret 的命令。
+
+### Cluster
+
+在 `config/samples/valkey_v1alpha1_valkeycluster.yaml` 中，将 `az-a`、`az-b` 和 `az-c` 替换为实际的 3 个可用区标签值。示例创建 3 个分片，每个分片有 1 个核心副本。
+
+```sh
+kubectl create secret generic prod-cluster-tls --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
+kubectl apply -f config/samples/valkey_v1alpha1_valkeycluster.yaml
+kubectl wait --for=condition=Ready vkc/prod-cluster --timeout=10m
+kubectl get vkc prod-cluster -o jsonpath='{.status.readyShards}'
+```
+
+就绪分片数应为 `3`。Cluster 客户端的初始连接地址为 `prod-cluster-vkc-client:6379`。
+
+### Sentinel
+
+Sentinel 示例创建 1 个主节点、2 个核心副本和 3 个投票节点。`mymaster` 的法定票数为 2。
+
+```sh
+kubectl create secret generic prod-sentinel-tls --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
+kubectl apply -f config/samples/valkey_v1alpha1_valkeysentinel.yaml
+kubectl wait --for=condition=Ready vks/prod-sentinel --timeout=10m
+kubectl get vks prod-sentinel -o jsonpath='{.status.currentPrimary}'
+```
+
+核对输出中的当前主节点名称。数据连接使用 `prod-sentinel-vks-primary:6379`。[Sentinel 发现服务](topologies.md)监听 26379 端口。
+
+## 授予只读权限
+
+将非空的 UTF-8 密码保存到本地文件 `password`，末尾不要换行，也不要将文件纳入版本控制。用户示例默认指向 `ValkeyCluster/prod-cluster`。使用 Sentinel 时，先把示例中的 `spec.targetRef.kind` 改为 `ValkeySentinel`，把 `spec.targetRef.name` 改为 `prod-sentinel`。
+
+```sh
+kubectl create secret generic app-reader-credentials --from-file=password
+kubectl apply -f config/samples/valkey_v1alpha1_valkeyuser.yaml
+kubectl wait --for=condition=Ready vku/app-reader --timeout=5m
+kubectl get vku app-reader -o jsonpath='{.status.appliedRevision}'
+kubectl get pods -L valkey-cube.io/tier,valkey-cube.io/role
+```
+
+## 测试连接
+
+在同一命名空间的客户端 Pod 内运行对应命令。将 CA 证书、受信任的客户端证书和私钥挂载到 `/certs`。按提示输入 `app-reader` 的密码。
+
+连接 Cluster 时用 `-c` 跟随重定向。
+
+```sh
+valkey-cli -c -h prod-cluster-vkc-client -p 6379 --tls --cacert /certs/ca.crt --cert /certs/tls.crt --key /certs/tls.key --user app-reader --askpass GET app:check
+```
+
+连接 Sentinel 管理的数据节点时，使用主节点 Service。
+
+```sh
+valkey-cli -h prod-sentinel-vks-primary -p 6379 --tls --cacert /certs/ca.crt --cert /certs/tls.crt --key /certs/tls.key --user app-reader --askpass GET app:check
+```
+
+在交互式终端中，键不存在时返回 `(nil)`。示例允许用户对 `~app:*` 范围内的键执行 `+@read` 命令。等待超时时，运行 `kubectl describe vku app-reader` 并检查[拓扑状态](operations.md)。
