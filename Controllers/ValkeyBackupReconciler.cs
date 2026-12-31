@@ -146,6 +146,11 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
             return await client.FinalizerAsync(resource, Finalizer, ct);
         }
 
+        // A crash after release can delay terminal status until after the capture deadline.
+        if (target?.Operation is { Kind: "BackupBarrier", Phase: "Succeeded" } op &&
+            target.Uid == status.TargetUid && op.RequestUid == uid && status.ShardCount != null)
+            return await Publish("Succeeded", "BackupSucceeded");
+
         // Include the crash window between taking the barrier and publishing StartedAt.
         var start = status.StartedAt ?? (target?.Holds("BackupBarrier", uid) == true ? target.Operation?.StartedAt : null)
             ?? meta.CreationTimestamp;
@@ -185,9 +190,6 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
         var workload = target.Workload;
         if (target.Paused) return await Publish("Pending", "TargetPaused", 20);
         if (target.Deleting) return await Fail("TargetDeleting");
-        // A crash between releasing the barrier and applying terminal status must never start a new capture.
-        bool released = target.Operation is { Kind: "BackupBarrier", Phase: "Succeeded" } op && op.RequestUid == uid;
-        if (released && status.ShardCount != null) return await Publish("Succeeded", "BackupSucceeded");
         if (rdb)
         {
             if (s3 == null || string.IsNullOrWhiteSpace(s3.Bucket) || workload.IsReservedSecret(s3.CredentialsSecretName))

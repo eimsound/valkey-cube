@@ -163,6 +163,42 @@ public sealed class ValkeyBackupReconcilerTests
         }
     }
 
+    [Fact]
+    public async Task ReleasedBackupRecoversVerifiedArtifactsAfterDeadline()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        var backup = NewBackup();
+        await f.Client.CreateAsync(backup);
+        f.SourceUid = backup.Metadata.Uid;
+        await f.Run(f.Backup, "backup", 3);
+        var job = Assert.Single(await f.Client.ListAsync<V1Job>());
+        job.Status = new() { Succeeded = 1 };
+        await f.Client.Status().UpdateAsync(job);
+        await f.Run(f.Backup, "backup");
+        backup = await f.Read<ValkeyBackup>("backup");
+        Assert.Equal("Succeeded", backup.Status!.Phase);
+        Assert.Equal("Succeeded", (await f.F.Cluster()).Status!.Operation!.Phase);
+
+        // Simulate losing the final status write after the target recorded the release.
+        backup.Status.Phase = "Verifying";
+        backup.Status.CompletedAt = null;
+        backup.Status.Conditions = null;
+        await f.Client.Status().UpdateAsync(backup);
+        f.Clock.Advance(3601);
+        await f.Run(f.Backup, "backup");
+
+        var recovered = (await f.Read<ValkeyBackup>("backup")).Status!;
+        Assert.Equal("Succeeded", recovered.Phase);
+        Assert.NotNull(recovered.CompletedAt);
+        Assert.Equal(3, recovered.ShardCount);
+        Assert.Equal($"daily/{backup.Metadata.Uid}/{ValkeyToolContract.BackupManifestFileName}", recovered.ManifestPath);
+        Assert.Equal(Digest, recovered.ManifestSha256);
+        Assert.Equal(300, recovered.TotalBytes);
+        Assert.Equal(ValkeyToolContract.SupportedRdbMagic, recovered.RdbFormat);
+        Assert.Equal(job.Metadata.Uid, Assert.Single(await f.Client.ListAsync<V1Job>()).Metadata.Uid);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

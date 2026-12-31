@@ -11,7 +11,7 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 比较 `status.observedGeneration` 和 `metadata.generation`，查看 `status.conditions` 中的原因和消息。如果有操作正在执行，检查 `status.operation` 下的 `kind`、`phase`、`currentStepId` 和 `message`。即使 Pod 通过 TCP 探测，拓扑仍可能缺少主节点或存在未分配的槽。
 
-Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。两种拓扑都通过 `status.readyReadReplicas` 报告已就绪的只读副本数。
+Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。已就绪的只读副本数在 Cluster 中由 `status.readyReaders` 表示，在 Sentinel 中由 `status.readyReadReplicas` 表示。
 
 若 `Ready=False`，请分别检查两个 Service。`ReadServiceAvailable=True` 只表示当前读 Service 有可用端点。若 `Progressing` 的原因为 `AwaitingReadEndpoint`，请核对目标副本池与读 Service 选择器。由核心副本提供读服务时，只读副本数为零也属正常。拓扑就绪还要求 Cluster 的客户端 Service 或 Sentinel 的主节点 Service 已发布通过验证的端点。详见 [Service 切换与就绪条件](scaling.md#service)。
 
