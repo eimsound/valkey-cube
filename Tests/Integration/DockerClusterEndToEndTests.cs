@@ -24,6 +24,7 @@ public sealed class DockerClusterEndToEndTests
         await f.Client.UpdateAsync(root);
         await f.Until(async () => (await f.Cluster()).Status is { Phase: "Ready", ColdBaseline.Nodes.Count: 6 });
         var before = await CheckCluster(f, 3);
+        var originalIps = (await f.Pods()).Select(p => p.Status.PodIP).ToHashSet();
         var password = (await f.Credentials()).OperatorPrimaryPassword;
         await ApplyUser(f, "app-writer", ["+set", "+get", "+mset", "+mget", "+ping", "+hello", "~app:*", "~{app:s?}:k"]);
         await CheckData(before);
@@ -45,7 +46,7 @@ public sealed class DockerClusterEndToEndTests
             return status.Phase == "Ready";
         }, seconds: 100);
         var after = await CheckCluster(f, 3);
-        Assert.NotEqual(before[0].Status.PodIP, after[0].Status.PodIP);
+        Assert.Empty(originalIps.Intersect((await f.Pods()).Select(p => p.Status.PodIP)));
         await CheckData(after, password);
     }
 

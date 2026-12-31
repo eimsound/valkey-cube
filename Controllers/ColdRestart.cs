@@ -3,6 +3,7 @@ using ControllerRuntime.Reconcile;
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
+using ValkeyCube.Protocol;
 using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Controllers;
@@ -179,7 +180,8 @@ internal sealed partial class TopologyReconciler<T>
             return await Block("Conflicting members or slots.");
         // Valkey can load all slots and IDs before computing cluster_size on its
         // first state update. Wait for a full report without authorizing MEET.
-        if (pods.Count != records.Length || pods.Any(p => p.Readings.Cluster?.Info is { State: "fail", Size: 0 }))
+        if (pods.Count != records.Length || batch.RunIds == null && pods.Any(p =>
+                p.Readings.Cluster?.Info is { State: "fail", Size: 0, SlotsAssigned: ValkeyToolContract.ClusterSlotCount }))
             return now - status.Operation!.StartedAt > TimeSpan.FromMinutes(10)
                 ? await Block("Incomplete probes. Check network, TLS, ACL and startup guards.") : After(2);
         if (pods.Any(p => p.Readings.Server.Version.ToString() != frozen.Version))

@@ -5,7 +5,7 @@ namespace ValkeyCube.Observation;
 
 internal sealed class SlotLedger
 {
-    private const int Count = 16384;
+    private const int Count = ValkeyToolContract.ClusterSlotCount;
     internal int Assigned { get; }
     internal bool InconsistentViews { get; }
     internal IReadOnlyList<int> Conflicts { get; }

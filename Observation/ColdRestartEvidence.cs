@@ -19,7 +19,7 @@ public sealed record ColdRestartMeet(ColdRestartNode Source, ColdRestartNode Tar
 // Keep the baseline across passes and verify a pending pair before selecting another.
 public sealed class ColdRestartEvidence
 {
-    private const int SlotCount = 16384;
+    private const int SlotCount = ValkeyToolContract.ClusterSlotCount;
     private readonly IReadOnlyDictionary<string, ColdRestartNode> members;
     private readonly HashSet<(string From, string To)> links;
     public ColdRestartMeet? NextMeet { get; }
