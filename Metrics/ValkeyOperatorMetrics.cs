@@ -10,12 +10,18 @@ public sealed class ValkeyOperatorMetrics : IDisposable
     public const string MeterName = "ValkeyCube";
     private readonly Meter meter = new(MeterName, "0.1.0-preview.5");
     private readonly Counter<long> operations;
-    private readonly Counter<long> failovers;
-    private readonly ConcurrentDictionary<Key, Snapshot> targets = new();
+    private readonly ConcurrentDictionary<Key, TargetMetrics> targets = new();
 
-    private readonly record struct Key(string Namespace, string Name, string Kind)
+    private readonly record struct Key(string Namespace, string Name, string Kind);
+
+    private sealed class TargetMetrics(Key key, string uid)
     {
-        internal KeyValuePair<string, object?>[] Tags => [new("namespace", Namespace), new("name", Name), new("kind", Kind)];
+        internal readonly string Uid = uid;
+        internal readonly KeyValuePair<string, object?>[] Tags =
+            [new("namespace", key.Namespace), new("name", key.Name), new("kind", key.Kind)];
+        // Policy observation can record a failover before status publishes the first snapshot.
+        internal volatile Snapshot? Snapshot;
+        internal long Failovers;
     }
 
     internal sealed record Snapshot(bool Healthy, string Phase, int? DesiredShards, int? ReadyShards,
@@ -24,7 +30,7 @@ public sealed class ValkeyOperatorMetrics : IDisposable
     public ValkeyOperatorMetrics()
     {
         operations = meter.CreateCounter<long>("valkey_cube_operations_total");
-        failovers = meter.CreateCounter<long>("valkey_cube_unplanned_failovers_total");
+        meter.CreateObservableCounter<long>("valkey_cube_unplanned_failovers_total", () => ObserveFailovers(v => v));
         Gauge("target_healthy", s => s.Healthy ? 1 : 0);
         Gauge("desired_shards", s => s.DesiredShards, true);
         Gauge("ready_shards", s => s.ReadyShards, true);
@@ -36,31 +42,41 @@ public sealed class ValkeyOperatorMetrics : IDisposable
         Gauge("ready_members", s => s.ReadyCore, tiers: true);
     }
 
+    // Keep Measurement's ref-like Tags outside controller-gen's closed JSON collection types.
+    private IEnumerable<Measurement<T>> ObserveFailovers<T>(Func<long, T> convert) where T : struct
+    {
+        foreach (var (_, target) in targets)
+            yield return new(convert(Volatile.Read(ref target.Failovers)), target.Tags);
+    }
+
     private void Gauge(string name, Func<Snapshot, long?> read, bool clusterOnly = false, bool phase = false, bool tiers = false)
     {
-        // Keep Measurement's ref-like Tags outside controller-gen's closed JSON collection types.
         IEnumerable<Measurement<T>> Observe<T>(Func<long, T> convert) where T : struct
         {
-            foreach (var (key, snapshot) in targets)
+            foreach (var (key, target) in targets)
             {
-                if (read(snapshot) is not long value) continue;
+                if (target.Snapshot is not { } snapshot || read(snapshot) is not long value) continue;
                 if (tiers)
                 {
-                    yield return new(convert(value), [.. key.Tags, new("tier", "core")]);
-                    yield return new(convert(snapshot.ReadyReaders), [.. key.Tags, new("tier", "reader")]);
+                    yield return new(convert(value), [.. target.Tags, new("tier", "core")]);
+                    yield return new(convert(snapshot.ReadyReaders), [.. target.Tags, new("tier", "reader")]);
                     if (snapshot.ReadyVoters is int voters)
-                        yield return new(convert(voters), [.. key.Tags, new("tier", "sentinel")]);
+                        yield return new(convert(voters), [.. target.Tags, new("tier", "sentinel")]);
                 }
                 else if (phase)
-                    yield return new(convert(value), [.. key.Tags, new("phase", snapshot.Phase)]);
-                else yield return new(convert(value), clusterOnly ? [new("namespace", key.Namespace), new("name", key.Name)] : key.Tags);
+                    yield return new(convert(value), [.. target.Tags, new("phase", snapshot.Phase)]);
+                else yield return new(convert(value), clusterOnly ? [new("namespace", key.Namespace), new("name", key.Name)] : target.Tags);
             }
         }
         meter.CreateObservableGauge<long>("valkey_cube_" + name, () => Observe(v => v));
     }
 
-    internal void Update(WorkloadTarget target, Snapshot snapshot) =>
-        targets[new(target.Namespace, target.Names.Name, target.Names.Kind)] = snapshot;
+    private TargetMetrics Track(WorkloadTarget target) =>
+        targets.AddOrUpdate(new(target.Namespace, target.Names.Name, target.Names.Kind),
+            static (key, uid) => new(key, uid),
+            static (key, current, uid) => current.Uid == uid ? current : new(key, uid), target.Uid);
+
+    internal void Update(WorkloadTarget target, Snapshot snapshot) => Track(target).Snapshot = snapshot;
 
     internal void Remove(string ns, string name, string kind) => targets.TryRemove(new(ns, name, kind), out _);
 
@@ -68,7 +84,7 @@ public sealed class ValkeyOperatorMetrics : IDisposable
         operations.Add(1, new("kind", kind), new("operation_kind", operationKind), new("status", status.ToString()));
 
     internal void RecordUnplannedFailover(WorkloadTarget target) =>
-        failovers.Add(1, new Key(target.Namespace, target.Names.Name, target.Names.Kind).Tags);
+        Interlocked.Increment(ref Track(target).Failovers);
 
     public void Dispose() => meter.Dispose();
 }
