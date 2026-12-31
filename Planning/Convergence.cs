@@ -46,11 +46,14 @@ internal sealed partial class Planner
         }
         foreach (var m in Active.Where(m => m.Live!.DynamicConfigDrift.Count > 0))
         {
-            if (steps.Count == 0) ProjectFiles();
             // DP4 selects the active aliases and normalizes persistence and TLS directives.
             var runtime = m.Live!;
-            var directives = runtime.DynamicConfigDrift.OrderBy(k => k.Key, StringComparer.Ordinal)
+            var directives = runtime.DynamicConfigDrift
+                .Where(k => ValkeyConfigSchema.ManageDataDirective(k.Key, configured))
+                .OrderBy(k => k.Key, StringComparer.Ordinal)
                 .Select(k => KeyValuePair.Create(k.Key, m.Tier == MemberTier.Sentinel ? k.Value.Desired : DesiredValue(k.Key, k.Value))).ToImmutableArray();
+            if (directives.IsEmpty) continue;
+            if (steps.Count == 0) ProjectFiles();
             if (m.Tier == MemberTier.Sentinel)
                 Add(new SentinelSetStep(m.Name, runtime.NativeId!, sentinel!.PrimaryName, directives), m);
             else
@@ -73,6 +76,12 @@ internal sealed partial class Planner
         var drift = Active.Where(Restart).ToArray();
         if (drift.Length == 0)
         {
+            // An override can be removed without requiring a runtime reset (e.g. maxclients).
+            if (artifacts.DataConfigDrifted)
+            {
+                ProjectFiles();
+                return Emit("ConfigSync");
+            }
             if (Active.Any(m => m.Live!.TlsRotationStatus == TlsRotationStatus.PendingReload))
                 return new Blocked(Stabilizing, "Waiting for certificate reload", (policy.TlsPendingSince ?? now) + interval - now);
             return null;

@@ -70,7 +70,7 @@ Operator 优先把新只读副本分配给只读副本最少的分片。`readRep
 
 `spec.persistence.appendOnly` 控制是否写入 AOF 文件，默认为 `true`。`appendFsync` 可选 `always`、`everysec` 或 `"no"`，默认 `everysec`。`saveSchedules` 的每一项包含秒数和变更次数，均为正整数，中间用一个空格分隔，例如 `"900 1"`。Operator 会先清空 RDB 保存计划再添加条目。列表为空或省略时，Valkey 会关闭 RDB 定时保存。
 
-Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。删除覆盖值后恢复表中的默认值。`slowlog` 与 `commandlog` 互为别名的参数只需设置其中一个。
+Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。删除覆盖值后恢复表中的默认值，`maxclients` 除外。Valkey 可能根据进程可打开的文件数量上限调低该值。Operator 仅在显式设置 `spec.config.maxclients` 时管理该参数。`slowlog` 与 `commandlog` 互为别名的参数只需设置其中一个。
 
 | 数据节点动态参数 | 配置默认值 |
 | --- | --- |

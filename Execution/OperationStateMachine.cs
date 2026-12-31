@@ -23,6 +23,7 @@ public sealed class ExecutionSnapshot
 {
     public WorkloadTarget Target { get; }
     internal string Version { get; }
+    internal long? Generation { get; }
     internal ValkeyOperationRecord? Operation => ClusterStatus?.Operation ?? SentinelStatus?.Operation;
     internal string? CompletedRestoreUid => ClusterStatus?.CompletedRestoreUid ?? SentinelStatus?.CompletedRestoreUid;
     internal ObservedClusterTopology? Cluster { get; }
@@ -35,6 +36,7 @@ public sealed class ExecutionSnapshot
     {
         Target = new(live.DeepCopy());
         Version = live.Metadata.ResourceVersion;
+        Generation = live.Metadata.Generation;
         ClusterStatus = live.Status?.DeepCopy();
         Cluster = observed;
         Members = observed.Shards.SelectMany(s => s.Members).Concat(observed.Readers).Concat(observed.Orphans)
@@ -45,6 +47,7 @@ public sealed class ExecutionSnapshot
     {
         Target = new(live.DeepCopy());
         Version = live.Metadata.ResourceVersion;
+        Generation = live.Metadata.Generation;
         SentinelStatus = live.Status?.DeepCopy();
         Sentinel = observed;
         Members = observed.Core.Concat(observed.Readers).Concat(observed.Voters).Concat(observed.Orphans)
@@ -65,6 +68,23 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
 {
     internal IKubeClient Client => client;
     internal DateTimeOffset Now => (clock ?? TimeProvider.System).GetUtcNow();
+
+    // Failed is terminal, so it never owns the target lock. Only defer the exact
+    // topology intent that failed, including member identities and desired values.
+    internal static ValkeyOperationRecord? PreviousFailure(ExecutionSnapshot snapshot, TransitionPlan plan) =>
+        snapshot.Operation is { Phase: Failed, RequestUid: null, Attempt: > 0 } op &&
+        op.TargetUid == snapshot.Target.Uid && op.RequestGeneration == snapshot.Generation &&
+        op.Kind == plan.OperationKind && op.PlanDigest == plan.PlanDigest ? op : null;
+
+    internal TimeSpan RetryAfter(ValkeyOperationRecord failure)
+    {
+        if (failure.UpdatedAt is not { } at || failure.Attempt is not int attempt || attempt < 1)
+            return TimeSpan.Zero;
+        // Double from five seconds, saturating before a large attempt can overflow.
+        var delay = TimeSpan.FromSeconds(attempt >= 7 ? 300 : 5 << (attempt - 1));
+        var elapsed = Now.UtcDateTime - at;
+        return elapsed >= delay ? TimeSpan.Zero : elapsed < TimeSpan.Zero ? delay : delay - elapsed;
+    }
 
     private sealed class Gate
     {
@@ -96,6 +116,7 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
     {
         private string version = snapshot.Version;
         internal bool MutationStarted { get; set; }
+        internal ValkeyOperationRecord? Rejection { get; private set; }
         internal ValkeyOperationRecord? Active => snapshot.Operation is { Phase: not (Succeeded or Failed) } op ? op : null;
 
         private async Task<(string Uid, string Version, ValkeyOperationRecord? Operation, string? CompletedRestoreUid)>
@@ -141,6 +162,7 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
                 try
                 {
                     await SaveAsync(op, ct);
+                    Rejection = op;
                     return;
                 }
                 catch (Exception e) when (KubeErrorHelper.IsConflict(e))

@@ -16,9 +16,24 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
     internal bool AclExpired(ValkeyOperationRecord operation) =>
         operation.DeadlineAt == null || operation.DeadlineAt <= state.Now.UtcDateTime;
 
-    public Task<ExecutionStatus> ExecuteAsync(ExecutionSnapshot snapshot, TransitionPlan plan,
+    public async Task<ExecutionStatus> ExecuteAsync(ExecutionSnapshot snapshot, TransitionPlan plan,
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, CancellationToken ct) =>
-        state.RunAsync(snapshot, async cursor =>
+        (await ExecuteWithDetailsAsync(snapshot, plan, credentials, users, ct)).Status;
+
+    internal async Task<(ExecutionStatus Status, ValkeyOperationRecord? Rejection, TimeSpan RetryAfter)>
+        ExecuteWithDetailsAsync(ExecutionSnapshot snapshot, TransitionPlan plan, InternalCredentialBundle credentials,
+            IReadOnlyList<ApplicationUser> users, CancellationToken ct)
+    {
+        // Watch events bypass the requested requeue delay. Check the durable failure
+        // before even the first projection or checkpoint in a multi-step plan.
+        if (OperationStateMachine.PreviousFailure(snapshot, plan) is { } previous)
+        {
+            var remaining = state.RetryAfter(previous);
+            if (remaining > TimeSpan.Zero) return (ExecutionStatus.Blocked, previous, remaining);
+        }
+
+        ValkeyOperationRecord? rejection = null;
+        var status = await state.RunAsync(snapshot, async cursor =>
         {
             if (plan.OperationKind is "Restore" or "BackupBarrier") return ExecutionStatus.Blocked;
             if ((cursor.Active is null or { Kind: "BackupBarrier" }) && plan.Steps.All(s => s is SyncRoleLabelStep))
@@ -32,8 +47,12 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
             }
             if (cursor.Active is { Phase: not (Blocked or Preparing) } or { RequestUid: not null })
                 return ExecutionStatus.Blocked;
-            return await DispatchAsync(cursor, snapshot, plan, credentials, users, ct);
+            var result = await DispatchAsync(cursor, snapshot, plan, credentials, users, ct);
+            rejection = cursor.Rejection;
+            return result;
         }, ct);
+        return (status, rejection, rejection == null ? TimeSpan.Zero : state.RetryAfter(rejection));
+    }
 
     // Only DP5 can prove an in-flight action converged. A deadline never grants permission to replay.
     public Task<ExecutionStatus> VerifyAsync(ExecutionSnapshot snapshot, PlanningPolicyContext policy, CancellationToken ct) =>
@@ -114,13 +133,19 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
             await cursor.SaveAsync(op, ct);
             state.Remember(op, step);
             ExecutionStatus result;
+            Exception? error = null;
             try
             {
                 result = await RunStepAsync(cursor, snapshot, step, credentials, users, ct);
             }
-            catch (Resp3ServerException) { result = ExecutionStatus.Failed; }
+            catch (Resp3ServerException e)
+            {
+                error = e;
+                result = ExecutionStatus.Failed;
+            }
             catch (Exception e) when (!cursor.MutationStarted && OperationStateMachine.IsTransportFailure(e))
             {
+                error = e;
                 result = ExecutionStatus.PreconditionFailed;
             }
 
@@ -135,7 +160,14 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 ExecutionStatus.BlockedByDisruptionBudget => Blocked,
                 _ => Failed
             };
-            op.Message = result == ExecutionStatus.BlockedByDisruptionBudget ? "Pod eviction blocked by disruption budget" : result.ToString();
+            op.Message = rejected ? TransitionFailure.Describe(step, result, error) : result.ToString();
+            if (op.Phase == Failed)
+            {
+                var previous = OperationStateMachine.PreviousFailure(snapshot, plan);
+                op.RequestGeneration = snapshot.Generation;
+                op.Attempt = previous is { Attempt: int attempt } && previous.CurrentStepId == op.CurrentStepId
+                    ? Math.Min(attempt, int.MaxValue - 1) + 1 : 1;
+            }
             if (rejected) await cursor.SaveRejectionAsync(op);
             else await cursor.SaveAsync(op, ct);
             return result;

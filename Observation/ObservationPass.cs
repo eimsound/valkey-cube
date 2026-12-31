@@ -130,7 +130,8 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
 
             foreach (var rule in ValkeyConfigSchema.AllowedDataDirectives.Values)
             {
-                if (rule.MergeKind != ValkeyConfigMergeKind.DynamicScalar) continue;
+                if (rule.MergeKind != ValkeyConfigMergeKind.DynamicScalar ||
+                    !ValkeyConfigSchema.ManageDataDirective(rule.Name, config)) continue;
                 // CONFIG GET returns both names. A reset via the alias would undo a desired change.
                 if (rule.Name is "slowlog-max-len" or "slowlog-log-slower-than" && !config.ContainsKey(rule.Name)) continue;
                 if (rule.Name == "commandlog-slow-execution-max-len" && config.ContainsKey("slowlog-max-len")) continue;

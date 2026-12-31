@@ -70,7 +70,7 @@ Each member gets a claim named `<pod>-pvc-<incarnation>`. Set `spec.storage.stor
 
 Use `spec.persistence.appendOnly` for the append-only file. It defaults to `true`. `appendFsync` accepts `always`, `everysec` or `"no"` and defaults to `everysec`. Each `saveSchedules` entry specifies seconds and a change count, such as `"900 1"`. Separate the two positive integers with one space. The operator clears the RDB save schedule before adding entries. An empty or omitted list disables scheduled saves.
 
-The webhook accepts string values in `spec.config` for the data directives below. The only static data directive is `databases` with schema default `16`. Changes to static directives trigger a rolling upgrade. For dynamic directives the operator compares `CONFIG GET` with the requested value and corrects differences with `CONFIG SET`. Removing an override restores the schema default. Use only one spelling of each `slowlog` or `commandlog` alias pair.
+The webhook accepts string values in `spec.config` for the data directives below. The only static data directive is `databases` with schema default `16`. Changes to static directives trigger a rolling upgrade. For dynamic directives the operator compares `CONFIG GET` with the requested value and corrects differences with `CONFIG SET`. Removing an override restores the schema default except for `maxclients`. Valkey may lower this limit to fit the process open-file limit. The operator manages it only while `spec.config.maxclients` is set. Use only one spelling of each `slowlog` or `commandlog` alias pair.
 
 | Dynamic data directive | Schema default |
 | --- | --- |

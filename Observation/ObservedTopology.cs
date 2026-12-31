@@ -24,7 +24,10 @@ public sealed record CertificateIdentity(string SerialNumber, string Sha256Finge
 public sealed record ObservedUser(string Username, string SecretName, string? SecretResourceVersion, bool PasswordAvailable);
 public sealed record ObservedArtifacts(string? AclSecretResourceVersion, string? TlsSecretResourceVersion,
     Observation<CertificateIdentity> DesiredCertificate, IReadOnlyList<ObservedUser> Users,
-    IReadOnlyList<string> Issues);
+    IReadOnlyList<string> Issues)
+{
+    internal bool DataConfigDrifted { get; init; }
+}
 
 public sealed record ObservedVote(bool? Tilt, ValkeyEndpoint Master, ValkeyEndpoint? ReportedAddress,
     bool QuorumAvailable, IReadOnlyList<string> MasterFlags, IReadOnlyList<ValkeyEndpoint> Replicas,
