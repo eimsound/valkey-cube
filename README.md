@@ -74,6 +74,8 @@ kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-m
 
 Run the sample commands from the repository root. The [Cluster sample](config/samples/valkey_v1alpha1_valkeycluster.yaml) creates three shards with one replica each. Replace `az-a`, `az-b` and `az-c` with your nodes' `topology.kubernetes.io/zone` values. The default StorageClass must support six `10Gi` volumes with `ReadWriteOncePod`.
 
+On nodes without zone labels, replace the sample's entire `spec.placement` block with the [hostname example](docs/src/topologies.md#nodes-without-zone-labels). Set `topologyKey: kubernetes.io/hostname`, set `strictZoneQuorum: false` and omit `preferredZones`. This spreads Pods across hosts when possible. It provides no guarantee against zone loss.
+
 Use the same application namespace for both samples and their Secrets. The Cluster sample requires mTLS. Prepare [a certificate for the Pod and Service names](docs/src/security.md#check-subject-alternative-names) with both server and client authentication.
 
 Set `SECRET_DIR` to a directory outside the repository with `ca.crt`, `tls.crt`, `tls.key` and a file named `password`. Use a nonempty UTF-8 password without a trailing newline.

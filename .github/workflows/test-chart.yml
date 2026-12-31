@@ -29,6 +29,29 @@ jobs:
           grep -F 'ghcr.io/eimsound/valkey-cube:' default.yaml
           grep -F 'ghcr.io/eimsound/valkey-tool:' default.yaml
           grep -Fx 'kind: ValidatingWebhookConfiguration' default.yaml
+          test "$(grep -Fc 'secretName: valkey-cube-webhook-server-cert' default.yaml)" -eq 2
+          grep -F -- '--webhook-cert-path=/tmp/k8s-webhook-server/serving-certs' default.yaml
+          grep -F -- '--metrics-bind-address=:8443' default.yaml
+          if grep -E 'metrics-certs|metrics-server-cert|metrics-cert-path' default.yaml; then exit 1; fi
+
+      - name: Render opt-in metrics certificate independently of webhooks
+        run: |
+          helm template demo dist/chart --namespace monitoring \
+            --set metrics.useCertManager=true,webhook.enabled=false > metrics.yaml
+          grep -Fx '  name: demo-valkey-cube-metrics-certs' metrics.yaml
+          grep -F 'demo-valkey-cube-controller-manager-metrics-service.monitoring.svc' metrics.yaml
+          # The Certificate and the Deployment must reference the same Secret.
+          test "$(grep -Fc 'secretName: demo-valkey-cube-metrics-server-cert' metrics.yaml)" -eq 2
+          grep -F 'mountPath: /tmp/k8s-metrics-server/metrics-certs' metrics.yaml
+          grep -F -- '--metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs' metrics.yaml
+          grep -F -- '--webhook-port=-1' metrics.yaml
+
+      - name: Skip metrics certificate when either prerequisite is disabled
+        run: |
+          for setting in metrics.enabled=false certManager.enabled=false; do
+            helm template demo dist/chart --set "metrics.useCertManager=true,$setting" > disabled.yaml
+            if grep -E 'metrics-certs|metrics-server-cert|metrics-cert-path' disabled.yaml; then exit 1; fi
+          done
 
       - name: Render custom images without metrics or cert-manager
         run: |

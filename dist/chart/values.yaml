@@ -50,10 +50,12 @@ crd:
   keep: true
 
 # Expose the manager's authenticated HTTPS metrics endpoint through a ClusterIP Service.
-# The manager uses its own TLS certificate. The generated metrics Secret is not mounted.
 metrics:
   enabled: true
   port: 8443
+  # By default the manager generates its own TLS certificate. Set to true to
+  # issue and mount a serving certificate when metrics and certManager are enabled.
+  useCertManager: false
 
 # Validating webhooks require both webhook.enabled and certManager.enabled.
 # The Service listens on port 443 and forwards to this manager port.
