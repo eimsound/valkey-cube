@@ -59,6 +59,12 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("operation")]
         public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration? Operation { get; set; }
 
+        /// <summary>
+        /// Last retryable topology failure per operation kind. These records never hold the operation lock.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("topologyRetries")]
+        public global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration>? TopologyRetries { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("members")]
         public global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyMemberRecordApplyConfiguration>? Members { get; set; }
 
@@ -137,6 +143,21 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeySentinelStatusApplyConfiguration WithOperation(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration? value)
         {
             Operation = value;
+            return this;
+        }
+
+        public ValkeySentinelStatusApplyConfiguration WithTopologyRetries(params global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            TopologyRetries ??= new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyOperationRecordApplyConfiguration>(values.Length);
+            foreach (var item in values)
+            {
+                global::System.ArgumentNullException.ThrowIfNull(item);
+                TopologyRetries.Add(item);
+            }
             return this;
         }
 

@@ -192,6 +192,11 @@ public sealed partial class ValkeySentinelStatus
     [JsonPropertyName("operation")]
     public ValkeyOperationRecord? Operation { get; set; }
 
+    /// <summary>Last retryable topology failure per operation kind. These records never hold the operation lock.</summary>
+    [JsonPropertyName("topologyRetries")]
+    [KubebuilderValidation(ListType = "atomic", MaxItems = 16)]
+    public List<ValkeyOperationRecord>? TopologyRetries { get; set; }
+
     [JsonPropertyName("members")]
     [KubebuilderValidation(ListType = "map", ListMapKeys = ["name"], MaxItems = 256)]
     public List<ValkeyMemberRecord>? Members { get; set; }

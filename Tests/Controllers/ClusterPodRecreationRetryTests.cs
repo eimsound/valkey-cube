@@ -3,6 +3,7 @@ using k8s.Models;
 using KubeMachinery.Apply;
 using KubeMachinery.Meta;
 using KubeMachinery.Schema;
+using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Controllers;
 using ValkeyCube.Execution;
 using Xunit;
@@ -12,7 +13,7 @@ namespace ValkeyCube.Tests.Controllers;
 [Collection("Topology status")]
 public sealed class ClusterPodRecreationRetryTests
 {
-    private sealed class PodClient(IKubeClient client, Exception failure) : IKubeClient
+    private sealed class PodClient(IKubeClient client, Exception failure, int denials = 1) : IKubeClient
     {
         internal int Creates;
         internal int ClaimReads;
@@ -20,7 +21,7 @@ public sealed class ClusterPodRecreationRetryTests
         Task IWriter.CreateAsync<T>(T obj, CreateOptions? options, CancellationToken ct)
         {
             Assert.IsType<V1Pod>(obj);
-            if (++Creates == 1) throw failure;
+            if (++Creates <= denials) throw failure;
             return client.CreateAsync(obj, options, ct);
         }
 
@@ -43,6 +44,79 @@ public sealed class ClusterPodRecreationRetryTests
         Task IWriter.DeleteAsync<T>(T obj, DeleteOptions? options, CancellationToken ct) => client.DeleteAsync(obj, options, ct);
         Task IWriter.DeleteAllOfAsync<T>(DeleteAllOfOptions? options, CancellationToken ct) => client.DeleteAllOfAsync<T>(options, ct);
         Task IWriter.PatchAsync<T>(T obj, IPatch patch, PatchOptions? options, CancellationToken ct) => client.PatchAsync(obj, patch, options, ct);
+    }
+
+    [Fact]
+    public async Task UserTogglesDuringQuotaDenialPreservePodRetryAcrossReconcilerRestarts()
+    {
+        using var f = new PeripheralFixture();
+        await f.F.Bootstrap();
+        await ValkeyUserReconcilerTests.BindUsers(f);
+        await f.Run(f.User, "alice");
+        var old = (await f.F.Cluster()).Status!.Members!.First(m => m.ObservedRole == "Replica");
+        await f.Client.DeleteAsync(await f.Read<V1Pod>(old.Name));
+
+        var client = new PodClient(f.Client, KubeApiException.Forbidden("quota exceeded"), denials: 2);
+        ValkeyClusterReconciler Restart() => new(f.Client, client.Scheme, probe: f.F, timeProvider: f.Clock,
+            executor: new(new(client, f.Clock), f.F.Wire));
+        var load = f.F.Wire.OnSend!;
+        ValkeyOperationRecord? acquired = null;
+        f.F.Wire.OnSend = async command =>
+        {
+            var status = (await f.F.Cluster()).Status!;
+            var active = status.Operation!;
+            acquired = Assert.Single(status.TopologyRetries!);
+            Assert.Equal("AclSync", active.Kind);
+            Assert.Equal("Dispatched", active.Phase);
+            Assert.NotNull(active.RequestUid);
+            await load(command);
+        };
+
+        foreach (var attempt in new[] { 1, 2 })
+        {
+            var delay = TimeSpan.FromSeconds(attempt == 1 ? 5 : 10);
+            Assert.Equal(delay, (await f.Run(Restart(), "db")).RequeueAfter);
+            var failed = (await f.F.Cluster()).Status!.Operation!;
+            Assert.Equal("ConfigSync", failed.Kind);
+            Assert.Equal("Failed", failed.Phase);
+            Assert.Equal(attempt, failed.Attempt);
+
+            f.Clock.Advance(1);
+            var alice = await f.Read<ValkeyUser>("alice");
+            alice.Spec!.Enabled = !alice.Spec.Enabled;
+            await f.Client.UpdateAsync(alice);
+            acquired = null;
+            await f.Run(f.User, "alice");
+            Assert.Equal(failed.Id, acquired?.Id);
+            Assert.Equal(failed.UpdatedAt, acquired!.UpdatedAt);
+            Assert.Equal(5, f.F.Wire.Sent.Count(c => c == "kill alice"));
+            Assert.Equal(old.Name, Assert.Single((await f.Read<ValkeyUser>("alice")).Status!.FailedMembers!));
+            var root = await f.F.Cluster();
+            Assert.Equal("AclSync", root.Status!.Operation!.Kind);
+            Assert.Equal("Failed", root.Status.Operation.Phase);
+            Assert.Equal(failed.Id, Assert.Single(root.Status.TopologyRetries!).Id);
+            var files = await f.F.Acl();
+            Assert.Equal(delay - TimeSpan.FromSeconds(1), (await f.Run(Restart(), "db", 3)).RequeueAfter);
+            Assert.Equal(attempt, client.Creates);
+            Assert.Equal(attempt, client.ClaimReads);
+            Assert.Equal(root.Metadata.ResourceVersion, (await f.F.Cluster()).Metadata.ResourceVersion);
+            Assert.Equal(files.Metadata.ResourceVersion, (await f.F.Acl()).Metadata.ResourceVersion);
+            f.Clock.Advance((int)delay.TotalSeconds - 1);
+        }
+
+        f.F.Wire.OnSend = load;
+        await f.Run(Restart(), "db");
+        Assert.Null((await f.F.Cluster()).Status!.TopologyRetries);
+        Assert.Equal(3, client.Creates);
+        Assert.Equal(3, client.ClaimReads);
+        var pod = await f.Read<V1Pod>(old.Name);
+        Assert.Equal(old.NativeId, pod.Spec.Containers[0].Env.Single(e => e.Name == "EXPECTED_NATIVE_ID").Value);
+        Assert.Equal(old.PvcUid, (await f.Read<V1PersistentVolumeClaim>(old.PvcName!)).Metadata.Uid);
+        await f.F.ReadyPods();
+        await f.Run(Restart(), "db", 2);
+        await f.Run(f.User, "alice");
+        Assert.Equal("Ready", (await f.F.Cluster()).Status!.Phase);
+        Assert.Equal(6, (await f.Read<ValkeyUser>("alice")).Status!.AppliedMembers);
     }
 
     [Theory]

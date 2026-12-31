@@ -348,6 +348,7 @@ namespace ValkeyCube.Api.V1alpha1
             target.NextMemberId = this.NextMemberId;
             target.CompletedRestoreUid = this.CompletedRestoreUid;
             target.Operation = (this.Operation is null ? null! : this.Operation.DeepCopy());
+            target.TopologyRetries = (this.TopologyRetries is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord, global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>(this.TopologyRetries, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Members = (this.Members is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord, global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(this.Members, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
@@ -955,6 +956,7 @@ namespace ValkeyCube.Api.V1alpha1
             target.NextMemberId = this.NextMemberId;
             target.CompletedRestoreUid = this.CompletedRestoreUid;
             target.Operation = (this.Operation is null ? null! : this.Operation.DeepCopy());
+            target.TopologyRetries = (this.TopologyRetries is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord, global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>(this.TopologyRetries, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Members = (this.Members is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord, global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>(this.Members, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
@@ -1234,6 +1236,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<global::System.ValueTuple<string, bool>>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<int>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.HashSet<string>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.ICollection<string>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IDictionary<string, byte[]>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IDictionary<string, string>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<bool>))]
@@ -1243,6 +1246,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<global::System.DateTimeOffset>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<global::System.Text.Json.Nodes.JsonNode>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<global::ValkeyCube.Api.V1alpha1.ValkeyUserSpec>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<global::k8s.Models.V1Condition>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.IEnumerable<int>))]
@@ -1280,6 +1284,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyCluster>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyRestore>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
@@ -1324,6 +1329,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyMetricsSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord[]))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPersistenceSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPlacementSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPodSpec))]

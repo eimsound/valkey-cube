@@ -13,6 +13,14 @@ Compare `status.observedGeneration` with `metadata.generation`. Read the reasons
 
 For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
 
+### When a topology step fails
+
+If you manage CRDs separately, update the Cluster and Sentinel CRDs before upgrading the manager so Kubernetes can store `status.topologyRetries`.
+
+On both Cluster and Sentinel, `status.operation` shows the current or most recent operation. Check `status.topologyRetries` for the last retryable failure of each topology operation kind. For the same target UID, generation, plan and step, the operator waits 5 seconds after the first failure, then 10, 20, 40, 80, 160 and at most 300 seconds. Count from the entry’s `updatedAt`. Watch events and manager restarts preserve the delay and `attempt` count. A successful retry clears the entry.
+
+For example, if a ResourceQuota rejects creation of a missing Cluster replica Pod, check the `ConfigSync` entry even if `status.operation` now shows `AclSync`. Revocation can still disconnect users on reachable members. Free enough quota for the Pod. At the next eligible retry the operator checks the original PVC identity again before creating the Pod. If the create response was lost, the operation stays `Dispatched` until the operator can verify the outcome. A timeout alone never authorizes a second create.
+
 ### Why a successful config change can still show Stabilizing
 
 A `ConfigSync` operation can succeed while `Ready` remains false. Check the condition message. `Stabilizing` with `Waiting for continuous target health` means the operator is evaluating a replica for automatic failback. A wait longer than 90 seconds is normal with the default 300-second health window. Verify the changed directive on each data member with `CONFIG GET` before retrying the update.

@@ -25,6 +25,24 @@ public sealed class ExecutionSnapshot
     internal string Version { get; }
     internal long? Generation { get; }
     internal ValkeyOperationRecord? Operation => ClusterStatus?.Operation ?? SentinelStatus?.Operation;
+
+    // Include the pre-upgrade checkpoint before another writer replaces operation.
+    // Request-owned operations (including ValkeyUser's AclSync) never contribute retries.
+    internal IEnumerable<ValkeyOperationRecord> TopologyRetries =>
+        (ClusterStatus?.TopologyRetries ?? SentinelStatus?.TopologyRetries ?? [])
+            .Prepend(Operation)
+            .OfType<ValkeyOperationRecord>()
+            .Where(IsTopologyFailure)
+            .DistinctBy(op => op.Kind);
+
+    internal bool IsTopologyFailure(ValkeyOperationRecord op) =>
+        op is
+        {
+            Phase: Failed, RequestUid: null, Kind: not null, Attempt: > 0, UpdatedAt: not null,
+            CurrentStepId: not null, PlanDigest: not null
+        } &&
+        op.TargetUid == Target.Uid && op.RequestGeneration == Generation;
+
     internal string? CompletedRestoreUid => ClusterStatus?.CompletedRestoreUid ?? SentinelStatus?.CompletedRestoreUid;
     internal ObservedClusterTopology? Cluster { get; }
     internal ObservedSentinelTopology? Sentinel { get; }
@@ -72,9 +90,8 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
     // Failed is terminal, so it never owns the target lock. Only defer the exact
     // topology intent that failed, including member identities and desired values.
     internal static ValkeyOperationRecord? PreviousFailure(ExecutionSnapshot snapshot, TransitionPlan plan) =>
-        snapshot.Operation is { Phase: Failed, RequestUid: null, Attempt: > 0 } op &&
-        op.TargetUid == snapshot.Target.Uid && op.RequestGeneration == snapshot.Generation &&
-        op.Kind == plan.OperationKind && op.PlanDigest == plan.PlanDigest ? op : null;
+        snapshot.TopologyRetries.FirstOrDefault(op => op.Kind == plan.OperationKind &&
+            op.PlanDigest == plan.PlanDigest && plan.Steps.Any(step => step.StepId == op.CurrentStepId));
 
     internal TimeSpan RetryAfter(ValkeyOperationRecord failure)
     {
@@ -182,33 +199,46 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
             }
         }
 
+        private static ValkeyOperationRecordApplyConfiguration Patch(ValkeyOperationRecord op) => new()
+        {
+            Id = op.Id,
+            TargetUid = op.TargetUid,
+            Kind = op.Kind,
+            Phase = op.Phase,
+            RequestUid = op.RequestUid,
+            RequestGeneration = op.RequestGeneration,
+            CurrentStepId = op.CurrentStepId,
+            PlanDigest = op.PlanDigest,
+            SourceMember = op.SourceMember,
+            SourceNativeId = op.SourceNativeId,
+            TargetMember = op.TargetMember,
+            TargetNativeId = op.TargetNativeId,
+            ExpectedEpoch = op.ExpectedEpoch,
+            SlotRanges = op.SlotRanges,
+            Attempt = op.Attempt,
+            StartedAt = op.StartedAt,
+            UpdatedAt = op.UpdatedAt,
+            DeadlineAt = op.DeadlineAt,
+            Message = op.Message
+        };
+
+        private ValkeyOperationRecordApplyConfiguration[] RetryPatches(ValkeyOperationRecord? op)
+        {
+            var retries = snapshot.TopologyRetries;
+            if (op != null && snapshot.IsTopologyFailure(op))
+                retries = retries.Where(previous => previous.Kind != op.Kind).Append(op);
+            else if (op is { RequestUid: null, Phase: Succeeded })
+                retries = retries.Where(previous => previous.Kind != op.Kind || previous.PlanDigest != op.PlanDigest);
+            return retries.Select(Patch).ToArray();
+        }
+
         internal async Task SaveAsync(ValkeyOperationRecord? op, CancellationToken ct, string? completedRestoreUid = null)
         {
             var t = snapshot.Target;
             ArgumentException.ThrowIfNullOrWhiteSpace(version);
             if (op != null) op.UpdatedAt = owner.Now.UtcDateTime;
-            var patch = op == null ? null : new ValkeyOperationRecordApplyConfiguration
-            {
-                Id = op.Id,
-                TargetUid = op.TargetUid,
-                Kind = op.Kind,
-                Phase = op.Phase,
-                RequestUid = op.RequestUid,
-                RequestGeneration = op.RequestGeneration,
-                CurrentStepId = op.CurrentStepId,
-                PlanDigest = op.PlanDigest,
-                SourceMember = op.SourceMember,
-                SourceNativeId = op.SourceNativeId,
-                TargetMember = op.TargetMember,
-                TargetNativeId = op.TargetNativeId,
-                ExpectedEpoch = op.ExpectedEpoch,
-                SlotRanges = op.SlotRanges,
-                Attempt = op.Attempt,
-                StartedAt = op.StartedAt,
-                UpdatedAt = op.UpdatedAt,
-                DeadlineAt = op.DeadlineAt,
-                Message = op.Message
-            };
+            var patch = op == null ? null : Patch(op);
+            var retries = RetryPatches(op);
             // SSA prunes omitted fields owned by this manager, including a prior restore marker.
             var restored = completedRestoreUid ?? snapshot.CompletedRestoreUid;
             var options = new ApplyOptions { FieldManager = FieldManagers.OperationExecutor, Force = true };
@@ -216,7 +246,8 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
             {
                 var request = ValkeyClusterApplyConfiguration.Create(t.Names.Name, t.Namespace)
                     .WithUid(t.Uid).WithResourceVersion(version)
-                    .WithStatus(ValkeyClusterStatusApplyConfiguration.Create().WithOperation(patch).WithCompletedRestoreUid(restored));
+                    .WithStatus(ValkeyClusterStatusApplyConfiguration.Create().WithOperation(patch)
+                        .WithTopologyRetries(retries).WithCompletedRestoreUid(restored));
                 await owner.Client.Status().ApplyAsync(request, options, ct);
                 version = request.Metadata!.ResourceVersion!;
             }
@@ -224,7 +255,8 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
             {
                 var request = ValkeySentinelApplyConfiguration.Create(t.Names.Name, t.Namespace)
                     .WithUid(t.Uid).WithResourceVersion(version)
-                    .WithStatus(ValkeySentinelStatusApplyConfiguration.Create().WithOperation(patch).WithCompletedRestoreUid(restored));
+                    .WithStatus(ValkeySentinelStatusApplyConfiguration.Create().WithOperation(patch)
+                        .WithTopologyRetries(retries).WithCompletedRestoreUid(restored));
                 await owner.Client.Status().ApplyAsync(request, options, ct);
                 version = request.Metadata!.ResourceVersion!;
             }
