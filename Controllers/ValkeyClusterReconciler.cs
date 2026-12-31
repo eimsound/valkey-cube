@@ -51,7 +51,8 @@ public sealed class ValkeyClusterReconciler : IReconciler
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(scheme);
         var reader = apiReader ?? client;
-        executor ??= new(stateMachine ?? new(client, timeProvider), transport ?? new LiveValkeyExecutionTransport(reader));
+        executor ??= new(stateMachine ?? new(client, timeProvider), transport ?? new LiveValkeyExecutionTransport(reader),
+            apiReader: reader);
         topology = new(client, reader, executor, probe, restMapper, eventRecorder, metrics, timeProvider, logger);
     }
 

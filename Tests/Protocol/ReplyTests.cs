@@ -6,6 +6,39 @@ namespace ValkeyCube.Protocol.Tests;
 public sealed class ReplyTests
 {
     [Fact]
+    public async Task FailoverPreservesBothShardMastersAndOnlyThePromotedNodesSlotClaim()
+    {
+        const string old = "3ae8425c771727621a950845970925da770aa56e";
+        const string promoted = "9f01e18fe7219b1131f98412d14dc879cf4cdc60";
+        static string Master(string id, string ip, string health) =>
+            $"%7\r\n+id\r\n+{id}\r\n+tls-port\r\n:6379\r\n+ip\r\n+{ip}\r\n+endpoint\r\n+{ip}\r\n" +
+            $"+role\r\n+master\r\n+replication-offset\r\n:58181\r\n+health\r\n+{health}\r\n";
+        using var server = new Loopback();
+        var peer = server.Respond(async stream =>
+        {
+            await Expect(stream, "CLUSTER", "NODES");
+            var lines = $"{promoted} 10.85.3.51:6379@16379 myself,master - 0 0 6 connected 0-5461\n" +
+                $"{old} 10.85.0.165:6379@16379 master,fail - 1798706379955 1798706377000 1 connected\n";
+            await Send(stream, $"${lines.Length}\r\n{lines}\r\n");
+            await Expect(stream, "CLUSTER", "SHARDS");
+            await Send(stream, "*1\r\n%3\r\n+slots\r\n*2\r\n:0\r\n:5461\r\n+nodes\r\n*2\r\n" +
+                Master(old, "10.85.0.165", "fail") + Master(promoted, "10.85.3.51", "online") +
+                "+id\r\n+d413b63b6d514b8b9e2ff134ed21d3bf9370176e\r\n");
+        });
+        using var client = await ValkeyClient.ConnectAsync(server.Options);
+        var nodes = await client.ClusterNodesAsync();
+        var shard = Assert.Single(await client.ClusterShardsAsync());
+        Assert.Equal([new SlotRange(0, 5461)], shard.Slots);
+        Assert.Equal([(old, "master", "fail"), (promoted, "master", "online")],
+            shard.Nodes.Select(n => (n.Id, n.Role, n.Health)));
+        Assert.Equal(shard.Slots, nodes.Single(n => n.Id == promoted).Slots);
+        var failed = nodes.Single(n => n.Id == old);
+        Assert.Contains("fail", failed.Flags);
+        Assert.Empty(failed.Slots);
+        await peer;
+    }
+
+    [Fact]
     public void TlsSerialPresenceControlsExpiryAndSection()
     {
         Assert.Null(ValkeyInfo.Parse("# TLS\ntls_server_cert_serial:NoNe\ntls_client_cert_serial:\n").Tls);

@@ -162,6 +162,20 @@ public class PolicyTests
     }
 
     [Fact]
+    public void ReturningPrimaryWithReplicationHistoryMustDemoteBeforeAttachment()
+    {
+        var snapshot = Cluster(promotedShard: 0, edit: m => m is { ShardId: 0, MemberId: 0 }
+            ? m.With(m.Runtime() with { Role = ObservedNodeRole.Primary, PrimaryEndpoint = null }) : m);
+        var old = snapshot.Shards[0].Members[0];
+        var status = new ValkeyClusterStatus
+        {
+            Phase = "Progressing",
+            Members = [new() { Name = old.Name, NativeId = old.RecordedNativeId, ObservedRole = "Primary" }]
+        };
+        Blocked(Plan(snapshot, status: status), AmbiguousTopology);
+    }
+
+    [Fact]
     public void RestoreBarrierCannotBeBypassedByUnrelatedRestore()
     {
         var snapshot = Cluster();
