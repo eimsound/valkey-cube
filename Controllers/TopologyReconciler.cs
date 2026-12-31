@@ -152,7 +152,8 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             }
 
             var rotation = Annotation(resource, "rotate-operator-credentials");
-            if (!string.IsNullOrWhiteSpace(rotation) && rotation != Annotation(secret, "operator-rotation-token") &&
+            bool retiring = Annotation(secret, Retiring) != null;
+            if (!retiring && !string.IsNullOrWhiteSpace(rotation) && rotation != Annotation(secret, "operator-rotation-token") &&
                 credentials.OperatorSecondaryPassword == null && !Active(Operation(resource)))
             {
                 credentials = credentials with
@@ -242,11 +243,15 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     metrics?.RecordOperationExecution(Kind, plan.OperationKind, result);
                     bool dispatched = result is ExecutionStatus.AwaitingObservation or ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
                     if (dispatched || result == ExecutionStatus.Succeeded) tracker.Dispatched(plan, now);
-                    return await Finish(failed ? "Degraded" : "Progressing", plan.OperationKind, rejection?.Message ?? result.ToString(),
+                    var outcome = await Finish(failed ? "Degraded" : "Progressing", plan.OperationKind, rejection?.Message ?? result.ToString(),
                         dispatched ? 2 : result is ExecutionStatus.Succeeded or ExecutionStatus.PreconditionFailed ? 1 : 5,
                         dispatched || result == ExecutionStatus.Succeeded ? plan : null,
                         dispatched || result == ExecutionStatus.BlockedByDisruptionBudget ||
                         Active(op) && (result == ExecutionStatus.Blocked || op?.Kind == "BackupBarrier"));
+                    // A successful LOAD can still read the overlap file. Reobserve
+                    // the current root, Secret and processes before declaring retirement.
+                    if (retiring && aclRequest != null && result == ExecutionStatus.Succeeded && pass == 0) continue;
+                    return outcome;
                 case PlanDecision.Blocked block:
                     var phase = block.Kind switch
                     {
@@ -268,7 +273,22 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     if (noop.CanRetireOperatorSecondaryPassword && credentials.OperatorSecondaryPassword != null && !Active(op))
                     {
                         await RotateAsync(resource, secret, credentials with { OperatorSecondaryPassword = null }, null, ct);
-                        return await Finish("Progressing", "OperatorCredentialRotationCompleted", "Removing the retired credential", 1);
+                        return await Finish("Progressing", RetirementReason, RetirementMessage, 1);
+                    }
+                    if (retiring)
+                    {
+                        var artifacts = snapshot.Cluster?.Artifacts ?? snapshot.Sentinel!.Artifacts;
+                        if (Active(op) || credentials.OperatorSecondaryPassword != null ||
+                            artifacts.AclSecretResourceVersion != secret.Metadata.ResourceVersion ||
+                            snapshot.Members.Count == 0 || snapshot.Members.Values.Any(m => !Present(m) ||
+                                m.Live is not { OperatorCredentialUsed: OperatorCredentialUsed.Primary, AclDrifted: false }))
+                            return await Finish("Progressing", RetirementReason, RetirementMessage, 2);
+
+                        var patch = new MergeFromPatch(secret, optimisticLock: true);
+                        secret.Metadata.Annotations.Remove(WorkloadLabels.Prefix + Retiring);
+                        await client.PatchAsync(secret, patch, cancellationToken: ct);
+                        recorder?.Event(resource, "Normal", "OperatorCredentialRotationCompleted",
+                            "All members authenticated with the new password and confirmed the single-password ACL");
                     }
                     string steady = Health(snapshot) switch
                     {

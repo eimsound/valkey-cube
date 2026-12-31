@@ -8,9 +8,12 @@ using static ValkeyCube.Api.V1alpha1.ValkeyOperationPhases;
 
 namespace ValkeyCube.Execution;
 
+internal sealed record AclDisconnect(string Member, string Username, long Killed, bool ConfirmedAbsent, DateTimeOffset At);
+
 public sealed record AclSyncResult(ExecutionStatus Status, IReadOnlyList<string> Applied, IReadOnlyList<string> Failed)
 {
     internal string? OperationId { get; init; }
+    internal IReadOnlyList<AclDisconnect> Disconnects { get; init; } = [];
 }
 
 public sealed partial class PeripheralOperationCoordinator(TransitionExecutor executor, string clusterDomain = "cluster.local")
@@ -92,6 +95,7 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
         string? operationId = null;
+        var disconnects = ImmutableArray.CreateBuilder<AclDisconnect>();
         var applied = ImmutableArray.CreateBuilder<string>();
         var failed = ImmutableArray.CreateBuilder<string>();
         var status = await State.RunAsync(snapshot, async cursor =>
@@ -113,10 +117,10 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             // A fresh match covers both the projected Secret and the live ACL,
             // even after partial failure or a topology-owned reload. It cannot
             // attest to a disconnect, so revocations still visit every member.
-            bool skipMatching = revoked.Count == 0 && disconnect.Length == 0 &&
-                (members.Any(m => m.Live?.AclDrifted == true) ||
-                 snapshot.Operation is { Kind: "AclSync" } previous &&
-                 previous.TargetUid == snapshot.Target.Uid && previous.RequestUid == requestId);
+            bool skipMatching = members.Any(m => m.Live?.AclDrifted == true) ||
+                revoked.Count == 0 && disconnect.Length == 0 &&
+                snapshot.Operation is { Kind: "AclSync" } previous &&
+                previous.TargetUid == snapshot.Target.Uid && previous.RequestUid == requestId;
             var op = cursor.Start("AclSync", requestId);
             operationId = op.Id;
             op.DeadlineAt = executor.Deadline;
@@ -127,7 +131,8 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             await projector.ApplyFilesAsync(credentials, users, address, ct);
             foreach (var member in members)
             {
-                if (skipMatching && member.Live?.AclDrifted == false)
+                bool load = !skipMatching || member.Live?.AclDrifted != false;
+                if (!load && disconnect.Length == 0)
                 {
                     applied.Add(member.Name);
                     continue;
@@ -138,8 +143,25 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
                     using var session = await executor.VerifiedSessionAsync(snapshot, member, null, credentials, ct);
                     if (session == null) { failed.Add(member.Name); continue; }
                     cursor.MutationStarted = sending = true;
-                    await session.AclLoadAsync();
-                    foreach (var user in disconnect) await session.ClientKillUserAsync(user.Username);
+                    if (load) await session.AclLoadAsync();
+                    foreach (var user in disconnect)
+                    {
+                        var name = user.Username;
+                        try
+                        {
+                            var killed = await session.ClientKillUserAsync(name);
+                            disconnects.Add(new(member.Name, name, killed, false, State.Now));
+                        }
+                        catch (Resp3ServerException error) when (error.IsNoSuchUser(name) &&
+                            revoked.Any(r => r.Username == name) && !users.Any(u => u.Spec.Username == name))
+                        {
+                            // LOAD can remove the account before KILL. Prove both facts
+                            // on this same identity-checked connection, only for deletion.
+                            if (await session.AclGetUserAsync(name) != null || await session.ClientHasUserAsync(name))
+                                throw;
+                            disconnects.Add(new(member.Name, name, 0, true, State.Now));
+                        }
+                    }
                     applied.Add(member.Name);
                 }
                 catch (Exception e) when (e is Resp3ServerException ||
@@ -152,6 +174,6 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             await cursor.SaveAsync(op, ct);
             return op.Phase == Succeeded ? ExecutionStatus.Succeeded : ExecutionStatus.Failed;
         }, ct);
-        return new(status, applied.ToImmutable(), failed.ToImmutable()) { OperationId = operationId };
+        return new(status, applied.ToImmutable(), failed.ToImmutable()) { OperationId = operationId, Disconnects = disconnects.ToImmutable() };
     }
 }

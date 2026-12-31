@@ -30,6 +30,7 @@ public sealed record NodeReadings(HelloInfo Hello, ServerInfo Server, RoleInfo R
     TlsInfo? Tls = null, RemoteCertificateInfo? RemoteCertificate = null, ClusterReadings? Cluster = null,
     SentinelInfo? Sentinel = null, SentinelReadings? Voter = null)
 {
+    internal DateTimeOffset? AclObservedAt { get; init; }
     public CertificateIdentity? PeerIdentity { get; init; } = RemoteCertificate == null ? null :
         new(RemoteCertificate.SerialNumber, RemoteCertificate.Sha256Fingerprint);
 }
@@ -86,7 +87,7 @@ public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IV
 
         Dictionary<string, string> config = new(StringComparer.OrdinalIgnoreCase);
         var result = new NodeReadings(hello, server, role, used, digest, users, config,
-            RemoteCertificate: client.RemoteCertificate);
+            RemoteCertificate: client.RemoteCertificate) { AclObservedAt = DateTimeOffset.UtcNow };
         if (request.Kind == ProbeKind.SentinelVoter)
         {
             var name = request.PrimaryName ?? throw new ArgumentException("Missing primary name");
