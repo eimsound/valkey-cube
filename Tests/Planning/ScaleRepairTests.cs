@@ -1,6 +1,7 @@
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
 using ValkeyCube.Planning;
+using ValkeyCube.Workloads;
 using Xunit;
 using static ValkeyCube.Tests.Planning.Topology;
 
@@ -36,19 +37,27 @@ public class ScaleRepairTests
     [Fact]
     public void DelegatedScaleRequiresFreshSelectorEvidence()
     {
-        var before = Cluster(readers: 1);
+        var before = Cluster() with
+        {
+            Orphans = Cluster(readers: 1).Readers,
+            Artifacts = Artifacts with { ServiceSelectors = new(true, MemberRole.Reader) }
+        };
         var plan = Execute(Plan(before), "ReaderScale");
-        var step = Assert.IsType<ProjectInfrastructureStep>(plan.Steps[0]);
+        var step = Assert.IsType<ProjectInfrastructureStep>(Assert.Single(plan.Steps));
+        Assert.Equal(MemberRole.Replica, step.ReadRole);
         var status = new ValkeyClusterStatus
         {
             ReadReplicas = 0,
             Operation = new() { Phase = "Verifying", Kind = "ReaderScale", CurrentStepId = step.StepId }
         };
         var after = Cluster();
-        PlanDecision Verify(bool? matches) => Plan(after with { Artifacts = Artifacts with { ServiceSelectorsMatch = matches } },
-            status: status, policy: new() { DispatchedStep = step });
+        PlanDecision Verify(ObservedServiceSelectors? selectors) => Plan(after with
+        {
+            Artifacts = Artifacts with { ServiceSelectors = selectors }
+        }, status: status, policy: new() { DispatchedStep = step });
         Blocked(Verify(null), PlanBlockKind.DispatchedOperationInFlight);
-        Blocked(Verify(false), PlanBlockKind.DispatchedOperationInFlight);
-        Assert.IsType<PlanDecision.NoOp>(Verify(true));
+        Blocked(Verify(new(true, MemberRole.Reader)), PlanBlockKind.DispatchedOperationInFlight);
+        Blocked(Verify(new(false, MemberRole.Replica)), PlanBlockKind.DispatchedOperationInFlight);
+        Assert.IsType<PlanDecision.NoOp>(Verify(new(true, MemberRole.Replica)));
     }
 }

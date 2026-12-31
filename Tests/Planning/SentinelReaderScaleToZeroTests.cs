@@ -19,16 +19,16 @@ public class SentinelReaderScaleToZeroTests
         var view = Sentinel();
         var reader = Node(null, 3, MemberTier.Reader);
         var stalled = reader with { Runtime = new Observation<ObservedNodeRuntime>.Unreachable("timeout") };
-        PlanDecision Next(bool? matches, params ObservedMember[] retiring) => Plan(view with
+        PlanDecision Next(MemberRole? selected, params ObservedMember[] retiring) => Plan(view with
         {
             Orphans = retiring,
             Health = retiring.Length == 0 ? TopologyHealthVerdict.Healthy : TopologyHealthVerdict.Degraded,
-            Artifacts = Artifacts with { ServiceSelectorsMatch = matches }
+            Artifacts = Artifacts with { ServiceSelectors = selected == null ? null : new(true, selected) }
         }, spec, status: status);
 
         foreach (var member in new[] { stalled, reader })
         {
-            var repair = Execute(Next(false, member), "ReaderScale");
+            var repair = Execute(Next(MemberRole.Reader, member), "ReaderScale");
             var step = Assert.IsType<ProjectInfrastructureStep>(Assert.Single(repair.Steps));
             Assert.Equal(MemberRole.Replica, step.ReadRole);
             Assert.Empty(step.Expectations);
@@ -36,13 +36,13 @@ public class SentinelReaderScaleToZeroTests
         }
 
         Blocked(Next(null, reader), PlanBlockKind.AwaitingPodReadiness);
-        Blocked(Next(true, stalled), PlanBlockKind.AwaitingPodReadiness);
-        var eviction = Assert.IsType<EvictMemberPodStep>(Assert.Single(Execute(Next(true, reader), "ReaderScale").Steps));
+        Blocked(Next(MemberRole.Replica, stalled), PlanBlockKind.AwaitingPodReadiness);
+        var eviction = Assert.IsType<EvictMemberPodStep>(Assert.Single(Execute(Next(MemberRole.Replica, reader), "ReaderScale").Steps));
         Assert.Equal(reader.Name, eviction.MemberName);
         Assert.Equal(reader.PodUid, eviction.ExpectedPodUid);
         Assert.Equal(reader.PvcUid, eviction.ExpectedPvcUid);
         Assert.Equal(PvcLifecycleTransition.WhenScaled, eviction.PvcTransition);
-        Assert.IsType<PlanDecision.NoOp>(Next(true));
+        Assert.IsType<PlanDecision.NoOp>(Next(MemberRole.Replica));
     }
 
     [Fact]
@@ -52,7 +52,7 @@ public class SentinelReaderScaleToZeroTests
         var view = Sentinel() with
         {
             Orphans = [reader],
-            Artifacts = Artifacts with { ServiceSelectorsMatch = false }
+            Artifacts = Artifacts with { ServiceSelectors = new(true, MemberRole.Reader) }
         };
         Blocked(Plan(view with { ConsensusPrimaryMember = Unknown<string>() }), PlanBlockKind.AmbiguousTopology);
         Blocked(Plan(view with { Orphans = [reader, Node(null, 3)] }), PlanBlockKind.AwaitingPodReadiness);

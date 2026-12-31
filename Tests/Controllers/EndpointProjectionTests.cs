@@ -55,55 +55,109 @@ public class EndpointProjectionTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ScaleThroughZeroReprojectsActualServiceEvenWhenStatusAlreadyChanged(bool cluster)
+    [InlineData(true, ValkeyReaderScaleModes.Fixed)]
+    [InlineData(true, ValkeyReaderScaleModes.HpaDelegated)]
+    [InlineData(false, ValkeyReaderScaleModes.Fixed)]
+    [InlineData(false, ValkeyReaderScaleModes.HpaDelegated)]
+    public async Task ScaleThroughZeroRequiresObservedOverlapAndRepairsSelectorDrift(bool cluster, string mode)
     {
         using var f = new TopologyFixture(cluster);
         await f.Bootstrap();
-        async Task Scale(int count)
+        async Task<string[]> ServingReaders() => (await f.Client.ListAsync<V1Pod>())
+            .Where(p => p.Metadata.Labels[WorkloadLabels.Role] == "reader" && p.Metadata.Labels[WorkloadLabels.Serving] == "true")
+            .Select(p => p.Metadata.Name).Order().ToArray();
+
+        async Task<string> ProgressReason()
         {
-            async Task SetScale<T>(T root) where T : class, k8s.IKubernetesObject<V1ObjectMeta>
-            {
-                var scale = f.Client.SubResource("scale");
-                var desired = await scale.GetAsync<T, V1Scale>(root);
-                desired.Spec.Replicas = count;
-                await scale.UpdateAsync(root, desired, new() { FieldManager = "kube-controller-manager" });
-            }
-            if (cluster)
-            {
-                var root = await f.Cluster();
-                root.Spec!.ReaderScaleMode = ValkeyReaderScaleModes.HpaDelegated;
-                await f.Client.UpdateAsync(root);
-                await SetScale(root);
-            }
-            else
-            {
-                var root = await f.Sentinel();
-                root.Spec!.ReaderScaleMode = ValkeyReaderScaleModes.HpaDelegated;
-                await f.Client.UpdateAsync(root);
-                await SetScale(root);
-            }
+            var conditions = cluster ? (await f.Cluster()).Status!.Conditions : (await f.Sentinel()).Status!.Conditions;
+            return Assert.Single(conditions!, c => c.Type == "Progressing" && c.Status == "True").Reason;
         }
+
         var service = f.Target.Names.Read;
         var initial = await Endpoints(f, service);
-        Assert.NotEmpty(initial);
-        await Scale(1);
-        await f.Turn();
-        Assert.Empty(await Endpoints(f, service));
-        await f.ReadyPods();
-        await f.Turn();
-        var reader = Assert.Single(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader");
-        Assert.Equal([reader.Metadata.Name], await Endpoints(f, service));
-        await Scale(0);
+        Assert.Equal(cluster ? 3 : 2, initial.Length);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 2);
         await f.Turn();
         Assert.Equal(initial, await Endpoints(f, service));
+        await f.Turn(); // Still pending.
+        Assert.Equal(initial, await Endpoints(f, service));
+        await f.ReadyPods();
+        f.Unreachable.Add(7);
         await f.Turn();
+        Assert.Equal(initial, await Endpoints(f, service));
+        var first = Assert.Single(await ServingReaders());
+        await f.Turn();
+        Assert.Equal([first], await Endpoints(f, service));
+        Assert.Equal("SwitchingToReaders", await ProgressReason());
+        f.Unreachable.Clear();
+        await f.Turn();
+        var readers = await ServingReaders();
+        Assert.Equal(2, readers.Length);
+        Assert.Equal(readers, await Endpoints(f, service));
+
+        // With no selectable destination, preserve only the verified old route.
+        f.Unreachable.UnionWith(cluster ? [1, 3, 5] : [1, 2]);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
+        await f.Turn();
+        Assert.Equal(readers, await Endpoints(f, service));
+        f.Unreachable.Clear();
+        await f.Turn();
+        Assert.Equal(readers, await Endpoints(f, service));
+        await f.Turn();
+        Assert.Equal(initial, await Endpoints(f, service));
+        Assert.Equal(readers, await ServingReaders());
+        Assert.Equal("SwitchingToCore", await ProgressReason());
+        for (int i = 0; i < 3; i++)
+        {
+            await f.Turn();
+            Assert.Equal(initial, await Endpoints(f, service));
+            Assert.Empty(await ServingReaders());
+        }
+        Assert.Equal("Ready", cluster ? (await f.Cluster()).Status!.Phase : (await f.Sentinel()).Status!.Phase);
+        Assert.DoesNotContain(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader");
         var live = await f.Client.GetAsync<V1Service>(new("ns", service));
         live.Spec.Selector[WorkloadLabels.Role] = "reader";
         await f.Client.UpdateAsync(live);
         await f.Turn();
         Assert.Equal(initial, await Endpoints(f, service));
+    }
+
+    [Theory]
+    [InlineData(true, ValkeyReaderScaleModes.Fixed)]
+    [InlineData(true, ValkeyReaderScaleModes.HpaDelegated)]
+    [InlineData(false, ValkeyReaderScaleModes.Fixed)]
+    [InlineData(false, ValkeyReaderScaleModes.HpaDelegated)]
+    public async Task ConflictingClaimsWithdrawBothServicesAndBlockReaderRetirement(bool cluster, string mode)
+    {
+        using var f = new TopologyFixture(cluster);
+        await f.Bootstrap();
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 2);
+        await f.Turn();
+        await f.ReadyPods();
+        await f.Turn();
+        await f.Turn();
+        var names = f.Target.Names;
+        var readers = await Endpoints(f, names.Read);
+        Assert.Equal(2, readers.Length);
+        var commands = f.Wire.Sent.ToArray();
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
+        f.SplitVotes = true;
+        f.ClusterView = (_, view) =>
+        {
+            var nodes = view.Nodes.ToArray();
+            nodes[1] = nodes[1] with { Flags = ["master"], Slots = nodes[0].Slots };
+            return view with { Nodes = nodes };
+        };
+        await f.Turn();
+        Assert.Empty(await Endpoints(f, names.Read));
+        Assert.Empty(await Endpoints(f, names.Client));
+        Assert.Equal(commands, f.Wire.Sent);
+        Assert.Equal(readers, (await f.Client.ListAsync<V1Pod>()).Where(p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader")
+            .Select(p => p.Metadata.Name).Order());
+        var conditions = cluster ? (await f.Cluster()).Status!.Conditions : (await f.Sentinel()).Status!.Conditions;
+        var degraded = Assert.Single(conditions!, c => c.Type == "Degraded" && c.Status == "True");
+        Assert.Equal("AmbiguousTopology", degraded.Reason);
+        Assert.Contains(cluster ? "Conflicting primary slot claims" : "Sentinels disagree", degraded.Message);
     }
 
     [Theory]
@@ -120,7 +174,7 @@ public class EndpointProjectionTests
             PrimaryEndpoint = new(Address(null, 0), port)
         });
         var view = Sentinel() with { Readers = [reader] };
-        var label = Assert.Single(EndpointProjection.Plan(null, view), s => s.Member.Tier == MemberTier.Reader);
+        var label = Assert.Single(EndpointProjection.Plan(null, view, view.Readers.Count).Changes, s => s.Member.Tier == MemberTier.Reader);
         Assert.False(label.Serving);
         var command = new ReplicaOfStep(m.Name, reader.Runtime().RunId, new(Address(null, 0), 6379));
         var status = new ValkeySentinelStatus

@@ -3,20 +3,44 @@ using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Planning;
 
-// Endpoint membership is derived from one observation, independently of
-// maintenance, checkpoint verification and changes to desired membership.
-internal static class EndpointProjection
+internal enum ReadRouteReason
 {
-    internal static IReadOnlyList<SyncRoleLabelStep> Plan(ObservedClusterTopology? cluster,
-        ObservedSentinelTopology? sentinel)
+    UnsafeTopology, NoVerifiedReplica, AwaitingReader, AwaitingCoreReplica,
+    SwitchingToReaders, SwitchingToCore, ServingReaders, ServingCore
+}
+
+internal sealed record ReadRoute(MemberRole Role, ReadRouteReason Reason, bool Available, bool CoreSelectable);
+
+// Grants and handoffs use the same evidence. A grant planned in this snapshot
+// cannot count as a selectable destination until its labels are observed.
+internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Changes, ReadRoute Read)
+{
+    internal static EndpointProjection Plan(ObservedClusterTopology? cluster, ObservedSentinelTopology? sentinel,
+        int desiredReaders)
     {
         List<SyncRoleLabelStep> changes = [];
         var health = cluster?.Health ?? sentinel!.Health;
-        bool established = health is TopologyHealthVerdict.Healthy or TopologyHealthVerdict.Degraded;
+        bool established = health is TopologyHealthVerdict.Healthy or TopologyHealthVerdict.Degraded &&
+            cluster?.ConflictingSlots.Count is null or 0 &&
+            (sentinel == null || sentinel.ConsensusPrimaryMember is Observation<string>.Known);
+        var current = (cluster?.Artifacts ?? sentinel!.Artifacts).ServiceSelectors?.ReadRole;
+        bool core = false, reader = false, retiring = false;
 
-        void Project(ObservedMember m, ObservedMember? primary)
+        var leader = sentinel?.ConsensusPrimaryMember is Observation<string>.Known elected
+            ? sentinel.Core.SingleOrDefault(m => m.Name == elected.Value) : null;
+        var owners = cluster?.Shards.ToDictionary(s => s.ShardId, s =>
+            s.PrimaryMember is Observation<string>.Known k && s.Slots.Count > 0
+                ? s.Members.SingleOrDefault(m => m.Name == k.Value) : null);
+
+        void Project(ObservedMember m, bool surplus)
         {
             if (m is not { PodPresence: ObjectPresence.Present, PodUid: not null } || m.Tier == MemberTier.Sentinel) return;
+            var primary = owners == null ? leader : m.ShardId is int id ? owners.GetValueOrDefault(id) : null;
+            // Never grant an orphan a new route. Preserve verified readers already
+            // in the Service until a later observation confirms the handoff.
+            bool retain = surplus && m is { Tier: MemberTier.Reader, Serving: true, CurrentRoleLabel: "reader" } &&
+                desiredReaders == 0 && current == MemberRole.Reader;
+            if (surplus && !retain) primary = null;
             bool serving = established && primary != null &&
                 TopologyHealth.ReadyPrimary(primary) && TopologyHealth.Ready(m) &&
                 (cluster == null || primary.Live!.ClusterState == "ok" && m.Live!.ClusterState == "ok") &&
@@ -27,24 +51,35 @@ internal static class EndpointProjection
             var step = new SyncRoleLabelStep(new(role, m.MemberId, m.Incarnation, m.ShardId, m.Live?.NativeId), serving);
             if (m.Serving != serving || m.CurrentRoleLabel != step.RoleLabel)
                 changes.Add(step with { Expectations = [Planner.Expect(m)] });
+            else if (serving)
+            {
+                core |= role == MemberRole.Replica;
+                reader |= role == MemberRole.Reader && !surplus;
+                retiring |= retain;
+            }
         }
 
-        if (sentinel != null)
+        var active = cluster != null ? cluster.Shards.SelectMany(s => s.Members).Concat(cluster.Readers)
+            : sentinel!.Core.Concat(sentinel.Readers);
+        foreach (var m in active) Project(m, false);
+        foreach (var m in cluster?.Orphans ?? sentinel!.Orphans) Project(m, true);
+
+        bool available = current == MemberRole.Replica && core || current == MemberRole.Reader && (reader || retiring);
+        bool useReaders = desiredReaders > 0 ? reader : retiring && !core;
+        var role = useReaders ? MemberRole.Reader : MemberRole.Replica;
+        var reason = role switch
         {
-            var leader = sentinel.ConsensusPrimaryMember is Observation<string>.Known k
-                ? sentinel.Core.SingleOrDefault(m => m.Name == k.Value) : null;
-            foreach (var m in sentinel.Core.Concat(sentinel.Readers)) Project(m, leader);
-        }
-        else
-        {
-            var owners = cluster!.Shards.ToDictionary(s => s.ShardId, s =>
-                s.PrimaryMember is Observation<string>.Known k && s.Slots.Count > 0
-                    ? s.Members.SingleOrDefault(m => m.Name == k.Value) : null);
-            foreach (var m in cluster.Shards.SelectMany(s => s.Members).Concat(cluster.Readers))
-                Project(m, m.ShardId is int id ? owners.GetValueOrDefault(id) : null);
-        }
-        foreach (var m in cluster?.Orphans ?? sentinel!.Orphans) Project(m, null);
+            _ when !established => ReadRouteReason.UnsafeTopology,
+            _ when !core && !reader && !retiring => ReadRouteReason.NoVerifiedReplica,
+            MemberRole.Reader when current != role => ReadRouteReason.SwitchingToReaders,
+            MemberRole.Replica when current != role => ReadRouteReason.SwitchingToCore,
+            MemberRole.Reader when desiredReaders == 0 => ReadRouteReason.AwaitingCoreReplica,
+            MemberRole.Replica when desiredReaders > 0 => ReadRouteReason.AwaitingReader,
+            MemberRole.Reader => ReadRouteReason.ServingReaders,
+            _ => ReadRouteReason.ServingCore
+        };
         // Withdraw stale routes and demote the previous primary before advertising its successor.
-        return changes.OrderBy(s => s.Serving).ThenBy(s => s.Member.Role == MemberRole.Primary).ToArray();
+        return new(changes.OrderBy(s => s.Serving).ThenBy(s => s.Member.Role == MemberRole.Primary).ToArray(),
+            new(role, reason, available, core));
     }
 }

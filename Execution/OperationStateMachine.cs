@@ -50,6 +50,8 @@ public sealed class ExecutionSnapshot
     private ValkeySentinelStatus? SentinelStatus { get; }
     internal IReadOnlyDictionary<string, ObservedMember> Members { get; }
 
+    internal EndpointProjection Endpoints { get; }
+
     internal bool PreviouslyStarted(ObservedMember member) =>
         (ClusterStatus?.Members ?? SentinelStatus?.Members)?.Any(m => m.Name == member.Name &&
             m.Incarnation == member.Incarnation && (m.PodUid != null || m.ObservedRole != null)) == true;
@@ -61,6 +63,7 @@ public sealed class ExecutionSnapshot
         Generation = live.Metadata.Generation;
         ClusterStatus = live.Status?.DeepCopy();
         Cluster = observed;
+        Endpoints = EndpointProjection.Plan(Cluster, Sentinel, Target.Cluster!.ReadReplicas);
         Members = observed.Shards.SelectMany(s => s.Members).Concat(observed.Readers).Concat(observed.Orphans)
             .ToDictionary(m => m.Name);
     }
@@ -72,6 +75,7 @@ public sealed class ExecutionSnapshot
         Generation = live.Metadata.Generation;
         SentinelStatus = live.Status?.DeepCopy();
         Sentinel = observed;
+        Endpoints = EndpointProjection.Plan(Cluster, Sentinel, Target.Sentinel!.ReadReplicas);
         Members = observed.Core.Concat(observed.Readers).Concat(observed.Voters).Concat(observed.Orphans)
             .ToDictionary(m => m.Name);
     }

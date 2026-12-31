@@ -1,7 +1,6 @@
 using ControllerRuntime.Client;
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
-using ValkeyCube.Tests.Observation;
 using ValkeyCube.Workloads;
 using Xunit;
 
@@ -18,25 +17,6 @@ public class SentinelReaderScaleToZeroTests
     {
         using var f = new TopologyFixture(cluster: false);
         await f.Bootstrap();
-        var root = await f.Sentinel();
-        root.Spec!.ReaderScaleMode = mode;
-        await f.Client.UpdateAsync(root);
-
-        async Task Scale(int count)
-        {
-            var current = await f.Sentinel();
-            if (mode == ValkeyReaderScaleModes.Fixed)
-            {
-                current.Spec!.ReadReplicas = count;
-                await f.Client.UpdateAsync(current);
-                return;
-            }
-            var scale = f.Client.SubResource("scale");
-            var desired = await scale.GetAsync<ValkeySentinel, V1Scale>(current);
-            desired.Spec.Replicas = count;
-            await scale.UpdateAsync(current, desired, new() { FieldManager = "kube-controller-manager" });
-        }
-
         async Task<string[]> Selected(string service)
         {
             var selector = (await f.Client.GetAsync<V1Service>(new("ns", service))).Spec.Selector;
@@ -49,14 +29,13 @@ public class SentinelReaderScaleToZeroTests
         var replicas = await Selected(names.Read);
         Assert.Equal(2, replicas.Length);
         var original = await f.Client.ListAsync<V1Pod>();
-        await Scale(1);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 1);
         await f.Turn();
         await f.ReadyPods();
         var reader = Assert.Single(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader");
-        // Give the reader a probe address distinct from every voter.
         var readerIndex = original.Count;
-        reader.Status.PodIP = ObservationFixture.Ip(readerIndex);
-        await f.Client.Status().UpdateAsync(reader);
+        await f.Turn();
+        Assert.Equal(replicas, await Selected(names.Read));
         await f.Turn();
         Assert.Equal([reader.Metadata.Name], await Selected(names.Read));
 
@@ -67,7 +46,7 @@ public class SentinelReaderScaleToZeroTests
             var replica = original.Single(p => p.Metadata.Name == replicas[0]);
             f.Unreachable.Add(int.Parse(replica.Metadata.Labels[WorkloadLabels.MemberId]));
         }
-        await Scale(0);
+        await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
         await f.Turn();
         Assert.Equal(replicaUnavailable ? replicas[1..] : replicas, await Selected(names.Read));
         Assert.Equal([primary], await Selected(names.Client));

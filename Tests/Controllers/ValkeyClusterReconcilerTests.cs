@@ -82,6 +82,8 @@ public sealed class ValkeyClusterReconcilerTests
         Assert.Equal("run1", replica.RunId);
         f.Unreachable.Clear();
         await f.ReadyPods();
+        await f.Turn(); // Publish the verified reader label.
+        await f.Turn(); // Switch the selector.
         await f.Turn();
         root = await f.Cluster();
         Assert.Equal("Ready", root.Status!.Phase);

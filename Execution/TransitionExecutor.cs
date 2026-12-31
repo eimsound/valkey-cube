@@ -56,7 +56,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
     // Declarative endpoint updates never acquire or replace an operation checkpoint.
     internal Task<ExecutionStatus> ProjectEndpointsAsync(ExecutionSnapshot snapshot, CancellationToken ct)
     {
-        var changes = EndpointProjection.Plan(snapshot.Cluster, snapshot.Sentinel);
+        var changes = snapshot.Endpoints.Changes;
         if (changes.Count == 0) return Task.FromResult(ExecutionStatus.Succeeded);
         return state.RunAsync(snapshot, async cursor =>
         {
@@ -303,7 +303,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
         switch (step)
         {
             case ProjectInfrastructureStep s:
-                await projector.ApplyInfrastructureAsync(s.ActiveShardIds, ct);
+                await projector.ApplyInfrastructureAsync(s.ActiveShardIds, ct, s.ReadRole);
                 break;
             case ProjectFilesStep s:
                 await projector.ApplyFilesAsync(credentials, users, s.InitialSentinelPrimaryIp, ct);

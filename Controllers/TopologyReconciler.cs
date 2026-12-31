@@ -111,6 +111,10 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             async Task<(ExecutionSnapshot Snapshot, PlanningPolicyContext Policy, DateTimeOffset Now)> ObservePolicyAsync(bool secondary)
             {
                 var observed = await ObserveAsync(resource, ct);
+                var route = observed.Endpoints.Read;
+                logger?.LogDebug(
+                    "{Kind} {Namespace}/{Name} read Service {Service} target {ReadRole}, available {Available}, reason {RouteReason}, health {Health}",
+                    Kind, request.Namespace, request.Name, target.Names.Read, route.Role, route.Available, route.Reason, Health(observed));
                 var config = await ReadAsync<V1ConfigMap>(target, target.Names.Config, ct);
                 bool missing = config?.Data?.ContainsKey(PodBuilder.Guard) != true ||
                     target.Sentinel != null && !config.Data.ContainsKey(PodBuilder.VoterConfig);
@@ -269,7 +273,11 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                     metrics?.RecordOperationExecution(Kind, plan.OperationKind, result);
                     bool dispatched = result is ExecutionStatus.AwaitingObservation or ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
                     if (dispatched || result == ExecutionStatus.Succeeded) tracker.Dispatched(plan, now);
-                    var outcome = await Finish(failed ? "Degraded" : "Progressing", plan.OperationKind, rejection?.Message ?? result.ToString(),
+                    var handoff = result == ExecutionStatus.Succeeded && plan.Steps is [ProjectInfrastructureStep] &&
+                        snapshot.Endpoints.Read.Reason is ReadRouteReason.SwitchingToReaders or ReadRouteReason.SwitchingToCore;
+                    var outcome = await Finish(failed ? "Degraded" : "Progressing",
+                        handoff ? snapshot.Endpoints.Read.Reason.ToString() : plan.OperationKind,
+                        handoff ? $"Waiting to observe the new selector on {target.Names.Read}" : rejection?.Message ?? result.ToString(),
                         dispatched ? 2 : result is ExecutionStatus.Succeeded or ExecutionStatus.PreconditionFailed ? 1 : 5,
                         dispatched || result == ExecutionStatus.Succeeded ? plan : null,
                         dispatched || result == ExecutionStatus.BlockedByDisruptionBudget ||

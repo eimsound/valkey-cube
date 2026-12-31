@@ -40,7 +40,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal readonly HashSet<int> Unreachable = [];
     internal bool EmptyFormerPrimary;
     internal Func<int, ClusterReadings, ClusterReadings>? ClusterView { get; set; }
-    private int clusterNodes = 6;
+    private readonly Dictionary<int, int> readerShards = [];
     internal CertificateIdentity? PeerIdentity { get; set; }
     internal bool Secondary { get; set; }
     internal int Used = 50;
@@ -96,6 +96,35 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal Task<V1Secret> Acl() => Client.GetAsync<V1Secret>(new("ns", Target.Names.Acl));
     internal Task<ReconcileResult> Turn() => Controller.ReconcileAsync(new(Key));
 
+    internal static async Task ScaleReaders(InMemoryFakeClient client, WorkloadTarget target, string mode, int count)
+    {
+        async Task Update<T>(T root) where T : class, k8s.IKubernetesObject<V1ObjectMeta>
+        {
+            await client.UpdateAsync(root);
+            if (mode == ValkeyReaderScaleModes.Fixed) return;
+            var scale = client.SubResource("scale");
+            var desired = await scale.GetAsync<T, V1Scale>(root);
+            desired.Spec.Replicas = count;
+            await scale.UpdateAsync(root, desired, new() { FieldManager = "kube-controller-manager" });
+        }
+
+        var key = new NamespacedName(target.Namespace, target.Names.Name);
+        if (target.Names.IsCluster)
+        {
+            var root = await client.GetAsync<ValkeyCluster>(key);
+            root.Spec!.ReaderScaleMode = mode;
+            if (mode == ValkeyReaderScaleModes.Fixed) root.Spec.ReadReplicas = count;
+            await Update(root);
+        }
+        else
+        {
+            var root = await client.GetAsync<ValkeySentinel>(key);
+            root.Spec!.ReaderScaleMode = mode;
+            if (mode == ValkeyReaderScaleModes.Fixed) root.Spec.ReadReplicas = count;
+            await Update(root);
+        }
+    }
+
     internal async Task Start()
     {
         await Turn();
@@ -116,11 +145,11 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         {
             var labels = pod.Metadata.Labels;
             int i = int.Parse(labels[WorkloadLabels.Prefix + "member-id"]);
-            if (cluster && labels[WorkloadLabels.Tier] == "reader")
+            if (labels[WorkloadLabels.Tier] == "reader")
             {
-                // The first reader has its own endpoint and follows shard 0.
-                i = 6;
-                clusterNodes = 7;
+                // Core members and voters already occupy addresses 0 through 5.
+                i += cluster ? 4 : 3;
+                if (cluster) readerShards[i] = int.Parse(labels[WorkloadLabels.ShardId]);
             }
             else if (cluster) i += int.Parse(labels[WorkloadLabels.ShardId]) * 2;
             else if (labels[WorkloadLabels.Tier] == "sentinel")
@@ -155,7 +184,11 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
 
     private static string Ip(int i) => ObservationFixture.Ip(i);
     private static string Id(int i) => (i + 1).ToString("x40");
-    private int Leader(int i) => cluster && i is >= 2 and < 6 ? i / 2 * 2 : Failover ? 1 : 0;
+    private int Leader(int i)
+    {
+        int shard = cluster && i < 6 ? i / 2 : readerShards.GetValueOrDefault(i);
+        return shard > 0 ? shard * 2 : Failover ? 1 : 0;
+    }
     private ClusterNode Node(int i, bool joined)
     {
         bool primary = !joined || i == Leader(i);
@@ -191,7 +224,8 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         if (request.Tls != null) config["tls-auto-reload-interval"] = "60";
         if (Timeout != null) config["timeout"] = Timeout;
         var mode = voter ? "sentinel" : cluster ? "cluster" : "standalone";
-        ClusterNode[] nodes = joined ? Enumerable.Range(0, clusterNodes).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
+        ClusterNode[] nodes = joined ? Enumerable.Range(0, 6).Concat(readerShards.Keys)
+            .Where(n => !Wire.Sent.Contains("forget " + Id(n))).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
         // An interrupted bootstrap can have slot owners before replica attachment.
         if (cluster && !joined && Wire.Nodes!.Any(n => n.Slots.Count > 0)) nodes = Wire.Nodes!;
         int assigned = nodes.Sum(n => n.Slots.Sum(r => r.End - r.Start + 1));

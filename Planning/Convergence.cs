@@ -56,12 +56,21 @@ internal sealed partial class Planner
         }
         if (steps.Count > 0) return Emit("ConfigSync");
 
-        // Reset one voter at a time so the others can maintain consensus during rediscovery.
-        foreach (var voter in Active.Where(m => m.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(m)))
+        // RESET forgets peer Sentinels as well as retired readers. A successful
+        // command does not mean this voter can already pass CKQUORUM again.
+        if (sentinel != null)
         {
-            if (!HasGhosts(voter, Active)) continue;
-            Add(new SentinelResetStep(voter.Name, voter.Live!.NativeId!, sentinel!.PrimaryName), voter);
-            return Emit("ConfigSync");
+            var healthy = Active.Where(m => m.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(m)).ToArray();
+            var voter = healthy.FirstOrDefault(m => HasGhosts(m, Active));
+            if (voter != null)
+            {
+                if (healthy.Length - 1 < sentinel.Quorum)
+                    return new Blocked(AwaitingSentinelQuorum,
+                        $"Deferring reset of {voter.Name}. Need {sentinel.Quorum} other healthy voters during rediscovery",
+                        TimeSpan.FromSeconds(2));
+                Add(new SentinelResetStep(voter.Name, voter.Live!.NativeId!, sentinel.PrimaryName), voter);
+                return Emit("ConfigSync");
+            }
         }
 
         var interval = TimeSpan.FromSeconds((cluster?.Tls ?? sentinel!.Tls).AutoReloadIntervalSeconds);

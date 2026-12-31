@@ -24,7 +24,12 @@ kubectl get vkc prod-cluster -o yaml --show-managed-fields
 kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reader
 ```
 
-Sentinel 仅将专用只读副本缩至零时，即使有只读副本不可达，Operator 也会先将 `<name>-vks-read` 切换到已验证的核心副本。`Fixed` 和 `HpaDelegated` 两种模式均适用。Operator 会再次检查选择器并等待成员就绪后再驱逐只读副本。因此，`status.readReplicas` 仍大于零时，读服务就可能已经恢复。若没有通过验证的核心副本，读 Service 将没有端点。
+Cluster 和 Sentinel 在 `Fixed` 和 `HpaDelegated` 两种模式下采用相同的读 Service 切换流程。
+
+- 从零扩容时，读 Service 继续选择已验证的核心副本。至少一个只读副本必须已就绪，正在跟随已确认的主节点，复制链路正常且同步已完成。Operator 在后续观测中确认该 Pod 已带有提供服务所需的标签后，才切换选择器。
+- 缩至零时，Operator 保留仍通过验证的只读副本，直到选择器能匹配已验证的核心副本。Operator 切换 Service，再次确认选择器已指向核心副本，随后撤下只读副本的服务标签并回收 Pod。不可达的只读副本会立即退出服务，但可能延迟驱逐。此时即使 `status.readReplicas` 仍大于零，读 Service 也可能已切回核心副本。
+
+确认选择器变更期间，`Progressing` 状况的原因为 `SwitchingToReaders` 或 `SwitchingToCore`。Sentinel 清理过期副本记录时可能显示 `AwaitingSentinelQuorum`。重置投票节点还会清空它的对等节点列表，因此每次重置前，其余健康投票节点必须达到法定票数。如果法定票数等于投票节点总数，清理可能持续等待。槽位归属冲突或 Sentinel 失去共识时，Operator 仍会撤下端点，两个 Service 都可能暂时没有可用端点。
 
 交由 HPA 管理前，先启动至少一个只读副本。在 GitOps 清单中设置 `spec.readerScaleMode: HpaDelegated`，省略 `spec.readReplicas`，并单独创建 HPA。按 CPU 利用率扩缩容时，须为只读 Pod 的容器配置 CPU 请求量，集群也须提供资源指标 API。示例将 CPU 利用率目标设为 60%，只读副本数限制在 1 至 6 个。
 

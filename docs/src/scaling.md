@@ -24,7 +24,12 @@ kubectl get vkc prod-cluster -o yaml --show-managed-fields
 kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reader
 ```
 
-When Sentinel scales only readers to zero, the operator first switches `<name>-vks-read` to verified core replicas, even if a reader is unreachable. This applies to both `Fixed` and `HpaDelegated`. The operator checks the selector again and waits for readiness before eviction. Reads can resume while `status.readReplicas` is still positive. With no verified core replica the Service has no endpoints.
+For both Cluster and Sentinel, `Fixed` and `HpaDelegated` use the same read Service handoff.
+
+- When scaling from zero, the Service keeps selecting verified core replicas until at least one Ready reader follows the confirmed primary, has an active link, has finished syncing and already carries the serving labels. The operator checks those labels on a later observation before switching the selector.
+- When scaling to zero, the operator keeps verified readers selectable until a verified core replica is selectable. It switches the Service, observes the core selector again, then withdraws reader labels before retirement. An unreachable reader loses its route immediately and can delay eviction. The Service can return to core replicas while `status.readReplicas` is still positive.
+
+The `Progressing` condition reports `SwitchingToReaders` or `SwitchingToCore` while the operator confirms a selector change. Sentinel may report `AwaitingSentinelQuorum` during cleanup. Resetting a voter to clear retired replicas also clears its peer list, so the operator requires a quorum of other healthy voters before each reset. If quorum equals the voter count, cleanup can remain pending. Conflicting slot claims or lost Sentinel consensus still withdraw routes and can leave both Services empty.
 
 Start with at least one reader before handing control to an HPA. Set `spec.readerScaleMode: HpaDelegated` and omit `spec.readReplicas` in GitOps. Create the HPA separately. For CPU utilization, provide CPU requests for the reader containers and a working resource metrics API. This example targets 60% CPU with 1 to 6 readers.
 

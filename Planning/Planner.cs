@@ -42,6 +42,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
     private readonly IReadOnlyList<ValkeyMemberRecord> records = cs?.Members ?? ss?.Members ?? [];
     private readonly int replicas = cluster?.ReplicasPerShard ?? sentinel!.DataReplicas;
     private readonly int readers = cluster?.ReadReplicas ?? sentinel!.ReadReplicas;
+    private readonly EndpointProjection endpoints = EndpointProjection.Plan(ct, st, cluster?.ReadReplicas ?? sentinel!.ReadReplicas);
     private readonly string? restoreName = (cs?.CompletedRestoreUid ?? ss?.CompletedRestoreUid) == null
         ? cluster?.Bootstrap?.RestoreName ?? sentinel?.Bootstrap?.RestoreName : null;
     private int nextShard = cs?.NextShardId ?? 0;
@@ -107,7 +108,12 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (maintenance.Paused) return new Paused(maintenance.Reason ?? "Maintenance paused");
         if (health == TopologyHealthVerdict.Unknown || ct?.ConflictingSlots.Count > 0 ||
             inventory.Values.Any(m => m.PodPresence == ObjectPresence.Conflicting || m.PvcPresence == ObjectPresence.Conflicting))
-            return Ambiguous("Topology or member identity is uncertain");
+        {
+            var reasons = ct?.Reasons ?? st!.Reasons;
+            var detail = st?.ConsensusPrimaryMember is Observation<string>.Unknown unknown
+                ? unknown.Reason : string.Join(", ", reasons.Take(5));
+            return Ambiguous(detail.Length > 0 ? detail : "Topology or member identity is uncertain");
+        }
         if (st != null && !Bootstrap && PlanSentinelRecovery() is { } conflictDecision)
             return conflictDecision;
         if (health == TopologyHealthVerdict.RecoveryRequired)
@@ -129,7 +135,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (BuildMembership() is { } blocked) return blocked;
         if (Barrier)
         {
-            steps.AddRange(EndpointProjection.Plan(ct, st));
+            steps.AddRange(endpoints.Changes);
             if (steps.Count > 0) return Emit("ConfigSync");
             return Held();
         }
@@ -154,13 +160,14 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             kind == "ConfigSync") kind = "RollingUpgrade";
         if (Provision(kind) is { } provisioning) return provisioning;
 
-        // Endpoint projection already restricts traffic to verified members. Restore
-        // the read route independently, then require a fresh match before eviction.
-        bool retiringOnlyReaders = st != null && !Bootstrap && readers == 0 &&
-            surplus.Length > 0 && surplus.All(m => m.Tier == MemberTier.Reader);
-        if (retiringOnlyReaders && artifacts.ServiceSelectorsMatch != true)
+        // Complete the selector handoff in a separate pass, even if another
+        // member is still coming up or an exiting reader cannot be probed.
+        bool retiringReaders = readers == 0 && surplus.Any(m => m.Tier == MemberTier.Reader);
+        var selectors = artifacts.ServiceSelectors;
+        var route = endpoints.Read;
+        bool repair = selectors?.Match(route.Role) == false;
+        if (!Bootstrap && (readers > 0 || retiringReaders && surplus.All(m => m.Tier == MemberTier.Reader)) && repair)
         {
-            if (artifacts.ServiceSelectorsMatch == null) return Wait("Awaiting Service selector evidence");
             ProjectInfrastructure();
             return Emit(kind);
         }
@@ -206,19 +213,21 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             return new NoOp("Bootstrap converged", CanRetire);
         }
         if (ct != null && (growing || shrinking) && Rebalance(shrinking, surplus) is { } scale) return scale;
-        if (surplus.Length > 0)
+        if (retiringReaders)
         {
-            if (!retiringOnlyReaders && (kind == "ShardScaleIn" || artifacts.ServiceSelectorsMatch == false ||
-                readers == 0 && surplus.Any(m => m.Tier == MemberTier.Reader)))
-                ProjectInfrastructure();
-            return Decommission(surplus, kind);
+            if (selectors == null || surplus.Any(m => !Ready(m))) return Wait("Verify Service selectors and retiring members");
+            if (!route.CoreSelectable)
+                return new Blocked(AwaitingCoreReplicaEndpoint, "Awaiting a verified, selectable core replica", TimeSpan.FromSeconds(2));
         }
-        if (artifacts.ServiceSelectorsMatch == false || artifacts.ServiceSelectorsMatch == null &&
-            (cs?.ReadReplicas ?? ss?.ReadReplicas) is int previous &&
-            ServiceBuilder.ReadRole(previous) != ServiceBuilder.ReadRole(readers))
+        if (repair && (retiringReaders || surplus.Length == 0))
         {
             ProjectInfrastructure();
             return Emit(kind);
+        }
+        if (surplus.Length > 0)
+        {
+            if (kind == "ShardScaleIn" || repair) ProjectInfrastructure();
+            return Decommission(surplus, kind);
         }
         if (ct != null && ct.StaleClusterNodeIds.Count > 0)
         {
@@ -231,6 +240,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             if (steps.Count > 0) return Emit("ConfigSync");
         }
         if (Drift() is { } drift) return drift;
+        if (readers > 0 && route.Role != MemberRole.Reader)
+            return new Blocked(AwaitingReaderEndpoint, "Awaiting a verified, selectable reader", TimeSpan.FromSeconds(2));
         return Failback() ?? new NoOp("Desired topology converged", CanRetire);
     }
 

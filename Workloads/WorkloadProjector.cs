@@ -56,9 +56,10 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         await client.ApplyAsync(request, new ApplyOptions { FieldManager = manager }, ct);
     }
 
-    public async Task ApplyInfrastructureAsync(IEnumerable<int>? shardIds, CancellationToken ct)
+    public async Task ApplyInfrastructureAsync(IEnumerable<int>? shardIds, CancellationToken ct,
+        MemberRole readRole = MemberRole.Replica)
     {
-        foreach (var service in ServiceBuilder.Build(target)) await ApplyAsync(service, ct);
+        foreach (var service in ServiceBuilder.Build(target, readRole)) await ApplyAsync(service, ct);
         var active = shardIds?.ToHashSet();
         foreach (var budget in PdbBuilder.Build(target, active)) await ApplyAsync(budget, ct);
         if (!target.Names.IsCluster || active == null) return;

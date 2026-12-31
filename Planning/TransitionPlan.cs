@@ -14,7 +14,7 @@ public enum PlanBlockKind
 {
     ActiveBarrier, AmbiguousTopology, RecoveryRequired, AwaitingBootstrapRestore, AwaitingPodReadiness,
     DispatchedOperationInFlight, VerificationTimedOut, Stabilizing, CooldownActive, FlapCircuitOpen,
-    ZoneQuorumUnsafe, MemoryCeilingExceeded
+    ZoneQuorumUnsafe, MemoryCeilingExceeded, AwaitingReaderEndpoint, AwaitingCoreReplicaEndpoint, AwaitingSentinelQuorum
 }
 
 public abstract record PlanDecision
@@ -85,7 +85,7 @@ public abstract record TransitionStep
         JsonSerializer.SerializeToUtf8Bytes(this, StepJson.Default.TransitionStep)));
 }
 
-public sealed record ProjectInfrastructureStep(IReadOnlyList<int> ActiveShardIds, MemberRole? ReadRole = null) : TransitionStep;
+public sealed record ProjectInfrastructureStep(IReadOnlyList<int> ActiveShardIds, MemberRole ReadRole = MemberRole.Replica) : TransitionStep;
 public sealed record ProjectFilesStep(IPAddress? InitialSentinelPrimaryIp) : TransitionStep
 {
     private readonly string? address = InitialSentinelPrimaryIp?.ToString();

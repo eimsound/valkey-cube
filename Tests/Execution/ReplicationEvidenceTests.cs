@@ -24,7 +24,7 @@ public class ReplicationEvidenceTests
                 Replication = new("slave", new string('a', 40), 100, 100, "up", 0, false,
                     new(Address(null, 7), ValkeyConfigRenderer.DataPort), 0, null, [])
             }));
-        var labels = EndpointProjection.Plan(null, view);
+        var labels = EndpointProjection.Plan(null, view, view.Readers.Count).Changes;
         Assert.Equal(primary ? 3 : 2, labels.Count);
         Assert.All(labels, label => Assert.False(label.Serving));
         var coordinator = new PeripheralOperationCoordinator(new(f.State, new FakeTransport()));

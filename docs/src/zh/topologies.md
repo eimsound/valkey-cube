@@ -58,7 +58,7 @@ Operator 优先把新只读副本分配给只读副本最少的分片。`readRep
 | 读请求，端口 6379 | `<name>-vkc-read` | `<name>-vks-read` |
 | 投票节点，端口 26379 | 无 | `<name>-vks-sent-hl` 用于无头服务解析，`<name>-vks-sentinel` 用于发现主节点 |
 
-Operator 根据已验证的角色和复制链路更新客户端和读 Service 的端点。若无法确认主节点或副本到主节点的复制链路，即使处于维护期，Operator 也会撤下相关端点。Service 可能暂时没有可用端点。`spec.readReplicas` 大于零时，读 Service 选择专用只读副本，降至零后改选核心副本。Cluster 客户端仍需按键所属的分片路由读请求。详见[只读副本扩缩容](scaling.md)。
+Operator 根据已验证的角色和复制链路更新客户端和读 Service 的端点。若无法确认主节点或副本到主节点的复制链路，即使处于维护期，Operator 也会撤下相关端点。Service 可能暂时没有可用端点。读 Service 在核心副本和专用只读副本之间切换前，Operator 会验证目标副本并确认其服务标签已生效。Cluster 客户端仍需按键所属的分片路由读请求。详见[只读副本扩缩容](scaling.md)。
 
 ## 调度与存储
 

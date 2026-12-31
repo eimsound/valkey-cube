@@ -185,7 +185,12 @@ public class PolicyTests
     [Fact]
     public void EvictedSurplusAbsentFromInventoryConverges()
     {
-        var evict = Execute(Plan(Cluster(readers: 1)), "ReaderScale").Single<EvictMemberPodStep>();
+        var retiring = Cluster() with
+        {
+            Orphans = Cluster(readers: 1).Readers,
+            Artifacts = Artifacts with { ServiceSelectors = new(true, MemberRole.Replica) }
+        };
+        var evict = Execute(Plan(retiring), "ReaderScale").Single<EvictMemberPodStep>();
         var status = new ValkeyClusterStatus { Operation = new() { Phase = "Verifying", Kind = "ReaderScale", CurrentStepId = evict.StepId } };
         Assert.IsType<PlanDecision.NoOp>(Plan(Cluster(), policy: new() { DispatchedStep = evict }, status: status));
     }
@@ -317,6 +322,8 @@ public class PolicyTests
         Assert.IsType<PlanDecision.NoOp>(Plan(snapshot, policy: policy, status: status));
         var infra = new ProjectInfrastructureStep([0, 1, 2]);
         checkpoint.CurrentStepId = infra.StepId;
-        Assert.IsType<PlanDecision.NoOp>(Plan(snapshot, policy: policy with { DispatchedStep = infra }, status: status));
+        Blocked(Plan(snapshot, policy: policy with { DispatchedStep = infra }, status: status), DispatchedOperationInFlight);
+        var observed = snapshot with { Artifacts = Artifacts with { ServiceSelectors = new(true, MemberRole.Replica) } };
+        Assert.IsType<PlanDecision.NoOp>(Plan(observed, policy: policy with { DispatchedStep = infra }, status: status));
     }
 }

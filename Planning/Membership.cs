@@ -122,7 +122,7 @@ internal sealed partial class Planner
         desired.Single(d => d.Member.ShardId == shard && d.Member.Role == MemberRole.Primary).Seen!;
 
     private void ProjectInfrastructure() =>
-        Add(new ProjectInfrastructureStep(shards.ToImmutableArray(), ServiceBuilder.ReadRole(readers)));
+        Add(new ProjectInfrastructureStep(shards.ToImmutableArray(), endpoints.Read.Role));
 
     private void ProjectFiles()
     {

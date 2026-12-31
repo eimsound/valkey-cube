@@ -87,7 +87,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
         await client.ExecuteAsync(["GET", key]) is Resp3Value.BulkString value ? Encoding.UTF8.GetString(value.Payload.Span) : null;
 
     internal async Task Until(Func<Task<bool>> done, IReconciler? controller = null, string? name = null,
-        int seconds = 50)
+        int seconds = 50, int pollMilliseconds = 250)
     {
         var timer = Stopwatch.StartNew();
         do
@@ -95,7 +95,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
             await (controller ?? Topology).ReconcileAsync(new("ns", name ?? Target));
             await Sync();
             if (await done()) return;
-            await Task.Delay(250);
+            await Task.Delay(pollMilliseconds);
         } while (timer.Elapsed.TotalSeconds < seconds);
         var conditions = Topology is ValkeyClusterReconciler ? (await Cluster()).Status?.Conditions : (await Sentinel()).Status?.Conditions;
         Assert.Fail($"{name ?? Target} timed out. " + string.Join(", ", (conditions ?? []).Select(c => c.Reason + " " + c.Message))

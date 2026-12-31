@@ -12,17 +12,17 @@ internal sealed class TopologyHealth
 {
     private readonly SortedSet<string> reasons = new(StringComparer.Ordinal);
     private bool recovery;
-    private bool uncertain;
-    internal IReadOnlyList<string> Reasons => reasons.ToImmutableArray();
+    private readonly SortedSet<string> uncertainties = new(StringComparer.Ordinal);
+    internal IReadOnlyList<string> Reasons => uncertainties.Concat(reasons).ToImmutableArray();
 
     internal void Recover(string reason) { recovery = true; reasons.Add(reason); }
-    internal void Unknown(string reason) { uncertain = true; reasons.Add(reason); }
+    internal void Unknown(string reason) => uncertainties.Add(reason);
     internal void Degrade(string reason) => reasons.Add(reason);
 
     internal TopologyHealthVerdict Verdict(bool fresh)
     {
         if (recovery) return TopologyHealthVerdict.RecoveryRequired;
-        if (uncertain) return TopologyHealthVerdict.Unknown;
+        if (uncertainties.Count > 0) return TopologyHealthVerdict.Unknown;
         if (fresh) return TopologyHealthVerdict.Unbootstrapped;
         return reasons.Count > 0 ? TopologyHealthVerdict.Degraded : TopologyHealthVerdict.Healthy;
     }

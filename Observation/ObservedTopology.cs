@@ -36,12 +36,17 @@ public enum TlsSecretProblem
     TlsCertificateNotYetValid, TlsCertificateExpired, TlsServiceSanMismatch
 }
 public sealed record TlsSecretIssue(TlsSecretProblem Problem, string Message);
+internal sealed record ObservedServiceSelectors(bool ClientMatches, MemberRole? ReadRole)
+{
+    internal bool Match(MemberRole role) => ClientMatches && ReadRole == role;
+}
+
 public sealed record ObservedArtifacts(string? AclSecretResourceVersion, string? TlsSecretResourceVersion,
     Observation<CertificateIdentity> DesiredCertificate, IReadOnlyList<ObservedUser> Users,
     IReadOnlyList<string> Issues)
 {
     public TlsSecretIssue? TlsIssue { get; init; }
-    internal bool? ServiceSelectorsMatch { get; init; }
+    internal ObservedServiceSelectors? ServiceSelectors { get; init; }
     internal bool DataConfigDrifted { get; init; }
 }
 

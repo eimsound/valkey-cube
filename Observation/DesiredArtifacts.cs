@@ -21,7 +21,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDoma
     private string? dataAcl;
     private string? voterAcl;
     private bool dataConfigDrifted;
-    private bool serviceSelectorsMatch = true;
+    private ObservedServiceSelectors? serviceSelectors;
     internal InternalCredentialBundle? Credentials { get; private set; }
     internal bool CanProbe => Credentials != null && (!target.Tls.Enabled || bundle != null);
     internal string? StaticHash(MemberTier tier) => hashes.GetValueOrDefault(tier);
@@ -31,21 +31,25 @@ internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDoma
         Leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
             : new Observation<CertificateIdentity>.Known(new(Leaf.SerialNumber, Leaf.Sha256Fingerprint)),
         users, issues.ToArray().AsReadOnly())
-    { TlsIssue = tlsIssue, DataConfigDrifted = dataConfigDrifted, ServiceSelectorsMatch = serviceSelectorsMatch };
+    { TlsIssue = tlsIssue, DataConfigDrifted = dataConfigDrifted, ServiceSelectors = serviceSelectors };
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
     {
-        foreach (var expected in ServiceBuilder.Build(target).Where(s => s.Name == target.Names.Read || s.Name == target.Names.Client))
+        async Task<IDictionary<string, string>?> Selector(string name)
         {
-            try
-            {
-                var service = await reader.GetAsync<V1Service>(new(target.Namespace, expected.Name!), ct);
-                var selector = expected.Spec!.Selector!;
-                serviceSelectorsMatch &= service.Spec?.Selector is { } actual && actual.Count == selector.Count &&
-                    selector.All(pair => actual.TryGetValue(pair.Key, out var value) && value == pair.Value);
-            }
-            catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { serviceSelectorsMatch = false; }
+            try { return (await reader.GetAsync<V1Service>(new(target.Namespace, name), ct)).Spec?.Selector; }
+            catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { return null; }
         }
+
+        static bool Matches(IDictionary<string, string>? actual, IDictionary<string, string> expected) =>
+            actual?.Count == expected.Count && expected.All(pair => actual.TryGetValue(pair.Key, out var value) && value == pair.Value);
+
+        var client = ServiceBuilder.Build(target).Single(s => s.Name == target.Names.Client);
+        var read = await Selector(target.Names.Read);
+        serviceSelectors = new(Matches(await Selector(target.Names.Client), client.Spec!.Selector!),
+            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Reader)) ? MemberRole.Reader :
+            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Replica)) ? MemberRole.Replica : null);
+
         var secrets = new Dictionary<string, V1Secret?>();
         async Task<V1Secret?> ReadSecret(string name)
         {

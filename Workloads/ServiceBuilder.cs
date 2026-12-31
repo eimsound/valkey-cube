@@ -5,8 +5,17 @@ namespace ValkeyCube.Workloads;
 public static class ServiceBuilder
 {
     public const int MetricsPort = 9121;
-    internal static MemberRole ReadRole(int readReplicas) => readReplicas > 0 ? MemberRole.Reader : MemberRole.Replica;
-    public static IEnumerable<ServiceApplyConfiguration> Build(WorkloadTarget target)
+    internal static Dictionary<string, string> ReadSelector(WorkloadTarget target, MemberRole role)
+    {
+        if (role is not (MemberRole.Reader or MemberRole.Replica)) throw new ArgumentOutOfRangeException(nameof(role));
+        var selector = WorkloadLabels.Selector(target);
+        selector[WorkloadLabels.Serving] = "true";
+        if (role == MemberRole.Reader) selector[WorkloadLabels.Tier] = "reader";
+        selector[WorkloadLabels.Role] = role.ToString().ToLowerInvariant();
+        return selector;
+    }
+
+    public static IEnumerable<ServiceApplyConfiguration> Build(WorkloadTarget target, MemberRole readRole = MemberRole.Replica)
     {
         var names = target.Names;
         var data = WorkloadLabels.Selector(target);
@@ -22,12 +31,7 @@ public static class ServiceBuilder
         clients[WorkloadLabels.Serving] = "true";
         if (!names.IsCluster) clients[WorkloadLabels.Role] = "primary";
         yield return Service(names.Client, clients);
-        var read = WorkloadLabels.Selector(target);
-        read[WorkloadLabels.Serving] = "true";
-        var readRole = ReadRole(target.Cluster?.ReadReplicas ?? target.Sentinel!.ReadReplicas);
-        if (readRole == MemberRole.Reader) read[WorkloadLabels.Tier] = "reader";
-        read[WorkloadLabels.Role] = readRole.ToString().ToLowerInvariant();
-        yield return Service(names.Read, read);
+        yield return Service(names.Read, ReadSelector(target, readRole));
 
         if (!names.IsCluster)
         {

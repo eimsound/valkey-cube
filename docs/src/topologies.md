@@ -58,7 +58,7 @@ Replace `<name>` with the topology name. Read the current IDs and roles in `stat
 | Reads on 6379 | `<name>-vkc-read` | `<name>-vks-read` |
 | Voters on 26379 | None | `<name>-vks-sent-hl` for headless DNS and `<name>-vks-sentinel` for discovery |
 
-Client and read Services use verified roles and replication links. Even during maintenance, the operator can withdraw endpoints when it cannot confirm the primary or a replica’s link to it. A Service can temporarily have no endpoints. The read Service targets dedicated readers when `spec.readReplicas` is positive and core replicas when it returns to zero. Cluster clients still need to route reads to the shard that owns the key. See [reader scaling](scaling.md).
+Client and read Services use verified roles and replication links. Even during maintenance, the operator can withdraw endpoints when it cannot confirm the primary or a replica’s link to it. A Service can temporarily have no endpoints. The read Service switches between core replicas and dedicated readers only after the operator verifies the destination and observes its serving labels. Cluster clients still need to route reads to the shard that owns the key. See [reader scaling](scaling.md).
 
 ## Placement and storage
 

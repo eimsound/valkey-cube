@@ -73,8 +73,7 @@ internal sealed partial class Planner
         {
             if (op.CurrentStepId != step.StepId) return false;
             if (step is ProjectInfrastructureStep infrastructure)
-                return infrastructure.ReadRole == null || infrastructure.ReadRole == ServiceBuilder.ReadRole(readers) &&
-                    artifacts.ServiceSelectorsMatch == true;
+                return artifacts.ServiceSelectors?.Match(infrastructure.ReadRole) == true;
             if (step is ProjectFilesStep)
                 return !policy.ConfigMapMissing && artifacts.AclSecretResourceVersion != null && artifacts.Issues.Count == 0;
             if (step is EvictMemberPodStep evict)
