@@ -17,7 +17,10 @@ public sealed class ValkeySentinelReconcilerTests
         using var f = new TopologyFixture(false);
         Assert.Equal(ReconcileResult.Empty, await f.Controller.ReconcileAsync(new("ns", "gone")));
         await f.Bootstrap();
+        await f.Turn(); // Observe the serving labels granted on first consensus.
         var root = await f.Sentinel();
+        Assert.Contains(root.Status!.Conditions!, c => c.Type == "ReadServiceAvailable" && c.Status == "True" &&
+            c.Reason == "ServingCore");
         Assert.Equal("db-vks-data-0", root.Status!.CurrentPrimary);
         Assert.Equal(3, root.Status.ReadyDataNodes);
         Assert.Equal(3, root.Status.ReadySentinels);

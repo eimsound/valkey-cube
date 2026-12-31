@@ -33,6 +33,39 @@ public sealed class TopologyStatusTests
         }
     }
 
+    [Fact]
+    public async Task FullQuorumReportsDeferredCleanupWithoutRetriesOrRepeatedWrites()
+    {
+        using var f = new TopologyFixture(false);
+        var root = await f.Sentinel();
+        root.Spec!.Quorum = 3;
+        await f.Client.UpdateAsync(root);
+        bool stale = false;
+        f.VoterView = (_, view) => view with
+        {
+            Master = view.Master with { Fields = new Dictionary<string, string>(view.Master.Fields) { ["quorum"] = "3" } },
+            Replicas = stale ? [new("old-reader", new("10.9.9.9", ValkeyConfigRenderer.DataPort), ["slave"],
+                new Dictionary<string, string>())] : []
+        };
+        await f.Bootstrap();
+        stale = true;
+        Assert.Equal(TimeSpan.FromSeconds(15), (await f.Turn()).RequeueAfter);
+        root = await f.Sentinel();
+        Assert.Equal("Ready", root.Status!.Phase);
+        var warning = Check(root.Status.Conditions!, "Degraded", "True");
+        Assert.Equal("SentinelCleanupDeferred", warning.Reason);
+        Assert.Contains("quorum", warning.Message);
+        var events = f.Events.Events.Count;
+        f.Clock.Advance(15);
+        Assert.Equal(TimeSpan.FromSeconds(15), (await f.Turn()).RequeueAfter);
+        Assert.Equal(root.Metadata.ResourceVersion, (await f.Sentinel()).Metadata.ResourceVersion);
+        Assert.Equal(events, f.Events.Events.Count);
+        Assert.DoesNotContain(f.Wire.Sent, command => command.StartsWith("reset "));
+        stale = false;
+        await f.Turn();
+        Check(await Conditions(f), "Degraded", "False");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -60,8 +93,9 @@ public sealed class TopologyStatusTests
         Check(conditions, "Paused", "False");
         Check(conditions, "Degraded", "False");
         Check(conditions, "Bootstrapping", "False");
-        Assert.Equal(5, conditions.Select(c => c.Reason).Distinct().Count());
-        Assert.Equal(5, conditions.Select(c => c.Message).Distinct().Count());
+        Assert.Equal("NoVerifiedReplica", Check(conditions, "ReadServiceAvailable", "False").Reason);
+        Assert.Equal(6, conditions.Select(c => c.Reason).Distinct().Count());
+        Assert.Equal(6, conditions.Select(c => c.Message).Distinct().Count());
     }
 
     [Theory]

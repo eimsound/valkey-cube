@@ -52,7 +52,11 @@ public sealed record ObservedArtifacts(string? AclSecretResourceVersion, string?
 
 public sealed record ObservedVote(bool? Tilt, ValkeyEndpoint Master, ValkeyEndpoint? ReportedAddress,
     bool QuorumAvailable, IReadOnlyList<string> MasterFlags, IReadOnlyList<ValkeyEndpoint> Replicas,
-    IReadOnlyList<ValkeyEndpoint> OtherSentinels);
+    IReadOnlyList<ValkeyEndpoint> OtherSentinels)
+{
+    // Keep unavailable peers in the inventory for stale-entry detection.
+    internal IReadOnlyList<ValkeyEndpoint> UnavailableSentinels { get; init; } = [];
+}
 
 public sealed record ObservedNodeRuntime(string RunId, string? NativeId, Version Version, ObservedNodeRole Role,
     Observation<long> ReplicationOffset, Observation<long> ReplicationLagBytes, Observation<long> LastPrimaryAckSeconds,

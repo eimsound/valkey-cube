@@ -111,10 +111,6 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             async Task<(ExecutionSnapshot Snapshot, PlanningPolicyContext Policy, DateTimeOffset Now)> ObservePolicyAsync(bool secondary)
             {
                 var observed = await ObserveAsync(resource, ct);
-                var route = observed.Endpoints.Read;
-                logger?.LogDebug(
-                    "{Kind} {Namespace}/{Name} read Service {Service} target {ReadRole}, available {Available}, reason {RouteReason}, health {Health}",
-                    Kind, request.Namespace, request.Name, target.Names.Read, route.Role, route.Available, route.Reason, Health(observed));
                 var config = await ReadAsync<V1ConfigMap>(target, target.Names.Config, ct);
                 bool missing = config?.Data?.ContainsKey(PodBuilder.Guard) != true ||
                     target.Sentinel != null && !config.Data.ContainsKey(PodBuilder.VoterConfig);

@@ -29,7 +29,19 @@ Cluster 和 Sentinel 在 `Fixed` 和 `HpaDelegated` 两种模式下采用相同�
 - 从零扩容时，读 Service 继续选择已验证的核心副本。至少一个只读副本必须已就绪，正在跟随已确认的主节点，复制链路正常且同步已完成。Operator 在后续观测中确认该 Pod 已带有提供服务所需的标签后，才切换选择器。
 - 缩至零时，Operator 保留仍通过验证的只读副本，直到选择器能匹配已验证的核心副本。Operator 切换 Service，再次确认选择器已指向核心副本，随后撤下只读副本的服务标签并回收 Pod。不可达的只读副本会立即退出服务，但可能延迟驱逐。此时即使 `status.readReplicas` 仍大于零，读 Service 也可能已切回核心副本。
 
-确认选择器变更期间，`Progressing` 状况的原因为 `SwitchingToReaders` 或 `SwitchingToCore`。Sentinel 清理过期副本记录时可能显示 `AwaitingSentinelQuorum`。重置投票节点还会清空它的对等节点列表，因此每次重置前，其余健康投票节点必须达到法定票数。如果法定票数等于投票节点总数，清理可能持续等待。槽位归属冲突或 Sentinel 失去共识时，Operator 仍会撤下端点，两个 Service 都可能暂时没有可用端点。
+查看 `status.conditions` 中的 `ReadServiceAvailable`，确认本轮观测到的选择器是否匹配已验证且就绪的副本。Kubernetes 此时可能还在更新 EndpointSlice。
+
+| 原因 | 观测结果 |
+| --- | --- |
+| `ServingCore` 或 `ServingReaders` | 读服务的选择器已匹配目标副本池。 |
+| `AwaitingReader` 或 `AwaitingCoreReplica` | 原副本池继续提供读服务，等待目标副本满足选择条件。 |
+| `SwitchingToReaders` 或 `SwitchingToCore` | 目标副本已满足选择条件，下一轮将确认选择器变更。 |
+| `NoVerifiedReplica` | 暂无已验证且带有服务标签的副本。 |
+| `UnsafeTopology` | Operator 无法确认流量安全。槽位归属冲突或 Sentinel 失去共识时，两个 Service 都可能暂时没有端点。 |
+
+Sentinel 投票节点可能继续上报已下线的读副本。`SENTINEL RESET` 在清理过期记录时也会清空对等节点列表。每次重置一个节点前，Operator 都会确认其余健康投票节点达到法定票数且能相互发现。重新发现期间，`CKQUORUM` 可能因为计入下一个待重置节点而成功。此时可查看 `Progressing` 状况的 `AwaitingSentinelQuorum` 原因。
+
+当 `spec.quorum` 等于 `spec.sentinelReplicas` 时，所有投票节点都必须在线。Operator 跳过重置，在过期记录仍存在时通过 `Degraded` 状况报告 `SentinelCleanupDeferred`，并在正常协调周期内复查。健康的拓扑可以保持 `Ready`。数据 Pod 升级、证书重载和回切仍按各自的安全条件执行。重启投票节点仍须确保其余节点达到法定票数。
 
 交由 HPA 管理前，先启动至少一个只读副本。在 GitOps 清单中设置 `spec.readerScaleMode: HpaDelegated`，省略 `spec.readReplicas`，并单独创建 HPA。按 CPU 利用率扩缩容时，须为只读 Pod 的容器配置 CPU 请求量，集群也须提供资源指标 API。示例将 CPU 利用率目标设为 60%，只读副本数限制在 1 至 6 个。
 

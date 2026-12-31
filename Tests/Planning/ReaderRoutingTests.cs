@@ -68,6 +68,64 @@ public sealed class ReaderRoutingTests
         var recovered = AfterRemoval(true);
         var step = Assert.IsType<SentinelResetStep>(Assert.Single(Execute(Plan(recovered), "ConfigSync").Steps));
         Assert.Equal(recovered.Voters[1].Name, step.VoterMember);
-        Blocked(Plan(recovered, new() { Quorum = 3 }), PlanBlockKind.AwaitingSentinelQuorum);
+        var first = recovered.Voters[0];
+        var partial = first.With(first.Runtime() with
+        {
+            // CKQUORUM succeeds only because the next RESET target is visible.
+            Vote = first.Runtime().Vote! with
+            {
+                OtherSentinels = [new(recovered.Voters[1].PodAddress!, ValkeyConfigRenderer.SentinelPort)]
+            }
+        });
+        Blocked(Plan(recovered with { Voters = [partial, .. recovered.Voters.Skip(1)] }),
+            PlanBlockKind.AwaitingSentinelQuorum);
+    }
+
+    [Fact]
+    public void FullQuorumDefersCleanupWithoutStarvingMaintenance()
+    {
+        var spec = new ValkeySentinelSpec { Quorum = 3 };
+        ObservedSentinelTopology WithGhost(int primary = 0) => Sentinel(primary, m =>
+            m is { Tier: MemberTier.Sentinel, MemberId: 0 } ? m.With(m.Runtime() with
+            {
+                Vote = m.Runtime().Vote! with { Replicas = [new("10.1.0.4", ValkeyConfigRenderer.DataPort)] }
+            }) : m);
+        var view = WithGhost();
+        Assert.IsType<PlanDecision.NoOp>(Plan(view, spec));
+        var replica = view.Core[1];
+        ObservedSentinelTopology Change(ObservedMember m) => view with { Core = [view.Core[0], m, view.Core[2]] };
+        var upgrade = Execute(Plan(Change(replica with { ImageDrifted = true }), spec), "RollingUpgrade");
+        Assert.Equal(replica.Name, upgrade.Single<EvictMemberPodStep>().MemberName);
+        var pending = Change(replica.With(replica.Runtime() with { TlsRotationStatus = TlsRotationStatus.PendingReload }));
+        Blocked(Plan(pending, spec), PlanBlockKind.Stabilizing);
+        var reload = Execute(Plan(pending, spec, new() { TlsPendingSince = Now.AddMinutes(-5) }), "RollingUpgrade");
+        Assert.Equal(replica.Name, reload.Single<EvictMemberPodStep>().MemberName);
+        var promoted = WithGhost(1);
+        var stable = new PlanningPolicyContext { HealthHistory = [new(promoted.Core[0].Name, Now.AddMinutes(-5), true)] };
+        Execute(Plan(promoted, spec, stable), "Failback").Single<ControlledSentinelFailoverStep>();
+        // Restarting a voter would still lose quorum.
+        var voter = view.Voters[0] with { ImageDrifted = true };
+        Blocked(Plan(view with { Voters = [voter, .. view.Voters.Skip(1)] }, spec), PlanBlockKind.AwaitingPodReadiness);
+    }
+
+    [Fact]
+    public void ResetVerificationRecognizesStillPresentSurplusButNotTerminatingReaders()
+    {
+        var reader = Node(null, 3, MemberTier.Reader);
+        var view = Sentinel(edit: m => m is { Tier: MemberTier.Sentinel, MemberId: 1 } ? m.With(m.Runtime() with
+        {
+            Vote = m.Runtime().Vote! with { Replicas = [new(reader.PodAddress!, ValkeyConfigRenderer.DataPort)] }
+        }) : m);
+        var step = Execute(Plan(view), "ConfigSync").Single<SentinelResetStep>();
+        var status = new ValkeySentinelStatus
+        {
+            Operation = new() { Phase = "Verifying", Kind = "ConfigSync", CurrentStepId = step.StepId }
+        };
+        var policy = new PlanningPolicyContext { DispatchedStep = step };
+        var paused = new ValkeySentinelSpec { Maintenance = new() { Paused = true } };
+        PlanDecision Verify(ObservedMember surplus) => Plan(view with { Orphans = [surplus] }, paused, policy, status);
+        Assert.IsType<PlanDecision.Paused>(Verify(reader));
+        Blocked(Verify(reader with { PodTerminating = true }), PlanBlockKind.DispatchedOperationInFlight);
+        Assert.IsType<PlanDecision.NoOp>(Plan(view with { Readers = [reader] }, new() { ReadReplicas = 1 }));
     }
 }

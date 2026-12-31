@@ -106,7 +106,7 @@ internal sealed partial class TopologyReconciler<T>
     }
 
     private List<ConditionApplyConfiguration> Conditions(V1ObjectMeta meta, List<V1Condition> previous,
-        string phase, string reason, string message, List<string> warnings, BootstrapState bootstrap)
+        string phase, string reason, string message, List<string> warnings, BootstrapState bootstrap, ExecutionSnapshot? snapshot)
     {
         var now = Now.UtcDateTime;
         ConditionApplyConfiguration Condition(string type, bool value, string why, string detail)
@@ -132,7 +132,15 @@ internal sealed partial class TopologyReconciler<T>
             "Paused" => "Reconciliation is paused for maintenance",
             _ => $"Topology is not ready. {message}"
         };
+        var warningReason = warnings.FirstOrDefault();
         var warning = string.Join(", ", warnings);
+        if (snapshot?.Sentinel is { } sentinel && SentinelCleanup.RequiresAllVoters(snapshot.Target.Sentinel!) &&
+            sentinel.Voters.Any(v => SentinelCleanup.HasGhosts(v, snapshot.Members.Values)))
+        {
+            warningReason ??= "SentinelCleanupDeferred";
+            if (warning.Length > 0) warning += ". ";
+            warning += "Stale Sentinel entries retained because RESET would interrupt the required quorum of all voters";
+        }
         List<ConditionApplyConfiguration> conditions = [
             phase == "Ready"
                 ? Condition("Ready", true, reason, message)
@@ -147,9 +155,9 @@ internal sealed partial class TopologyReconciler<T>
                 ? Condition("Paused", true, reason, message)
                 : Condition("Paused", false, "NotPaused", "Maintenance is not paused"),
             failure
-                ? Condition("Degraded", true, reason, warnings.Count == 0 ? message : $"{message}. {warning}")
-                : warnings.Count > 0
-                    ? Condition("Degraded", true, warnings[0], warning)
+                ? Condition("Degraded", true, reason, warningReason == null ? message : $"{message}. {warning}")
+                : warningReason != null
+                    ? Condition("Degraded", true, warningReason, warning)
                     : Condition("Degraded", false, "NoDegradation", "No degradation reported"),
             phase switch
             {
@@ -165,6 +173,10 @@ internal sealed partial class TopologyReconciler<T>
                 _ => Condition("Bootstrapping", false, "NotBootstrapping", "Initial topology setup is inactive")
             }
         ];
+        if (snapshot?.Endpoints.Read is { } route)
+            conditions.Add(Condition("ReadServiceAvailable", route.Available, route.Reason.ToString(),
+                route.Available ? "The observed read selector matches a verified Ready replica" :
+                    "The observed read selector has no verified Ready replica"));
         if (phase == "RecoveryRequired")
             conditions.Add(Condition("RecoveryRequired", true, reason, message));
         else if (previous.Any(c => c.Type == "RecoveryRequired"))
@@ -182,7 +194,7 @@ internal sealed partial class TopologyReconciler<T>
         var bootstrap = Bootstrap(resource, snapshot);
         if (phase == "Progressing" && bootstrap == BootstrapState.Started) phase = "Bootstrapping";
         var previous = cs?.Conditions ?? ss?.Conditions ?? [];
-        var conditions = Conditions(meta, previous, phase, reason, message, warnings, bootstrap);
+        var conditions = Conditions(meta, previous, phase, reason, message, warnings, bootstrap, snapshot);
         var members = Records(snapshot, plan, cs?.Members ?? ss?.Members ?? []);
         var inventory = snapshot?.Members.Values.ToArray() ?? [];
         var known = inventory.Concat(snapshot?.Cluster?.RetainedPvcs ?? snapshot?.Sentinel?.RetainedPvcs ?? []).ToArray();

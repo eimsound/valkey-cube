@@ -37,6 +37,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal static readonly NamespacedName Key = new("ns", "db");
     internal bool Failover;
     internal bool SplitVotes;
+    internal Func<int, SentinelReadings, SentinelReadings>? VoterView { get; set; }
     internal readonly HashSet<int> Unreachable = [];
     internal bool EmptyFormerPrimary;
     internal Func<int, ClusterReadings, ClusterReadings>? ClusterView { get; set; }
@@ -247,6 +248,8 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
             Sentinel: voter ? new(1, false, null, 0) : null,
             Voter: voter ? ObservationFixture.Vote(Ip(SplitVotes && i == 5 ? 1 : Leader(i))) : null);
         if (request.Tls != null) response = response with { PeerIdentity = PeerIdentity };
+        if (VoterView != null && response.Voter != null)
+            response = response with { Voter = VoterView(i, response.Voter) };
         if (ClusterView != null && response.Cluster != null)
             response = response with { Cluster = ClusterView(i, response.Cluster) };
         return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Known(response));

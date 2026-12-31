@@ -67,10 +67,10 @@ public class EndpointProjectionTests
             .Where(p => p.Metadata.Labels[WorkloadLabels.Role] == "reader" && p.Metadata.Labels[WorkloadLabels.Serving] == "true")
             .Select(p => p.Metadata.Name).Order().ToArray();
 
-        async Task<string> ProgressReason()
+        async Task<string> Reason(string type = "Progressing")
         {
             var conditions = cluster ? (await f.Cluster()).Status!.Conditions : (await f.Sentinel()).Status!.Conditions;
-            return Assert.Single(conditions!, c => c.Type == "Progressing" && c.Status == "True").Reason;
+            return Assert.Single(conditions!, c => c.Type == type && c.Status == "True").Reason;
         }
 
         var service = f.Target.Names.Read;
@@ -79,6 +79,7 @@ public class EndpointProjectionTests
         await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 2);
         await f.Turn();
         Assert.Equal(initial, await Endpoints(f, service));
+        Assert.Equal("AwaitingReader", await Reason("ReadServiceAvailable"));
         await f.Turn(); // Still pending.
         Assert.Equal(initial, await Endpoints(f, service));
         await f.ReadyPods();
@@ -88,25 +89,30 @@ public class EndpointProjectionTests
         var first = Assert.Single(await ServingReaders());
         await f.Turn();
         Assert.Equal([first], await Endpoints(f, service));
-        Assert.Equal("SwitchingToReaders", await ProgressReason());
+        Assert.Equal("SwitchingToReaders", await Reason());
+        Assert.Equal("SwitchingToReaders", await Reason("ReadServiceAvailable"));
         f.Unreachable.Clear();
         await f.Turn();
         var readers = await ServingReaders();
         Assert.Equal(2, readers.Length);
         Assert.Equal(readers, await Endpoints(f, service));
 
+        Assert.Equal("ServingReaders", await Reason("ReadServiceAvailable"));
+
         // With no selectable destination, preserve only the verified old route.
         f.Unreachable.UnionWith(cluster ? [1, 3, 5] : [1, 2]);
         await TopologyFixture.ScaleReaders(f.Client, f.Target, mode, 0);
         await f.Turn();
         Assert.Equal(readers, await Endpoints(f, service));
+        Assert.Equal("AwaitingCoreReplica", await Reason("ReadServiceAvailable"));
         f.Unreachable.Clear();
         await f.Turn();
         Assert.Equal(readers, await Endpoints(f, service));
         await f.Turn();
         Assert.Equal(initial, await Endpoints(f, service));
         Assert.Equal(readers, await ServingReaders());
-        Assert.Equal("SwitchingToCore", await ProgressReason());
+        Assert.Equal("SwitchingToCore", await Reason());
+        Assert.Equal("SwitchingToCore", await Reason("ReadServiceAvailable"));
         for (int i = 0; i < 3; i++)
         {
             await f.Turn();
@@ -157,6 +163,7 @@ public class EndpointProjectionTests
         var conditions = cluster ? (await f.Cluster()).Status!.Conditions : (await f.Sentinel()).Status!.Conditions;
         var degraded = Assert.Single(conditions!, c => c.Type == "Degraded" && c.Status == "True");
         Assert.Equal("AmbiguousTopology", degraded.Reason);
+        Assert.Contains(conditions!, c => c.Type == "ReadServiceAvailable" && c.Status == "False" && c.Reason == "UnsafeTopology");
         Assert.Contains(cluster ? "Conflicting primary slot claims" : "Sentinels disagree", degraded.Message);
     }
 

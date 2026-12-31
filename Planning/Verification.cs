@@ -109,7 +109,7 @@ internal sealed partial class Planner
                 SentinelSetStep s => Get(s.VoterMember)?.Live is { } voter &&
                     s.Directives.All(d => !voter.DynamicConfigDrift.ContainsKey(d.Key)),
                 SentinelResetStep s => Get(s.VoterMember) is { } v && TopologyHealth.HealthyVoter(v) &&
-                    !HasGhosts(v, inventory.Values),
+                    !SentinelCleanup.HasGhosts(v, inventory.Values),
                 AclLoadStep s => Get(s.TargetMember)?.Live?.AclDrifted == false,
                 ClusterForgetStep s => s.SurvivingRecipientMembers.All(name =>
                     Get(name)?.Live?.KnownClusterNodeIds.Contains(s.ForgottenNativeId) == false),

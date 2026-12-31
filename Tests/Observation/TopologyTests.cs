@@ -371,7 +371,27 @@ public sealed class TopologyTests
     }
 
     [Fact]
-    public async Task NewReaderDoesNotInvalidateSentinelConsensusButSurplusCorePrimaryDoes()
+    public async Task RetiringReaderGossipCannotOverrideNewerSlotOwnershipOrHideAConflict()
+    {
+        var f = new ObservationFixture();
+        f.Add(new(MemberRole.Reader, 8, 1, 0), Ip(8));
+        var reader = f.Nodes[Ip(8)];
+        var claim = Claim(2, new(1, 4));
+        f.Nodes[Ip(8)] = reader with { Cluster = reader.Cluster! with { Nodes = [claim with { Epoch = claim.Epoch - 1 }] } };
+        var stale = await f.ObserveCluster();
+        Assert.Equal(MemberTier.Reader, Assert.Single(stale.Orphans).Tier);
+        Assert.Equal(TopologyHealthVerdict.Degraded, stale.Health);
+        Assert.Equal(16384, stale.AssignedSlotCount);
+        Assert.Empty(stale.ConflictingSlots);
+
+        f.Nodes[Ip(8)] = reader with { Cluster = reader.Cluster! with { Nodes = [claim] } };
+        var conflict = await f.ObserveCluster();
+        Assert.Equal(TopologyHealthVerdict.Unknown, conflict.Health);
+        Assert.Equal([1, 2, 3, 4], conflict.ConflictingSlots);
+    }
+
+    [Fact]
+    public async Task JoiningAndRetiringReadersDoNotInvalidateSentinelConsensusButSurplusCorePrimaryDoes()
     {
         var f = new ObservationFixture(false);
         f.Sentinel.Spec!.ReadReplicas = 1;
@@ -381,6 +401,10 @@ public sealed class TopologyTests
         Assert.Equal("cache-vks-data-0", Assert.IsType<Observation<string>.Known>(result.ConsensusPrimaryMember).Value);
         Assert.Equal(TopologyHealthVerdict.Degraded, result.Health);
         Assert.Equal(ObservedNodeRole.Primary, Runtime(Assert.Single(result.Readers)).Role);
+        f.Sentinel.Spec.ReadReplicas = 0;
+        var retiring = await f.ObserveSentinel();
+        Assert.Equal(result.ConsensusPrimaryMember, retiring.ConsensusPrimaryMember);
+        Assert.Equal(MemberTier.Reader, Assert.Single(retiring.Orphans).Tier);
         f.Add(new(MemberRole.Primary, 7, 1), Ip(7));
         f.Sentinel.Spec.DataReplicas = 0;
         Assert.IsType<Observation<string>.Unknown>((await f.ObserveSentinel()).ConsensusPrimaryMember);

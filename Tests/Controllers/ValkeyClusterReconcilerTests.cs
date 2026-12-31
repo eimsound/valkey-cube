@@ -21,7 +21,10 @@ public sealed class ValkeyClusterReconcilerTests
         using var f = new TopologyFixture();
         Assert.Equal(ReconcileResult.Empty, await f.Controller.ReconcileAsync(new("ns", "gone")));
         await f.Bootstrap();
+        await f.Turn(); // Observe the serving labels granted on first consensus.
         var root = await f.Cluster();
+        Assert.Contains(root.Status!.Conditions!, c => c.Type == "ReadServiceAvailable" && c.Status == "True" &&
+            c.Reason == "ServingCore");
         Assert.Equal(3, root.Status!.ReadyShards);
         Assert.Equal(6, root.Status.Members!.Count);
         Assert.Equal(WorkloadLabels.FormatReaderSelector("ValkeyCluster", "db"), root.Status.ReaderSelector);

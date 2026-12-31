@@ -42,7 +42,8 @@ internal static class Topology
             Known(100L), Known(0L), Known(1L), role is MemberRole.Reader or MemberRole.Replica ? upstream : null,
             "up", false, new(100, 150, 1000), null, OperatorCredentialUsed.Primary,
             new Dictionary<string, ConfigDriftEntry>(), "acl", false, TlsRotationStatus.Converged, null, null,
-            voter ? new(false, upstream, upstream, true, [], [], []) : null, "ok", new HashSet<string>());
+            voter ? new(false, upstream, upstream, true, [], [], Enumerable.Range(0, 3).Where(i => i != id)
+                .Select(i => new ValkeyEndpoint($"10.2.0.{i + 1}", ValkeyConfigRenderer.SentinelPort)).ToArray()) : null, "ok", new HashSet<string>());
         return new(name, tier, shard, id, 1, live.NativeId, "pod-" + name, "pvc-" + name, ObjectPresence.Present,
             "pod-" + name, "1", "Running", address, true, false, null, Known($"z{((shard ?? 0) + id) % 3}"),
             role.ToString().ToLowerInvariant(), false, "image", null, false, false, names.Pvc(member),

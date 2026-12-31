@@ -242,7 +242,7 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (Drift() is { } drift) return drift;
         if (readers > 0 && route.Role != MemberRole.Reader)
             return new Blocked(AwaitingReaderEndpoint, "Awaiting a verified, selectable reader", TimeSpan.FromSeconds(2));
-        return Failback() ?? new NoOp("Desired topology converged", CanRetire);
+        return Failback() ?? CleanupSentinel() ?? new NoOp("Desired topology converged", CanRetire);
     }
 
     private bool HasSlotSkew()

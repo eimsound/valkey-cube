@@ -1,6 +1,8 @@
 using ControllerRuntime.Client;
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Protocol;
+using ValkeyCube.Tests.Observation;
 using ValkeyCube.Workloads;
 using Xunit;
 
@@ -8,6 +10,31 @@ namespace ValkeyCube.Tests.Controllers;
 
 public class SentinelReaderScaleToZeroTests
 {
+    [Fact]
+    public async Task SuccessfulQuorumCheckDoesNotAuthorizeResetWithDisconnectedPeers()
+    {
+        using var f = new TopologyFixture(false);
+        await f.Bootstrap();
+        bool disconnected = true;
+        f.VoterView = (index, view) => view with
+        {
+            Replicas = index == 3 ? [new("old-reader", new("10.9.9.9", ValkeyConfigRenderer.DataPort),
+                ["slave"], new Dictionary<string, string>())] : [],
+            Sentinels = Enumerable.Range(3, 3).Where(i => i != index).Select(i =>
+                new SentinelInstance($"voter-{i}", new(ObservationFixture.Ip(i), ValkeyConfigRenderer.SentinelPort),
+                    disconnected && index == 4 && i == 5 ? ["sentinel", "disconnected"] : ["sentinel"],
+                    new Dictionary<string, string>())).ToArray()
+        };
+        var before = f.Wire.Sent.ToArray();
+        await f.Turn();
+        Assert.Equal(before, f.Wire.Sent);
+        Assert.Contains((await f.Sentinel()).Status!.Conditions!,
+            c => c.Type == "Progressing" && c.Reason == "AwaitingSentinelQuorum");
+        disconnected = false;
+        await f.Turn();
+        Assert.Equal("reset mymaster", Assert.Single(f.Wire.Sent.Skip(before.Length)));
+    }
+
     [Theory]
     [InlineData(ValkeyReaderScaleModes.Fixed, false)]
     [InlineData(ValkeyReaderScaleModes.Fixed, true)]

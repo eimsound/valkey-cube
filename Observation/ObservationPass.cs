@@ -87,7 +87,11 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
 
         ObservedVote? vote = node.Voter is { } v ? new(node.Sentinel?.Tilt, v.Master.Endpoint, v.Address,
             v.QuorumReply?.StartsWith("OK", StringComparison.Ordinal) == true, v.Master.Flags.ToImmutableArray(),
-            v.Replicas.Select(r => r.Endpoint).ToImmutableArray(), v.Sentinels.Select(s => s.Endpoint).ToImmutableArray()) : null;
+            v.Replicas.Select(r => r.Endpoint).ToImmutableArray(), v.Sentinels.Select(s => s.Endpoint).ToImmutableArray())
+        {
+            UnavailableSentinels = v.Sentinels.Where(s => s.Flags.Any(f => f is "s_down" or "o_down" or "disconnected"))
+                .Select(s => s.Endpoint).ToImmutableArray()
+        } : null;
         return new(node.Server.RunId, node.NativeId, node.Server.Version, role,
             Metric(offset, "No replication offset"), Metric(lag, "No matching offsets"),
             Metric(ack, "No primary acknowledgement"), replica?.PrimaryEndpoint,
