@@ -7,7 +7,7 @@ manager:
   replicas: 1
   image:
     repository: "ghcr.io/eimsound/valkey-cube"
-    tag: "0.1.0-preview.1"
+    tag: "0.1.0-preview.2"
     # A digest takes precedence over the tag.
     digest: ""
     pullPolicy: "IfNotPresent"
@@ -17,7 +17,7 @@ manager:
   # Helm replaces this entire list on override. Include the tool image for backup and restore Jobs.
   env:
     - name: VALKEY_TOOL_IMAGE
-      value: "ghcr.io/eimsound/valkey-tool:0.1.0-preview.1"
+      value: "ghcr.io/eimsound/valkey-tool:0.1.0-preview.2"
   podSecurityContext:
     runAsNonRoot: true
     seccompProfile:

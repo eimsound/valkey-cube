@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.1.0-preview.2 - 2026-12-31
+
+### Fixed
+
+- All six CRDs now declare the required condition fields, so Kubernetes accepts the Helm chart and installation manifest.
+- Valkey can adjust its default client limit to the container's open-file limit. The operator only enforces `maxclients` when you set it in `spec.config`. Rejected configuration changes trigger exponential backoff and report the failing command and member in status, events and logs.
+- Clusters without zone labels can reach `Ready` when `strictZoneQuorum` is false and `preferredZones` is empty. Each condition now reports its own reason. Interrupted setup can resume without treating lost observations as a new bootstrap.
+- Concurrent user changes share ACL synchronization and verification. The renderer emits each final safety denial once.
+
+### Changed
+
+- The manager retains less informer data and ships less Native AOT serialization metadata. Its default memory limit remains `128Mi`.
+- Primary and reader placement favors spreading across available failure domains. On two hosts, use `placement.topologyKey: kubernetes.io/hostname` with `strictZoneQuorum: false` for best-effort spreading.
+- The Helm chart uses the manager's own metrics certificate by default. Set `metrics.useCertManager=true` if you rely on the generated metrics Secret. Webhook certificate issuance is unchanged.
+- Releases now require a successful Kind deployment with three ready shards, no zone labels and a low file descriptor limit.
+
 ## 0.1.0-preview.1 - 2026-12-31
 
 ### Added

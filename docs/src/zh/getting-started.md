@@ -23,22 +23,22 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.1 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.2 -n valkey-cube-system --create-namespace
 ```
 
 如需使用自己的镜像，可以在 values 文件中设置 `manager.image.repository`、`manager.image.tag` 和 `manager.env`，通过 `-f` 指定该文件，也可以在 `helm install` 命令末尾追加以下参数。Helm 会替换整个 `manager.env` 列表，请保留备份和恢复所需的 `VALKEY_TOOL_IMAGE`，并列出其他需要的环境变量。
 
 ```sh
---set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.1' \
---set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.1'
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.2' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.2'
 ```
 
 ### 应用单文件清单
 
-直接应用 [GitHub Release v0.1.0-preview.1](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.1) 中的 `install.yaml`。该版本还提供 Helm Chart 压缩包 `valkey-cube-0.1.0-preview.1.tgz` 和这两个文件的 SHA-256 校验和。
+直接应用 [GitHub Release v0.1.0-preview.2](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.2) 中的 `install.yaml`。该版本还提供 Helm Chart 压缩包 `valkey-cube-0.1.0-preview.2.tgz` 和这两个文件的 SHA-256 校验和。
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.2/install.yaml
 ```
 
 ### 使用 Kustomize 部署仓库中的清单
@@ -46,7 +46,7 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 安装 Kustomize，在仓库根目录运行以下命令。如果将管理器镜像同步到其他仓库或[自行构建并推送镜像](reference.md)，请将 `IMG` 设为完整的镜像地址。Kustomize 会把这个地址写入 `config/manager/kustomization.yaml`。
 
 ```sh
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.2
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
@@ -55,10 +55,10 @@ kustomize build config/default | kubectl apply -f -
 
 ### 覆盖工具镜像（可选）
 
-备份和恢复默认使用 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1`。使用 Helm 安装时，请通过上面的 Chart 配置覆盖工具镜像。使用单文件清单或 Kustomize 时，只有在覆盖 `VALKEY_TOOL_IMAGE` 或自行构建并推送两个镜像时才需要设置 `TOOL_IMG`。请将示例中的镜像地址替换为实际地址。
+备份和恢复默认使用 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.2`。使用 Helm 安装时，请通过上面的 Chart 配置覆盖工具镜像。使用单文件清单或 Kustomize 时，只有在覆盖 `VALKEY_TOOL_IMAGE` 或自行构建并推送两个镜像时才需要设置 `TOOL_IMG`。请将示例中的镜像地址替换为实际地址。
 
 ```sh
-export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.1
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.2
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 

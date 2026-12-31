@@ -23,22 +23,22 @@ Install the OCI chart from GHCR. The default chart requires cert-manager for the
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.1 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.2 -n valkey-cube-system --create-namespace
 ```
 
 To use your own images, set `manager.image.repository`, `manager.image.tag` and `manager.env` in a values file passed with `-f`, or append these flags to `helm install`. Helm replaces the entire `manager.env` list. Include `VALKEY_TOOL_IMAGE` for backup and restore along with any other variables you need.
 
 ```sh
---set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.1' \
---set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.1'
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.2' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.2'
 ```
 
 ### Apply the single-file manifest
 
-Apply `install.yaml` from the [v0.1.0-preview.1 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.1). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.1.tgz` and SHA-256 checksums for both files.
+Apply `install.yaml` from the [v0.1.0-preview.2 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.2). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.2.tgz` and SHA-256 checksums for both files.
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.2/install.yaml
 ```
 
 ### Deploy with Kustomize from the repository
@@ -46,7 +46,7 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 Install Kustomize and run these commands at the repository root. If you mirror the manager image or [build and push your own](reference.md#build-from-source), set `IMG` to its full image name. Kustomize writes it to `config/manager/kustomization.yaml`.
 
 ```sh
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.2
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
@@ -55,10 +55,10 @@ With the .NET 11 SDK and GNU Make, you can replace the two Kustomize commands wi
 
 ### Override the tool image (optional)
 
-The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
+The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.2`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
 
 ```sh
-export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.1
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.2
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 
