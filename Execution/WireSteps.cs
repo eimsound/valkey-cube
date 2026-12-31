@@ -176,15 +176,27 @@ public sealed partial class TransitionExecutor
     internal async Task<ExecutionStatus> PersistReplicaConfigAsync(Cursor cursor, ExecutionSnapshot snapshot,
         ReplicaOfStep attachment, InternalCredentialBundle credentials, CancellationToken ct)
     {
-        if (!await cursor.IsCurrentAsync(ct, apiReader)) return PreconditionFailed;
-        var member = snapshot.Members[attachment.ReplicaMember];
-        using var session = await VerifiedSessionAsync(snapshot, member, attachment.ExpectedReplicaRunId, credentials, ct);
-        if (session == null || await session.LoadingAsync() ||
-            await session.RoleAsync() is not RoleInfo.Replica { State: "connected" } replica ||
-            replica.PrimaryEndpoint != attachment.PrimaryEndpoint) return PreconditionFailed;
-        try { await SendAsync(cursor, session.ConfigRewriteAsync); }
-        catch (Resp3ServerException) { return AwaitingObservation; }
-        return Succeeded;
+        try
+        {
+            if (!await cursor.IsCurrentAsync(ct, apiReader)) return PreconditionFailed;
+            var member = snapshot.Members[attachment.ReplicaMember];
+            using var session = await VerifiedSessionAsync(snapshot, member, attachment.ExpectedReplicaRunId, credentials, ct);
+            if (session == null || await session.LoadingAsync() ||
+                await session.RoleAsync() is not RoleInfo.Replica { State: "connected" } replica ||
+                replica.PrimaryEndpoint != attachment.PrimaryEndpoint) return PreconditionFailed;
+            // Preflight may have consumed the rest of the original dispatch window.
+            ct.ThrowIfCancellationRequested();
+            if (cursor.Active?.DeadlineAt is not { } deadline || deadline <= state.Now.UtcDateTime)
+                return AwaitingObservation;
+            await SendAsync(cursor, session.ConfigRewriteAsync);
+            return Succeeded;
+        }
+        catch (Exception e) when (!cursor.MutationStarted &&
+            (e is Resp3ServerException || OperationStateMachine.IsTransportFailure(e)))
+        {
+            ct.ThrowIfCancellationRequested();
+            return AwaitingObservation;
+        }
     }
 
     private static HashSet<int> Slots(IEnumerable<SlotRange> ranges) =>

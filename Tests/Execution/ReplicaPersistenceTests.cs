@@ -4,6 +4,7 @@ using ValkeyCube.Execution;
 using ValkeyCube.Observation;
 using ValkeyCube.Planning;
 using ValkeyCube.Protocol;
+using ValkeyCube.Tests.Controllers;
 using ValkeyCube.Workloads;
 using Xunit;
 using static ValkeyCube.Tests.Planning.Topology;
@@ -28,6 +29,9 @@ public class ReplicaPersistenceTests
         OnSend = command => command == "rewrite"
             ? throw new Resp3ServerException(new Resp3Value.SimpleError("ERR rewrite failed")) : Task.CompletedTask
     };
+
+    private static ColdRestoreInput RestoreInput() => new("restore", new(1, "backup", "source", Now, [new("0", "key", 1, "hash", "id", 1, [])]),
+        new() { Bucket = "bucket" }, "prefix", "digest", "request");
 
     [Theory]
     [InlineData(true)]
@@ -61,23 +65,129 @@ public class ReplicaPersistenceTests
     [Fact]
     public async Task ColdRestoreCannotCompleteBeforeReplicaPersistenceRecovers()
     {
-        var f = new Fixture(sentinel: new() { Bootstrap = new() { RestoreName = "restore" } });
-        var wire = RejectRewrite();
-        var coordinator = new PeripheralOperationCoordinator(new(f.State, wire));
-        Assert.Equal(Succeeded, await coordinator.AcquireRestoreBarrierAsync(await f.Snapshot(false), "request", default));
-        ColdRestoreInput input = new("restore", new(1, "backup", "source", Now, [new("0", "key", 1, "hash", "id", 1, [])]),
-            new() { Bucket = "bucket" }, "prefix", "digest", "request");
-        async Task<ExecutionStatus> Turn(ObservedSentinelTopology view) =>
-            await coordinator.VerifyColdRestoreDiffAndCompleteAsync(new(await f.Client.GetAsync<ValkeySentinel>(Fixture.Key), view),
-                input, f.Credentials, [], default);
-        Assert.Equal(AmbiguousOutcomeAwaitingObservation, await Turn(Joining()));
-        wire.Role = null;
+        var recovery = new Recovery(restore: true);
+        await recovery.DispatchAsync();
+        recovery.Wire.OnSend = null;
+        Assert.Equal(ExecutionStatus.Blocked, await recovery.VerifyAsync());
+        Assert.Null((await recovery.Target.Snapshot(false)).CompletedRestoreUid);
+        Assert.Equal(["replicaof 10.0.0.1", "rewrite", "rewrite"], recovery.Wire.Sent);
+        Assert.Equal(Succeeded, await recovery.VerifyAsync());
+        Assert.Equal("request", (await recovery.Target.Snapshot(false)).CompletedRestoreUid);
+    }
+
+    private sealed class Recovery(bool restore)
+    {
+        internal readonly FakeTimeProvider Clock = new();
+        internal readonly FakeTransport Wire = RejectRewrite();
+        internal readonly Fixture Target = new(sentinel: restore ? new() { Bootstrap = new() { RestoreName = "restore" } } : new());
+
+        internal async Task DispatchAsync()
+        {
+            var executor = new TransitionExecutor(new(Target.Client, Clock), Wire, TimeSpan.FromSeconds(10));
+            var coordinator = new PeripheralOperationCoordinator(executor);
+            if (restore)
+                Assert.Equal(Succeeded, await coordinator.AcquireRestoreBarrierAsync(await Target.Snapshot(false), "request", default));
+            var snapshot = new ExecutionSnapshot(await Target.Client.GetAsync<ValkeySentinel>(Fixture.Key), Joining());
+            var status = restore
+                ? await coordinator.VerifyColdRestoreDiffAndCompleteAsync(snapshot, RestoreInput(), Target.Credentials, [], default)
+                : await executor.ExecuteAsync(snapshot, Execute(snapshot.Plan(Clock.GetUtcNow(), new()), "ConfigSync"),
+                    Target.Credentials, [], default);
+            Assert.Equal(AmbiguousOutcomeAwaitingObservation, status);
+            Wire.Role = null;
+        }
+
+        // Rebuild from the durable checkpoint each turn, without the dispatch cache.
+        internal async Task<ExecutionStatus> VerifyAsync(CancellationToken ct = default)
+        {
+            var snapshot = await Target.Snapshot(false);
+            var executor = new TransitionExecutor(new(Target.Client, Clock), Wire);
+            return restore
+                ? await new PeripheralOperationCoordinator(executor).VerifyColdRestoreDiffAndCompleteAsync(
+                    snapshot, RestoreInput(), Target.Credentials, [], ct)
+                : await executor.ResumeOrVerifyAsync(snapshot, new(), Target.Credentials, ct);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistentRejectionStopsAtOriginalDeadline(bool restore)
+    {
+        var recovery = new Recovery(restore);
+        await recovery.DispatchAsync();
+        recovery.Clock.Advance(9);
+        Assert.Equal(AwaitingObservation, await recovery.VerifyAsync());
+        recovery.Clock.Advance(1);
+        var linked = await recovery.Target.Snapshot(false);
+        Blocked(linked.Plan(recovery.Clock.GetUtcNow(), new()), PlanBlockKind.VerificationTimedOut);
+        int connections = recovery.Wire.Opened;
+        Assert.Equal(restore ? ExecutionStatus.Blocked : AwaitingObservation, await recovery.VerifyAsync());
+        Assert.Equal(connections, recovery.Wire.Opened);
+        Assert.Equal(["replicaof 10.0.0.1", "rewrite", "rewrite"], recovery.Wire.Sent);
+        var stillPending = await recovery.Target.Snapshot(false);
+        Assert.Equal("Dispatched", stillPending.Operation!.Phase);
+        Assert.Null(stillPending.CompletedRestoreUid);
+    }
+
+    [Fact]
+    public async Task ExpiryDuringPreflightPreventsRewrite()
+    {
+        var recovery = new Recovery(restore: false);
+        await recovery.DispatchAsync();
+        recovery.Wire.OnConnect = () =>
+        {
+            recovery.Clock.Advance(10);
+            return Task.CompletedTask;
+        };
+        Assert.Equal(AwaitingObservation, await recovery.VerifyAsync());
+        Assert.Equal(["replicaof 10.0.0.1", "rewrite"], recovery.Wire.Sent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedVerificationRetainsCheckpointAndRetriesOnlyRewrite(bool restore)
+    {
+        var recovery = new Recovery(restore);
+        await recovery.DispatchAsync();
+        var wire = recovery.Wire;
+        wire.OnConnect = () => throw new IOException();
+        Assert.Equal(AwaitingObservation, await recovery.VerifyAsync());
+        wire.OnConnect = () => throw new OperationCanceledException();
+        Assert.Equal(AwaitingObservation, await recovery.VerifyAsync());
+        wire.OnConnect = null;
+        wire.OnSend = _ => throw new AmbiguousCommandOutcomeException(new IOException());
+        Assert.Equal(AmbiguousOutcomeAwaitingObservation, await recovery.VerifyAsync());
+        var pending = await recovery.Target.Snapshot(false);
+        Assert.Equal("Dispatched", pending.Operation!.Phase);
+        Assert.Null(pending.CompletedRestoreUid);
         wire.OnSend = null;
-        coordinator = new(new(new(f.Client), wire));
-        Assert.Equal(ExecutionStatus.Blocked, await Turn(Sentinel()));
-        Assert.Null((await f.Snapshot(false)).CompletedRestoreUid);
-        Assert.Equal(["replicaof 10.0.0.1", "rewrite", "rewrite"], wire.Sent);
-        Assert.Equal(Succeeded, await Turn(Sentinel()));
-        Assert.Equal("request", (await f.Snapshot(false)).CompletedRestoreUid);
+        if (restore) Assert.Equal(ExecutionStatus.Blocked, await recovery.VerifyAsync());
+        Assert.Equal(Succeeded, await recovery.VerifyAsync());
+        Assert.Equal(["replicaof 10.0.0.1", "rewrite", "rewrite", "rewrite"], wire.Sent);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CallerCancellationPropagatesAndLeavesDispatchFenced(bool restore, bool duringSend)
+    {
+        var recovery = new Recovery(restore);
+        await recovery.DispatchAsync();
+        using var caller = new CancellationTokenSource();
+        Task Cancel()
+        {
+            caller.Cancel();
+            throw new AmbiguousCommandOutcomeException(new OperationCanceledException(caller.Token));
+        }
+        if (duringSend) recovery.Wire.OnSend = _ => Cancel();
+        else recovery.Wire.OnConnect = Cancel;
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => recovery.VerifyAsync(caller.Token));
+        Assert.Equal(caller.Token, cancelled.CancellationToken);
+        Assert.Equal("Dispatched", (await recovery.Target.Snapshot(false)).Operation!.Phase);
+        Assert.Equal(duringSend ? ["replicaof 10.0.0.1", "rewrite", "rewrite"] : ["replicaof 10.0.0.1", "rewrite"],
+            recovery.Wire.Sent);
     }
 }

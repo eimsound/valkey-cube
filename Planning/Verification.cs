@@ -17,6 +17,8 @@ internal sealed partial class Planner
         // Let the matching barrier policy restrict planning to declarative role labels.
         if (op is { Kind: "BackupBarrier", RequestUid: { } uid } && policy.ActiveBackupBarrierUid == uid)
             return null;
+        // CRD timestamps are UTC. Never consult the host's local time zone.
+        var deadline = op.DeadlineAt is DateTime at ? new DateTimeOffset(at.Ticks, TimeSpan.Zero) : (DateTimeOffset?)null;
         if (health != TopologyHealthVerdict.Unknown &&
             (health != TopologyHealthVerdict.RecoveryRequired || op.Kind == "Recovery" &&
                 policy.DispatchedStep is EvictMemberPodStep or EnsureMemberStep or DeleteReplacedPvcStep) &&
@@ -31,13 +33,14 @@ internal sealed partial class Planner
                 TopologyHealth.Linked(replica.Live, leader.PodAddress))
             {
                 var attachment = SentinelAttachment(replica, leader);
-                if (attachment.StepId == op.CurrentStepId) return new PersistReplicaConfig(attachment);
+                // Late observations can prove convergence, but cannot authorize another write.
+                if (attachment.StepId == op.CurrentStepId)
+                    return deadline > now ? new PersistReplicaConfig(attachment) :
+                        new Blocked(VerificationTimedOut, "No time remaining to persist replica configuration. Do not replay");
             }
             if (Converged(op)) return null;
         }
 
-        // CRD timestamps are UTC. Never consult the host's local time zone.
-        var deadline = op.DeadlineAt is DateTime at ? new DateTimeOffset(at.Ticks, TimeSpan.Zero) : (DateTimeOffset?)null;
         if (deadline <= now)
             return new Blocked(VerificationTimedOut, "Deadline elapsed without proof of convergence. Do not replay");
         var retry = TimeSpan.FromSeconds(5);

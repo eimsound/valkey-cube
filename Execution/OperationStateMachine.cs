@@ -288,6 +288,8 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
             catch (Exception e) when (cursor.MutationStarted && (IsTransportFailure(e) || KubeErrorHelper.IsConflict(e)))
             {
                 // Never refresh the CAS token or clear the durable dispatch on a lost response.
+                // The wire client can wrap caller cancellation in an ambiguous transport error.
+                ct.ThrowIfCancellationRequested();
                 return ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
             }
             catch (Exception e) when (KubeErrorHelper.IsConflict(e)) { return ExecutionStatus.PreconditionFailed; }
