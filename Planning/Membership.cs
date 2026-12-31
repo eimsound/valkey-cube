@@ -16,7 +16,8 @@ internal sealed partial class Planner
         var retained = ct?.RetainedPvcs ?? st!.RetainedPvcs;
         nextMember = Math.Max(nextMember, all.Concat(retained).Select(m => m.MemberId + 1)
             .Concat(records.Select(m => m.MemberId + 1 ?? 0)).DefaultIfEmpty().Max());
-        zones = (placement.PreferredZones is { Count: > 0 } preferred ? preferred :
+        // Soft scheduling preferences don't exclude other observed failure domains.
+        zones = (placement.StrictZoneQuorum && placement.PreferredZones is { Count: > 0 } preferred ? preferred :
             core.Select(m => Known(m.Zone)).OfType<string>()).Distinct().Order(StringComparer.Ordinal).ToArray();
         if (cluster != null)
         {
@@ -27,7 +28,7 @@ internal sealed partial class Planner
             shards = ids.ToArray();
         }
 
-        var counts = zones.ToDictionary(z => z, _ => 0);
+        var groups = new List<(int? Shard, bool Fresh, ObservedMember[] Members, ObservedMember[] Candidates)>();
         foreach (int? shard in ct == null ? [null] : shards.Cast<int?>())
         {
             var group = core.Where(m => m.ShardId == shard).ToArray();
@@ -51,14 +52,30 @@ internal sealed partial class Planner
                         Wait("Awaiting canonical bootstrap primary");
                 elected = canonical.Name;
             }
-            if (fresh && elected == null)
-                elected = group.Where(m => m.Live?.Role == ObservedNodeRole.Primary)
-                    .OrderBy(m => Known(m.Zone) is { } zone && counts.TryGetValue(zone, out var n) ? n : int.MaxValue)
-                    .ThenBy(m => m.MemberId).FirstOrDefault()?.Name;
-            var selected = group.OrderByDescending(m => m.Name == elected)
+            var candidates = group.Where(m => elected != null
+                ? m.Name == elected : m.Live?.Role == ObservedNodeRole.Primary).ToArray();
+            if (elected != null && candidates.Length == 0) return Ambiguous("Primary outside core inventory");
+            groups.Add((shard, fresh, group, candidates));
+        }
+
+        // Count fixed owners and single-domain shards before assigning flexible, slotless shards.
+        // Keep membership and ID allocation in shard order regardless of the selection order.
+        var counts = zones.ToDictionary(z => z, _ => 0);
+        var primaries = new HashSet<string>(StringComparer.Ordinal);
+        int DomainCount(ObservedMember[] candidates) => candidates.Length <= 1 ? candidates.Length :
+            candidates.Select(m => Known(m.Zone)).OfType<string>().Distinct().Count();
+        foreach (var group in groups.OrderBy(g => DomainCount(g.Candidates)))
+        {
+            var primary = group.Candidates.MinBy(m =>
+                Known(m.Zone) is { } zone && counts.TryGetValue(zone, out var n) ? n : int.MaxValue);
+            if (primary == null) continue;
+            primaries.Add(primary.Name);
+            if (Known(primary.Zone) is { } z && counts.ContainsKey(z)) counts[z]++;
+        }
+        foreach (var (shard, fresh, group, _) in groups)
+        {
+            var selected = group.OrderByDescending(m => primaries.Contains(m.Name))
                 .ThenByDescending(m => m.PodPresence == ObjectPresence.Present).Take(replicas + 1).ToList();
-            if (elected != null && selected.All(m => m.Name != elected)) return Ambiguous("Primary outside core inventory");
-            if (Known(selected.FirstOrDefault()?.Zone) is { } z && counts.ContainsKey(z)) counts[z]++;
             for (int i = 0; i <= replicas; i++)
             {
                 var m = selected.ElementAtOrDefault(i);
