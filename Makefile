@@ -1,6 +1,6 @@
 # Image URL to use all building/pushing image targets
-IMG ?= ghcr.io/eimsound/valkey-cube:0.1.0-preview.2
-TOOL_IMG ?= ghcr.io/eimsound/valkey-tool:0.1.0-preview.2
+IMG ?= ghcr.io/eimsound/valkey-cube:0.1.0-preview.3
+TOOL_IMG ?= ghcr.io/eimsound/valkey-tool:0.1.0-preview.3
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 

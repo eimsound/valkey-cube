@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.0-preview.3 - 2026-12-31
+
+### Fixed
+
+- Topology inventory now ignores backup Job Pods, including those created by preview.2. New backup Jobs keep `valkey-cube.io/target-uid` only on the Job. Use `valkey-cube.io/backup-uid` to select a backup's Pods.
+- The operator can recreate a lost Cluster primary Pod on its original PVC after confirming the new primary owns the shard's slots and verifying the bound PVC's UID.
+- User and topology controllers coordinate ACL reload retries while Kubernetes projects Secret updates to members, reducing repeated reloads.
+
 ## 0.1.0-preview.2 - 2026-12-31
 
 ### Fixed
