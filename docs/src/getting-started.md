@@ -79,6 +79,8 @@ Run the sample commands from the repository root. Both samples require mutual TL
 
 In `config/samples/valkey_v1alpha1_valkeycluster.yaml`, replace `az-a`, `az-b` and `az-c` with three actual zone labels. The sample creates three shards with one core replica each.
 
+If nodes lack zone labels, replace the sample's entire `spec.placement` block with the [hostname example](topologies.md#nodes-without-zone-labels) before applying it.
+
 ```sh
 kubectl create secret generic prod-cluster-tls --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
 kubectl apply -f config/samples/valkey_v1alpha1_valkeycluster.yaml

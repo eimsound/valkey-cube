@@ -66,11 +66,28 @@ Operator 优先把新只读副本分配给只读副本最少的分片。`readRep
 
 每个成员的卷申领名为 `<pod>-pvc-<incarnation>`。用 `spec.storage.storageClassName` 指定存储类。`size` 默认为 `10Gi`，`accessMode` 默认为 `ReadWriteOncePod`，也可设为 `ReadWriteOnce`。减少成员数量前先检查[保留策略](operations.md)。
 
+### 没有可用区标签的节点
+
+生产环境应按实际故障域为节点打标签。若失去一个可用区后主节点仍能保持多数，请保留默认值 `strictZoneQuorum: true`。用 `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname` 检查标签。
+
+如果只有主机名标签，请用以下配置替换样例中的调度设置。省略 `preferredZones`，避免调度器用可用区名称匹配主机名。
+
+```yaml
+spec:
+  placement:
+    topologyKey: kubernetes.io/hostname
+    strictZoneQuorum: false
+```
+
+这样调度器会尽量将 Pod 分散到不同主机。若节点没有可用区标签且沿用默认的拓扑键，只要 `strictZoneQuorum` 为 `false` 且 `preferredZones` 为空或省略，拓扑在其他健康检查通过后仍可达到 `Ready`。Operator 不会自动改用主机名。这两种配置都无法保证失去一个可用区后仍有多数主节点存活。
+
 ## 配置管理
 
 `spec.persistence.appendOnly` 控制是否写入 AOF 文件，默认为 `true`。`appendFsync` 可选 `always`、`everysec` 或 `"no"`，默认 `everysec`。`saveSchedules` 的每一项包含秒数和变更次数，均为正整数，中间用一个空格分隔，例如 `"900 1"`。Operator 会先清空 RDB 保存计划再添加条目。列表为空或省略时，Valkey 会关闭 RDB 定时保存。
 
-Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。删除覆盖值后恢复表中的默认值。`slowlog` 与 `commandlog` 互为别名的参数只需设置其中一个。
+Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数和静态参数 `databases`。`databases` 的配置默认值为 `16`，修改静态参数会触发滚动升级。对于动态参数，Operator 用 `CONFIG GET` 读取当前值，通过 `CONFIG SET` 修正差异。除 `maxclients` 外，删除覆盖值后会恢复表中的默认值。`slowlog` 与 `commandlog` 互为别名的参数只需设置其中一个。
+
+只有显式设置 `spec.config.maxclients` 时，Operator 才管理连接数上限。若进程可打开的文件数上限（`nofile`）较低，Valkey 可能在启动时下调连接数上限。省略该字段可保留运行时的值。若需指定上限，请在每个数据 Pod 中检查 `CONFIG GET maxclients` 的结果和文件描述符上限，再在 `spec.config` 下填写带引号的值，例如 `maxclients: "512"`。请为内部文件和套接字留出余量，值过高可能导致 `CONFIG SET` 失败。
 
 | 数据节点动态参数 | 配置默认值 |
 | --- | --- |
@@ -78,7 +95,7 @@ Webhook 只允许在 `spec.config` 中用字符串设置下列数据节点参数
 | `maxmemory-policy` | `noeviction` |
 | `maxmemory-samples` | `5` |
 | `maxmemory-eviction-tenacity` | `10` |
-| `maxclients` | `10000` |
+| `maxclients` | 按需管理，Valkey 默认值为 `10000` |
 | `timeout` | `0` |
 | `tcp-keepalive` | `300` |
 | `hz` | `10` |
@@ -140,3 +157,5 @@ spec:
 ```
 
 候选副本须连续健康 300 秒，复制延迟有明确读数且不超过 1048576 字节，最近一次确认距今不超过 2 秒。故障转移后须等待 900 秒。若 3600 秒内发生两次计划外主节点切换，须等较早的一次移出统计窗口后才能回切。
+
+用 `spec.placement.failback.stabilizationSeconds`（30 至 86400 秒）调整连续健康时长，用 `cooldownSeconds`（60 至 86400 秒）调整上次故障转移后的冷却时间。两段时间可重叠。设置 `spec.placement.failback.enabled: false` 可关闭自动回切，保留原生故障转移。参见[配置更新成功后为何仍显示 Stabilizing](operations.md#stabilizing)。

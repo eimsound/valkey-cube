@@ -1,4 +1,6 @@
 {{- if .Values.manager.enabled }}
+{{- $webhook := and .Values.webhook.enabled .Values.certManager.enabled }}
+{{- $metricsCert := and .Values.certManager.enabled .Values.metrics.enabled .Values.metrics.useCertManager }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,8 +36,11 @@ spec:
 {{- toYaml . | nindent 10 }}
 {{- end }}
           - --metrics-bind-address={{ if .Values.metrics.enabled }}:{{ .Values.metrics.port }}{{ else }}0{{ end }}
-          - --webhook-port={{ if and .Values.webhook.enabled .Values.certManager.enabled }}{{ .Values.webhook.port }}{{ else }}-1{{ end }}
-{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+{{- if $metricsCert }}
+          - --metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs
+{{- end }}
+          - --webhook-port={{ if $webhook }}{{ .Values.webhook.port }}{{ else }}-1{{ end }}
+{{- if $webhook }}
           - "--webhook-cert-path=/tmp/k8s-webhook-server/serving-certs"
 {{- end }}
 {{- if .Values.manager.image.digest }}
@@ -48,7 +53,7 @@ spec:
         - containerPort: 8081
           name: health
           protocol: TCP
-{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+{{- if $webhook }}
         - containerPort: {{ .Values.webhook.port }}
           name: webhook-server
           protocol: TCP
@@ -78,11 +83,18 @@ spec:
         resources:
           {{- toYaml . | nindent 10 }}
 {{- end }}
+{{- if or $webhook $metricsCert }}
         volumeMounts:
-{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+{{- if $metricsCert }}
+        - mountPath: /tmp/k8s-metrics-server/metrics-certs
+          name: metrics-certs
+          readOnly: true
+{{- end }}
+{{- if $webhook }}
         - mountPath: /tmp/k8s-webhook-server/serving-certs
           name: webhook-certs
           readOnly: true
+{{- end }}
 {{- end }}
         imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
 {{- with .Values.manager.env }}
@@ -96,11 +108,18 @@ spec:
         env:
           {{- toYaml $env | nindent 10 }}
 {{- end }}
+{{- if or $webhook $metricsCert }}
       volumes:
-{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+{{- if $metricsCert }}
+      - name: metrics-certs
+        secret:
+          secretName: {{ include "valkey-cube.resourceName" (dict "suffix" "metrics-server-cert" "context" $) }}
+{{- end }}
+{{- if $webhook }}
       - name: webhook-certs
         secret:
           secretName: {{ include "valkey-cube.resourceName" (dict "suffix" "webhook-server-cert" "context" $) }}
+{{- end }}
 {{- end }}
       serviceAccountName: {{ include "valkey-cube.serviceAccountName" . }}
       terminationGracePeriodSeconds: 10

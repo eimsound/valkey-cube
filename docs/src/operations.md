@@ -13,9 +13,19 @@ Compare `status.observedGeneration` with `metadata.generation`. Read the reasons
 
 For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
 
+### Why a successful config change can still show Stabilizing
+
+A `ConfigSync` operation can succeed while `Ready` remains false. Check the condition message. `Stabilizing` with `Waiting for continuous target health` means the operator is evaluating a replica for automatic failback. A wait longer than 90 seconds is normal with the default 300-second health window. Verify the changed directive on each data member with `CONFIG GET` before retrying the update.
+
+The [failback settings](topologies.md#rolling-upgrades-and-failback) control this wait. A new primary, an unhealthy sample or a replica restart can restart the window. The manager keeps the history in memory. `Waiting for certificate reload` also uses `Stabilizing` and follows `spec.tls.autoReloadIntervalSeconds` (default 60) instead.
+
 ## Monitor the manager
 
 The default deployment exposes HTTPS `/metrics` on port 8443 through `valkey-cube-controller-manager-metrics-service` in `valkey-cube-system`. Grant the scraper `get` access to the non-resource URL `/metrics` with the `valkey-cube-metrics-reader` ClusterRole. The manager checks authentication and authorization. Its HTTP probes use `/healthz` and `/readyz` on 8081. Readiness also checks webhook startup when the server has handlers.
+
+By default the Helm chart uses the manager's own certificate for metrics. To serve a certificate for the metrics Service DNS names, set `metrics.useCertManager=true` with `metrics.enabled=true` and `certManager.enabled=true`. The chart creates the `metrics-certs` Certificate and mounts its `metrics-server-cert` Secret read-only at `/tmp/k8s-metrics-server/metrics-certs`, the directory passed to `--metrics-cert-path`. Both resource names carry the release prefix. Configure the scraper to trust the self-signed certificate. If you already reference the generated Secret in `manager.env`, enable this option when upgrading to keep the Certificate.
+
+The webhook uses a separate `serving-cert` Certificate. Disabling `webhook.enabled` leaves the metrics choice intact. Disabling `certManager.enabled` disables validating webhooks and restores the manager's own certificate for enabled metrics.
 
 | Metric | Meaning |
 | --- | --- |

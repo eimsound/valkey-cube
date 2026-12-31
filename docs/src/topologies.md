@@ -66,11 +66,28 @@ Use `placement.nodeSelector`, `tolerations` and `priorityClassName` to control s
 
 Each member gets a claim named `<pod>-pvc-<incarnation>`. Set `spec.storage.storageClassName` to select a StorageClass. `size` defaults to `10Gi` and `accessMode` defaults to `ReadWriteOncePod`. The other supported mode is `ReadWriteOnce`. Check [retention policies](operations.md) before reducing member counts.
 
+### Nodes without zone labels
+
+For production, label nodes with their real failure domains and keep `strictZoneQuorum: true` (the default) where the primary distribution can survive a zone loss. Check the available labels with `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname`.
+
+If only host labels are available, replace the sample's placement settings with the following. Omit `preferredZones` so the scheduler does not look for zone names in the hostname label.
+
+```yaml
+spec:
+  placement:
+    topologyKey: kubernetes.io/hostname
+    strictZoneQuorum: false
+```
+
+This requests best-effort spreading across hosts. If you leave the default topology key on unlabeled nodes, an otherwise healthy topology can still reach `Ready` when `strictZoneQuorum` is false and `preferredZones` is absent or empty. The operator does not automatically switch to hostname. Neither configuration guarantees that a quorum survives a zone loss.
+
 ## Managed configuration
 
 Use `spec.persistence.appendOnly` for the append-only file. It defaults to `true`. `appendFsync` accepts `always`, `everysec` or `"no"` and defaults to `everysec`. Each `saveSchedules` entry specifies seconds and a change count, such as `"900 1"`. Separate the two positive integers with one space. The operator clears the RDB save schedule before adding entries. An empty or omitted list disables scheduled saves.
 
-The webhook accepts string values in `spec.config` for the data directives below. The only static data directive is `databases` with schema default `16`. Changes to static directives trigger a rolling upgrade. For dynamic directives the operator compares `CONFIG GET` with the requested value and corrects differences with `CONFIG SET`. Removing an override restores the schema default. Use only one spelling of each `slowlog` or `commandlog` alias pair.
+The webhook accepts string values in `spec.config` for the data directives below. The only static data directive is `databases` with schema default `16`. Changes to static directives trigger a rolling upgrade. For dynamic directives the operator compares `CONFIG GET` with the requested value and corrects differences with `CONFIG SET`. Removing an override restores the schema default except for `maxclients`. Use only one spelling of each `slowlog` or `commandlog` alias pair.
+
+`maxclients` is opt-in. A low open-file limit (`nofile`) can cause Valkey to lower its client limit at startup. Omit `spec.config.maxclients` to accept the runtime value. To enforce a limit, check `CONFIG GET maxclients` and the file descriptor limit on each data Pod. Set a quoted value such as `maxclients: "512"` under `spec.config`, leaving room for internal files and sockets. Valkey can reject a higher value during `CONFIG SET`.
 
 | Dynamic data directive | Schema default |
 | --- | --- |
@@ -78,7 +95,7 @@ The webhook accepts string values in `spec.config` for the data directives below
 | `maxmemory-policy` | `noeviction` |
 | `maxmemory-samples` | `5` |
 | `maxmemory-eviction-tenacity` | `10` |
-| `maxclients` | `10000` |
+| `maxclients` | Opt-in, Valkey default `10000` |
 | `timeout` | `0` |
 | `tcp-keepalive` | `300` |
 | `hz` | `10` |
@@ -140,3 +157,5 @@ spec:
 ```
 
 The candidate needs 300 seconds of continuous health, known replication lag within the byte limit and an acknowledgement within 2 seconds. The operator waits 900 seconds after a failover. Two unplanned primary changes within 3600 seconds block failback until the older change leaves the window.
+
+Tune `spec.placement.failback.stabilizationSeconds` (30–86400) for the continuous health window and `cooldownSeconds` (60–86400) for the time since the last failover. The two intervals can overlap. Set `spec.placement.failback.enabled: false` to skip automatic failback while retaining native failover. See [why failback can delay readiness after a dynamic configuration update](operations.md#why-a-successful-config-change-can-still-show-stabilizing).

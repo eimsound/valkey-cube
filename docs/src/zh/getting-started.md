@@ -79,6 +79,8 @@ kubectl api-resources --api-group=valkey.valkey-cube.io
 
 在 `config/samples/valkey_v1alpha1_valkeycluster.yaml` 中，将 `az-a`、`az-b` 和 `az-c` 替换为实际的 3 个可用区标签值。示例创建 3 个分片，每个分片有 1 个核心副本。
 
+若节点没有可用区标签，请先用[按主机分散 Pod 的示例](topologies.md)替换样例中整个 `spec.placement` 配置块。
+
 ```sh
 kubectl create secret generic prod-cluster-tls --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
 kubectl apply -f config/samples/valkey_v1alpha1_valkeycluster.yaml

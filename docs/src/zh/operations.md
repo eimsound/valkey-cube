@@ -13,9 +13,19 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。两种拓扑都通过 `status.readyReadReplicas` 报告已就绪的只读副本数。
 
+### 配置更新成功后为何仍显示 Stabilizing
+
+即使 `ConfigSync` 操作成功，`Ready` 也可能仍为 `False`。请查看状态条件的消息。若原因为 `Stabilizing` 且消息为 `Waiting for continuous target health`，说明 Operator 正在观察候选副本，判断能否自动回切。默认要求连续健康 300 秒，因此等待超过 90 秒也属正常。重试前先在每个数据节点上用 `CONFIG GET` 核对修改的参数。
+
+等待时长由[回切配置](topologies.md)控制。主节点切换、健康检查失败或副本重启都可能使观察时间重新计算。管理器只在内存中保存观察记录。若同样显示 `Stabilizing`，但消息为 `Waiting for certificate reload`，则等待时间由 `spec.tls.autoReloadIntervalSeconds` 控制，默认为 60 秒。
+
 ## 监控管理器
 
 默认部署通过 `valkey-cube-system` 命名空间中的 `valkey-cube-controller-manager-metrics-service` 提供 HTTPS 指标接口，端口为 8443，路径为 `/metrics`。管理器会检查身份和权限。可将 `valkey-cube-metrics-reader` 集群角色绑定到采集账号，授予对非资源路径 `/metrics` 的 `get` 权限。HTTP 存活探针和就绪探针使用 8081 端口的 `/healthz` 和 `/readyz`。注册 Webhook 后，就绪探针还会检查 Webhook 服务是否已启动。
+
+Helm Chart 默认使用管理器自行生成的指标证书。若需为指标 Service 的 DNS 名称签发证书，请在 `metrics.enabled=true` 和 `certManager.enabled=true` 时设置 `metrics.useCertManager=true`。Chart 会创建 `metrics-certs` 证书，将对应的 `metrics-server-cert` Secret 以只读方式挂载到 `/tmp/k8s-metrics-server/metrics-certs`，并通过 `--metrics-cert-path` 指定此目录。两个资源名均带有 Helm 发布名前缀。请配置采集端信任该自签名证书。如果已在 `manager.env` 中引用该 Secret，请在升级时启用此选项以保留证书。
+
+Webhook 单独使用 `serving-cert` 证书。关闭 `webhook.enabled` 不影响指标证书。关闭 `certManager.enabled` 会禁用验证 Webhook，已启用的指标接口则改用管理器自行生成的证书。
 
 | 指标 | 含义 |
 | --- | --- |
