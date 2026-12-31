@@ -11,7 +11,7 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 Compare `status.observedGeneration` with `metadata.generation`. Read the reasons and messages under `status.conditions`. For an active operation, check `status.operation.kind`, `phase`, `currentStepId` and `message`. A passing TCP probe tells you the Pod accepts connections. Check topology status for missing primaries or unassigned slots.
 
-For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
+For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. To see how many readers are ready, check `status.readyReaders` for Cluster and `status.readyReadReplicas` for Sentinel.
 
 If `Ready=False`, check both Services. `ReadServiceAvailable=True` covers only the current read Service. If `Progressing` reports `AwaitingReadEndpoint`, compare the read selector with the intended pool. A reader count of zero is normal when core replicas serve reads. [Topology readiness](scaling.md#service-handoff-and-readiness) also requires a verified endpoint on the Cluster client Service or Sentinel primary Service.
 
