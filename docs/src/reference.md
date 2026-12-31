@@ -23,7 +23,7 @@ The table lists binary defaults. The [default deployment](getting-started.md) en
 | `--webhook-cert-key` | `tls.key` | Webhook key file |
 | `--webhook-client-ca-name` | Unset | Verify clients with this CA file in the certificate directory |
 | `--webhook-drain-delay` | `0` | Keep serving during shutdown, for example `500ms`, `5s`, `1m` or `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/valkey-cube/valkey-tool:0.1.0` | Select the backup and restore image |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1` | Select the backup and restore image |
 | `--backup-job-ttl-seconds` | Unset | Set a nonnegative lifetime for finished backup Jobs |
 
 ## valkey-tool
@@ -76,13 +76,13 @@ Provide a nonempty prefix for the backup directory. The default region is `us-ea
 
 ## Build from source
 
-Install the .NET 11 SDK, Make and Docker. The build uses `Cubebuilder.KubeMachinery`, `Cubebuilder.ControllerRuntime` and `Cubebuilder.ControllerTools.Cli` at version `0.1.0-preview.1` directly from NuGet.org. You can build without a local NuGet feed. Run these commands at the repository root and replace the registry names with your own.
+Install the .NET 11 SDK, Make and Docker. The build uses `Cubebuilder.KubeMachinery`, `Cubebuilder.ControllerRuntime` and `Cubebuilder.ControllerTools.Cli` at version `0.1.0-preview.1` directly from NuGet.org. You can build without a local NuGet feed. Run these commands at the repository root. To push your own build, replace `ghcr.io/eimsound` in both image names with a registry and namespace you can push to.
 
 ```sh
 make build
 make test
-export IMG=registry.example.org/valkey-cube:0.1.0
-export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.1
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

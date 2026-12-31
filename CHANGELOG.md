@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0-preview.1 - 2026-12-31
+
 ### Added
 
 - The operator defines six namespaced resources under `valkey.valkey-cube.io/v1alpha1`. [Samples](config/samples/) cover `ValkeyCluster`, `ValkeySentinel`, `ValkeyUser`, `ValkeyBackup`, `ValkeyScheduledBackup` and `ValkeyRestore`.

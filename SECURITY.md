@@ -2,7 +2,7 @@
 
 ## Project status
 
-valkey-cube is in pre-release development. The project has no tagged releases yet. Identify the affected commit or image digest in your report. If you tested `main`, include the result.
+valkey-cube is in pre-release development, starting with `v0.1.0-preview.1`. Identify the affected version tag, commit or image digest in your report. If you tested `main`, include the result.
 
 ## Report a vulnerability privately
 

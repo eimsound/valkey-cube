@@ -2,9 +2,9 @@
 
 ## Prepare Kubernetes
 
-Run the deployment commands at the repository root. Use one application namespace for the topology, Secrets and user. The examples use the current namespace.
+Use one application namespace for the topology, Secrets and user. The examples use the current namespace.
 
-- Install `kubectl` and Kustomize. Use a Kubernetes account that can install custom resource definitions, cluster roles and validating webhooks. Install cert-manager before applying `config/default`. It issues the webhook certificate even if you supply your own Valkey certificate.
+- Install `kubectl`. Use a Kubernetes account that can install custom resource definitions, cluster roles and validating webhooks. Install cert-manager before installing the operator. It issues the webhook certificate even if you supply your own Valkey certificate.
 - Provide a default StorageClass with a CSI driver that supports `ReadWriteOncePod`. Each sample requests six `10Gi` volumes. Check available capacity in each zone.
 - Allow TCP traffic between data Pods on 6379 and Cluster bus traffic on 16379. Sentinel voters use 26379. Allow the manager to reach data Pods and voters. Cluster clients must reach the addresses in slot redirects.
 
@@ -15,23 +15,47 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 ## Install the operator and CRDs
 
-Set both image names to tags your cluster can pull. [Build and push the images](reference.md) if needed. The default overlay includes all six CRDs, permissions, the manager Deployment and the admission webhook. Kustomize records the manager image in `config/manager/kustomization.yaml`.
+Choose one of the following methods. Both install all six CRDs, permissions, the manager Deployment and the admission webhook.
+
+### Use the GitHub Release manifest
+
+Apply the pre-built manifest for `v0.1.0-preview.1`.
 
 ```sh
-export IMG=registry.example.org/valkey-cube:0.1.0
-export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
+```
+
+### Deploy with Kustomize from the repository
+
+Install Kustomize and run these commands at the repository root to use the GHCR images. If you mirror the images or [build and push your own](reference.md#build-from-source), replace `ghcr.io/eimsound` in both image names with your registry and namespace. Kustomize writes the manager image to `config/manager/kustomization.yaml`.
+
+```sh
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.1
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
+```
+
+For a source build, you can replace the two Kustomize commands with `make deploy IMG="$IMG"` to regenerate manifests and apply the full overlay. `make install` installs only the CRDs.
+
+### Check the deployment
+
+Skip this command if you use the default GHCR image for backup and restore. For a different tool image, set `TOOL_IMG` to its full image name and override `VALKEY_TOOL_IMAGE` on the Deployment.
+
+```sh
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
+```
+
+After either installation, wait for the manager and check the registered resources.
+
+```sh
 kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
 kubectl api-resources --api-group=valkey.valkey-cube.io
 ```
 
-If you use the source build, `make install` installs the CRDs alone. `make deploy IMG="$IMG"` regenerates manifests and applies the full overlay. Set `VALKEY_TOOL_IMAGE` on the Deployment after deployment.
-
 ## Create one topology
 
-Both samples require mutual TLS. Prepare `ca.crt`, `tls.crt` and `tls.key` for the chosen target. Check the [certificate names](security.md) before creating the Secret. You can replace `secretName` in the sample with `issuerRef` to let cert-manager issue the certificate. In that case, skip the Secret command.
+Run the sample commands from the repository root. Both samples require mutual TLS. Prepare `ca.crt`, `tls.crt` and `tls.key` for the chosen target. Check the [certificate names](security.md) before creating the Secret. You can replace `secretName` in the sample with `issuerRef` to let cert-manager issue the certificate. In that case, skip the Secret command.
 
 ### Cluster
 

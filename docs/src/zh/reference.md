@@ -23,7 +23,7 @@
 | `--webhook-cert-key` | `tls.key` | Webhook 私钥文件 |
 | `--webhook-client-ca-name` | 未设置 | 使用证书目录中的 CA 文件验证客户端 |
 | `--webhook-drain-delay` | `0` | 关闭时继续提供服务的时长，例如 `500ms`、`5s`、`1m` 或 `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` 或 `ghcr.io/valkey-cube/valkey-tool:0.1.0` | 指定备份和恢复镜像 |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` 或 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1` | 指定备份和恢复镜像 |
 | `--backup-job-ttl-seconds` | 未设置 | 已结束备份 Job 的保留秒数，须为非负整数 |
 
 ## valkey-tool
@@ -76,13 +76,13 @@ valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
 
 ## 从源码构建
 
-安装 .NET 11 SDK、Make 和 Docker。构建时直接从 NuGet.org 获取 `Cubebuilder.KubeMachinery`、`Cubebuilder.ControllerRuntime` 和 `Cubebuilder.ControllerTools.Cli`，版本均为 `0.1.0-preview.1`，无须配置本地 NuGet 源。在仓库根目录运行下列命令，先将镜像仓库地址替换为实际地址。
+安装 .NET 11 SDK、Make 和 Docker。构建时直接从 NuGet.org 获取 `Cubebuilder.KubeMachinery`、`Cubebuilder.ControllerRuntime` 和 `Cubebuilder.ControllerTools.Cli`，版本均为 `0.1.0-preview.1`，无须配置本地 NuGet 源。在仓库根目录运行下列命令。要推送自行构建的镜像，请先将两个镜像名称中的 `ghcr.io/eimsound` 替换为你有推送权限的镜像仓库地址和命名空间。
 
 ```sh
 make build
 make test
-export IMG=registry.example.org/valkey-cube:0.1.0
-export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.1
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

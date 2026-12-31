@@ -35,24 +35,24 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 ### Deploy the operator
 
-Run these commands at the repository root with the .NET 11 SDK, GNU Make, Docker, `kubectl` and `kustomize`. Install cert-manager for the [default overlay](config/default/kustomization.yaml) and use a Kubernetes account that can install CRDs, cluster roles and webhooks.
-
-Replace the example registry with one you can push to and your cluster can pull from. `make deploy` writes the manager image tag to [config/manager/kustomization.yaml](config/manager/kustomization.yaml) and installs all six CRDs with the operator. Set the tool image on the Deployment for backup and restore.
+Install `kubectl` and cert-manager. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Apply the pre-built manifest from the `v0.1.0-preview.1` GitHub Release to install the operator and all six CRDs.
 
 ```sh
-export IMG=registry.example.org/valkey-cube:0.1.0
-export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
-make docker-build-all
-docker push "$IMG"
-docker push "$TOOL_IMG"
-make deploy IMG="$IMG"
-kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
 kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
 ```
 
+Alternatively, deploy the [default overlay](config/default/kustomization.yaml) from the repository root with the .NET 11 SDK, GNU Make and Kustomize.
+
+```sh
+make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+```
+
+The manager uses `ghcr.io/eimsound/valkey-tool:0.1.0-preview.1` for backup and restore. To [build and push your own images](docs/src/reference.md#build-from-source), replace `ghcr.io/eimsound` with your registry and namespace in both image names. [Set `VALKEY_TOOL_IMAGE` on the Deployment](docs/src/getting-started.md#install-the-operator-and-crds) only if you use a different tool image.
+
 ### Create a Cluster and grant read access
 
-The [Cluster sample](config/samples/valkey_v1alpha1_valkeycluster.yaml) creates three shards with one replica each. Replace `az-a`, `az-b` and `az-c` with your nodes' `topology.kubernetes.io/zone` values. The default StorageClass must support six `10Gi` volumes with `ReadWriteOncePod`.
+Run the sample commands from the repository root. The [Cluster sample](config/samples/valkey_v1alpha1_valkeycluster.yaml) creates three shards with one replica each. Replace `az-a`, `az-b` and `az-c` with your nodes' `topology.kubernetes.io/zone` values. The default StorageClass must support six `10Gi` volumes with `ReadWriteOncePod`.
 
 Use the same application namespace for both samples and their Secrets. The Cluster sample requires mTLS. Prepare [a certificate for the Pod and Service names](docs/src/security.md#check-subject-alternative-names) with both server and client authentication.
 

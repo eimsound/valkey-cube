@@ -2,9 +2,9 @@
 
 ## 准备 Kubernetes 环境
 
-在仓库根目录运行部署命令。以下示例在当前命名空间中创建拓扑、Secret 和用户。
+以下示例在当前命名空间中创建拓扑、Secret 和用户。
 
-- 安装 `kubectl` 和 Kustomize。Kubernetes 账号须有权安装自定义资源定义、集群角色和验证 Webhook。应用 `config/default` 前先安装 cert-manager。即使自行提供 Valkey 证书，Webhook 仍需 cert-manager 签发证书。
+- 安装 `kubectl`。Kubernetes 账号须有权安装自定义资源定义、集群角色和验证 Webhook。安装 Operator 前先安装 cert-manager。即使自行提供 Valkey 证书，Webhook 仍需 cert-manager 签发证书。
 - 默认 StorageClass 的 CSI 驱动须支持 `ReadWriteOncePod`。每个拓扑示例都会申请 6 个 `10Gi` 的卷。请检查各可用区的剩余容量。
 - 放行数据 Pod 之间的 TCP 6379 端口和 Cluster 总线的 16379 端口。Sentinel 投票节点使用 26379 端口。管理器须能连接数据 Pod 和投票节点，Cluster 客户端还须能访问槽重定向返回的地址。
 
@@ -15,23 +15,47 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 ## 安装 Operator 和 CRD
 
-将两个镜像地址改为集群能拉取的版本。需要自行构建时，请参阅[构建和推送镜像](reference.md)。默认配置包含 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。Kustomize 会把管理器镜像写入 `config/manager/kustomization.yaml`。
+以下两种方式均会安装 6 个 CRD、访问权限、管理器 Deployment 和准入 Webhook。任选一种即可。
+
+### 使用 GitHub Release 清单
+
+直接应用 `v0.1.0-preview.1` 的预构建清单。
 
 ```sh
-export IMG=registry.example.org/valkey-cube:0.1.0
-export TOOL_IMG=registry.example.org/valkey-tool:0.1.0
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.1/install.yaml
+```
+
+### 使用 Kustomize 部署仓库中的清单
+
+安装 Kustomize，在仓库根目录运行以下命令。默认使用 GHCR 上的镜像。如果将镜像同步到其他仓库或[自行构建并推送镜像](reference.md)，请将两个镜像名称中的 `ghcr.io/eimsound` 替换为自己的镜像仓库地址和命名空间。Kustomize 会把管理器镜像写入 `config/manager/kustomization.yaml`。
+
+```sh
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.1
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.1
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
+```
+
+使用源码构建时，也可以用 `make deploy IMG="$IMG"` 代替上面的两条 Kustomize 命令，重新生成清单并应用完整配置。`make install` 仅安装 CRD。
+
+### 检查部署
+
+如果备份和恢复使用默认的 GHCR 镜像，请跳过这条命令。如果使用其他工具镜像，请将 `TOOL_IMG` 设为实际镜像地址，并在 Deployment 上设置 `VALKEY_TOOL_IMAGE`。
+
+```sh
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
+```
+
+无论采用哪种安装方式，都请等待管理器就绪并检查已注册的资源。
+
+```sh
 kubectl -n valkey-cube-system rollout status deployment/valkey-cube-controller-manager
 kubectl api-resources --api-group=valkey.valkey-cube.io
 ```
 
-使用源码构建时，`make install` 可单独安装 CRD。`make deploy IMG="$IMG"` 会重新生成清单并应用完整配置。部署后在 Deployment 上设置 `VALKEY_TOOL_IMAGE`。
-
 ## 创建一个拓扑
 
-两个示例都启用双向 TLS。请为所选实例准备 `ca.crt`、`tls.crt` 和 `tls.key`，并在创建 Secret 前核对[证书中的域名](security.md)。也可以把示例中的 `secretName` 换成 `issuerRef`，交由 cert-manager 签发证书，此时跳过创建 Secret 的命令。
+请在仓库根目录运行示例命令。两个示例都启用双向 TLS。请为所选实例准备 `ca.crt`、`tls.crt` 和 `tls.key`，并在创建 Secret 前核对[证书中的域名](security.md)。也可以把示例中的 `secretName` 换成 `issuerRef`，交由 cert-manager 签发证书，此时跳过创建 Secret 的命令。
 
 ### Cluster
 
