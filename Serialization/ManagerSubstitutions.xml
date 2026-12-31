@@ -1,0 +1,16 @@
+<linker>
+  <assembly fullname="KubeMachinery">
+    <!-- KubeMachinery 0.1.0-preview.1 registers every built-in apply type from this
+         initializer. OperatorJsonContext supplies the manager's subset instead.
+         The managed-fields decoder also references the full resolver as a fallback
+         for unregistered types, so removing registration alone does not trim it.
+         Recheck both signatures on dependency upgrades and register any new apply
+         roots in OperatorJsonContext. The read/watch serializer is independent. -->
+    <type fullname="KubeMachinery.Apply.Builtins.BuiltinApply">
+      <method signature="System.Void .cctor()" body="stub" />
+    </type>
+    <type fullname="KubeMachinery.Apply.Builtins.BuiltinApplyJsonContext">
+      <method signature="System.Text.Json.Serialization.Metadata.JsonTypeInfo global::System.Text.Json.Serialization.Metadata.IJsonTypeInfoResolver.GetTypeInfo(System.Type,System.Text.Json.JsonSerializerOptions)" body="remove" />
+    </type>
+  </assembly>
+</linker>
