@@ -22,7 +22,8 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         if (readers.Length != spec.ReadReplicas) health.Degrade("Reader count differs from spec");
         var core = members.Where(m => m.Tier == MemberTier.Core).ToLookup(m => m.ShardId);
         var shards = new List<ObservedClusterShard>();
-        var prior = !TopologyHealth.Initial(status);
+        var bootstrap = TopologyHealth.Bootstrap(status);
+        var prior = bootstrap == BootstrapState.Inactive;
         var ownerIds = new HashSet<string>();
         var recordedPrimaries = status?.Members?.Where(m => m.ObservedRole == "Primary" && m.Tier == "Core")
             .Select(m => m.Name).ToHashSet() ?? [];
@@ -85,8 +86,8 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var outage = reachable == 0 || reachable * 2 < expected;
         var allocated = ledger.Assigned > 0 || pass.Evidence.Values.Any(v => v.Cluster?.Info.SlotsAssigned > 0);
         var fresh = !prior && !allocated && ledger.Conflicts.Count == 0 && ledger.Migrations.Count == 0 &&
-            orphans.Count == 0 && (reachable > 0 || status?.Phase != null ||
-                members.Count == 0 || members.Any(m => !m.PodReady));
+            orphans.Count == 0 && (reachable > 0 || bootstrap == BootstrapState.Started ||
+                !members.Any(m => m.Tier == MemberTier.Core && m.PodReady));
         if (outage && !fresh)
             health.Unknown("Insufficient cluster probes");
         if (prior && !allocated) health.Unknown("Previously initialized cluster has no observed slots");

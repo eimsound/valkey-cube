@@ -20,9 +20,21 @@ internal sealed partial class TopologyReconciler<T>
     private static TopologyHealthVerdict Health(ExecutionSnapshot snapshot) =>
         snapshot.Cluster?.Health ?? snapshot.Sentinel!.Health;
 
-    private static bool Initial(T resource) => resource is ValkeyCluster cluster
-        ? TopologyHealth.Initial(cluster.Status)
-        : TopologyHealth.Initial(((ValkeySentinel)(object)resource).Status);
+    private static BootstrapState Bootstrap(T resource, ExecutionSnapshot? snapshot)
+    {
+        var previous = resource is ValkeyCluster cluster
+            ? TopologyHealth.Bootstrap(cluster.Status)
+            : TopologyHealth.Bootstrap(((ValkeySentinel)(object)resource).Status);
+        if (snapshot == null || previous == BootstrapState.Inactive) return previous;
+
+        // Coverage or consensus ends bootstrap even if another check blocks Ready.
+        // Only a fresh observation can start it. An outage can interrupt existing work.
+        if (snapshot.Cluster?.AssignedSlotCount == 16384 ||
+            snapshot.Sentinel?.ConsensusPrimaryMember is Observation<string>.Known)
+            return BootstrapState.Inactive;
+        return previous == BootstrapState.Started || Health(snapshot) == TopologyHealthVerdict.Unbootstrapped
+            ? BootstrapState.Started : BootstrapState.Inactive;
+    }
 
     private async Task<ExecutionSnapshot> ObserveAsync(T resource, CancellationToken ct)
     {
@@ -91,7 +103,7 @@ internal sealed partial class TopologyReconciler<T>
     }
 
     private List<ConditionApplyConfiguration> Conditions(V1ObjectMeta meta, List<V1Condition> previous,
-        string phase, string reason, string message, List<string> warnings, bool initial)
+        string phase, string reason, string message, List<string> warnings, BootstrapState bootstrap)
     {
         var now = Now.UtcDateTime;
         ConditionApplyConfiguration Condition(string type, bool value, string why, string detail)
@@ -139,9 +151,13 @@ internal sealed partial class TopologyReconciler<T>
             phase switch
             {
                 "Bootstrapping" => Condition("Bootstrapping", true, "Initializing", $"Initial setup is in progress. {message}"),
-                "Paused" when initial => Condition("Bootstrapping", true, "BootstrapPaused", "Initial topology setup is paused"),
-                "Degraded" when initial => Condition("Bootstrapping", true, "BootstrapBlocked", $"Initial setup is blocked. {message}"),
-                "Ready" or "Progressing" or "Paused" or "Degraded" =>
+                "Paused" when bootstrap == BootstrapState.Started =>
+                    Condition("Bootstrapping", true, "BootstrapPaused", "Initial topology setup is paused"),
+                "Degraded" when bootstrap == BootstrapState.Pending =>
+                    Condition("Bootstrapping", true, TopologyHealth.AwaitingInitialObservation, $"Initial observation is blocked. {message}"),
+                "Degraded" when bootstrap == BootstrapState.Started =>
+                    Condition("Bootstrapping", true, "BootstrapBlocked", $"Initial setup is blocked. {message}"),
+                "Ready" or "Progressing" =>
                     Condition("Bootstrapping", false, "BootstrapComplete", "Initial topology setup is complete"),
                 _ => Condition("Bootstrapping", false, "NotBootstrapping", "Initial topology setup is inactive")
             }
@@ -155,13 +171,9 @@ internal sealed partial class TopologyReconciler<T>
         var cs = (resource as ValkeyCluster)?.Status;
         var ss = (resource as ValkeySentinel)?.Status;
         var meta = resource.Metadata;
-        // Full slot coverage or primary consensus can precede Ready (for example,
-        // when a placement check fails). Use this observation on the first such pass.
-        bool initial = snapshot?.Cluster is { AssignedSlotCount: > 0 } cluster
-            ? TopologyHealth.ResumingSlotAssignment(cs, cluster)
-            : Initial(resource) && snapshot?.Sentinel?.ConsensusPrimaryMember is not Observation<string>.Known;
-        if (phase == "Bootstrapping" && !initial) phase = "Progressing";
-        var conditions = Conditions(meta, cs?.Conditions ?? ss?.Conditions ?? [], phase, reason, message, warnings, initial);
+        var bootstrap = Bootstrap(resource, snapshot);
+        if (phase == "Progressing" && bootstrap == BootstrapState.Started) phase = "Bootstrapping";
+        var conditions = Conditions(meta, cs?.Conditions ?? ss?.Conditions ?? [], phase, reason, message, warnings, bootstrap);
         var members = Records(snapshot, plan, cs?.Members ?? ss?.Members ?? []);
         var inventory = snapshot?.Members.Values.ToArray() ?? [];
         var known = inventory.Concat(snapshot?.Cluster?.RetainedPvcs ?? snapshot?.Sentinel?.RetainedPvcs ?? []).ToArray();

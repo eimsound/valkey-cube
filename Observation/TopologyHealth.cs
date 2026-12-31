@@ -5,6 +5,8 @@ using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Observation;
 
+internal enum BootstrapState { Inactive, Pending, Started }
+
 internal sealed class TopologyHealth
 {
     private readonly SortedSet<string> reasons = new(StringComparer.Ordinal);
@@ -24,34 +26,35 @@ internal sealed class TopologyHealth
         return reasons.Count > 0 ? TopologyHealthVerdict.Degraded : TopologyHealthVerdict.Healthy;
     }
 
-    // A pause or failure can interrupt first setup. Only carry the marker across
-    // those phases, and never let it override evidence of an initialized topology.
-    private static bool InitialPhase(string? phase, List<V1Condition>? conditions, bool requireMarker = false)
+    // A credential error can block the first observation. Keep setup pending
+    // without treating that condition as evidence that we started assigning slots.
+    internal const string AwaitingInitialObservation = "AwaitingInitialObservation";
+
+    private static BootstrapState Bootstrap(string? phase, List<V1Condition>? conditions, bool requireMarker = false)
     {
         var marker = conditions?.FirstOrDefault(c => c.Type == "Bootstrapping");
+        if (marker == null ? requireMarker : marker.Status != "True")
+            return BootstrapState.Inactive;
         return phase switch
         {
-            "Paused" or "Degraded" => marker?.Status == "True",
-            null or "Pending" or "Bootstrapping" => marker == null ? !requireMarker : marker.Status == "True",
-            _ => false
+            null or "Pending" => BootstrapState.Pending,
+            "Bootstrapping" => BootstrapState.Started,
+            "Degraded" when marker?.Reason == AwaitingInitialObservation => BootstrapState.Pending,
+            "Paused" or "Degraded" when marker != null => BootstrapState.Started,
+            _ => BootstrapState.Inactive
         };
     }
 
-    internal static bool Initial(ValkeyClusterStatus? status) =>
-        status?.CompletedRestoreUid == null && status?.ReadyShards is not > 0 &&
-        (status?.Phase != null || status?.CurrentShards is not > 0) &&
-        InitialPhase(status?.Phase, status?.Conditions);
-
-    // A gap alone is not evidence that we started assigning these slots.
-    internal static bool ResumingSlotAssignment(ValkeyClusterStatus? status, ObservedClusterTopology observed) =>
-        observed.AssignedSlotCount is > 0 and < 16384 &&
-        status?.Phase is "Bootstrapping" or "Paused" or "Degraded" && Initial(status);
+    internal static BootstrapState Bootstrap(ValkeyClusterStatus? status) =>
+        status?.CompletedRestoreUid != null || status?.ReadyShards > 0 ||
+        status?.Phase == null && status?.CurrentShards > 0
+            ? BootstrapState.Inactive : Bootstrap(status?.Phase, status?.Conditions);
 
     // Pod readiness can precede the first consensus. Without an explicit
     // marker, keep treating previously ready voters as established.
-    internal static bool Initial(ValkeySentinelStatus? status) =>
-        status?.CompletedRestoreUid == null && status?.CurrentPrimary == null &&
-        InitialPhase(status?.Phase, status?.Conditions, requireMarker: status?.ReadySentinels > 0);
+    internal static BootstrapState Bootstrap(ValkeySentinelStatus? status) =>
+        status?.CompletedRestoreUid != null || status?.CurrentPrimary != null
+            ? BootstrapState.Inactive : Bootstrap(status?.Phase, status?.Conditions, requireMarker: status?.ReadySentinels > 0);
 
     // Shard IDs are monotonic identities, independent of the current number of shards.
     internal static int[] ActiveShardIds(IEnumerable<ObservedMember> core, IReadOnlyList<ValkeyMemberRecord> records,

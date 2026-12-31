@@ -108,11 +108,21 @@ public class BootstrapTests
         Assert.IsType<PlanDecision.NoOp>(Decide(ready));
     }
 
-    [Fact]
-    public void FirstConsensusCanElectANoncanonicalPrimary()
+    [Theory]
+    [InlineData("Bootstrapping")]
+    [InlineData("Paused")]
+    [InlineData("Degraded")]
+    public void FirstConsensusHonorsElectedPrimaryAndWaitsForHealthyVoters(string phase)
     {
-        var status = new ValkeySentinelStatus { Phase = "Bootstrapping", ReadySentinels = 1,
-            Conditions = [new() { Type = "Bootstrapping", Status = "True" }] };
+        var status = new ValkeySentinelStatus
+        {
+            Phase = phase,
+            ReadySentinels = 1,
+            Conditions = [new() { Type = "Bootstrapping", Status = "True" }]
+        };
+        var tilted = Sentinel(primary: 1, edit: m => m is { Tier: MemberTier.Sentinel, MemberId: 2 }
+            ? m.With(m.Runtime() with { Vote = m.Runtime().Vote! with { Tilt = true } }) : m);
+        Blocked(Plan(tilted, status: status), PlanBlockKind.AwaitingPodReadiness);
         Assert.IsType<PlanDecision.NoOp>(Plan(Sentinel(primary: 1), status: status));
     }
 
@@ -229,8 +239,11 @@ public class BootstrapTests
         };
         Blocked(Plan(partial), PlanBlockKind.AmbiguousTopology);
         Blocked(Plan(partial, status: new() { Phase = "Degraded" }), PlanBlockKind.AmbiguousTopology);
-        Blocked(Plan(partial, status: new() { Phase = "Bootstrapping",
-            Conditions = [new() { Type = "Bootstrapping", Status = "False" }] }), PlanBlockKind.AmbiguousTopology);
+        Blocked(Plan(partial, status: new()
+        {
+            Phase = "Bootstrapping",
+            Conditions = [new() { Type = "Bootstrapping", Status = "False" }]
+        }), PlanBlockKind.AmbiguousTopology);
         Blocked(Plan(partial, status: new() { Phase = "Bootstrapping", ReadyShards = 1 }),
             PlanBlockKind.AmbiguousTopology);
         Blocked(Plan(partial, status: new() { Phase = "Bootstrapping", CompletedRestoreUid = "done" }),

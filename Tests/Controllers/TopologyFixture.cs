@@ -36,6 +36,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal readonly WorkloadTarget Target;
     internal static readonly NamespacedName Key = new("ns", "db");
     internal bool Failover;
+    internal bool SplitVotes;
     internal readonly HashSet<int> Unreachable = [];
     internal bool EmptyFormerPrimary;
     private int clusterNodes = 6;
@@ -196,7 +197,8 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
             Memory: new(Used, Used, 100),
             Cluster: cluster ? new(new(joined ? "ok" : "fail", assigned, assigned, 0,
                 Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,
-            Sentinel: voter ? new(1, false, null, 0) : null, Voter: voter ? ObservationFixture.Vote(Ip(Leader(i))) : null);
+            Sentinel: voter ? new(1, false, null, 0) : null,
+            Voter: voter ? ObservationFixture.Vote(Ip(SplitVotes && i == 5 ? 1 : Leader(i))) : null);
         return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Known(response));
     }
 

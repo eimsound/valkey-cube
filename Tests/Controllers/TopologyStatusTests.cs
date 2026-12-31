@@ -1,6 +1,8 @@
 using ControllerRuntime.Client;
 using k8s.Models;
+using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
+using ValkeyCube.Workloads;
 using Xunit;
 
 namespace ValkeyCube.Tests.Controllers;
@@ -63,23 +65,30 @@ public sealed class TopologyStatusTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task InitializedButDegradedClearsBootstrapAndKeepsFailureAlongsideWarnings(bool cluster)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task InitializedButDegradedClearsBootstrapAndKeepsFailureAlongsideWarnings(bool cluster, bool strict)
     {
         using var f = new TopologyFixture(cluster);
+        var placement = new ValkeyPlacementSpec
+        {
+            StrictZoneQuorum = strict,
+            PreferredZones = strict ? null : ["zone0", "zone1", "zone2"]
+        };
         if (cluster)
         {
             var root = await f.Cluster();
-            root.Spec!.Placement.StrictZoneQuorum = false;
-            root.Spec.Placement.PreferredZones = ["zone0", "zone1", "zone2"];
+            root.Spec!.Placement = placement;
             root.Spec.Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } };
             await f.Client.UpdateAsync(root);
         }
         else
         {
             var root = await f.Sentinel();
-            root.Spec!.Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } };
+            root.Spec!.Placement = placement;
+            root.Spec.Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } };
             await f.Client.UpdateAsync(root);
         }
 
@@ -220,8 +229,75 @@ public sealed class TopologyStatusTests
         Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, Check(await Conditions(f), "Bootstrapping", "False").LastTransitionTime);
     }
 
-    [Fact]
-    public async Task UntrackedSlotGapDoesNotBecomeBootstrapOnRetry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnknownClusterCannotAuthorizeSlotAssignmentWhenProbesRecover(bool nullStatus)
+    {
+        using var f = new TopologyFixture();
+        await f.Start();
+        await f.ReadyPods();
+        var root = await f.Cluster();
+        root.Status = nullStatus ? null : new();
+        await f.Client.Status().UpdateAsync(root);
+        f.Unreachable.UnionWith(Enumerable.Range(0, 6));
+        for (int i = 0; i < 2; i++)
+        {
+            var observed = await new ClusterObserver(f.Client, f).ObserveAsync(await f.Cluster());
+            Assert.Equal(TopologyHealthVerdict.Unknown, observed.Health);
+            await f.Turn();
+            var conditions = await Conditions(f);
+            Assert.Equal("AmbiguousTopology", Check(conditions, "Degraded", "True").Reason);
+            Check(conditions, "Bootstrapping", "False");
+            f.Clock.Advance(10);
+        }
+        f.Unreachable.Clear();
+        f.Wire.Nodes![0] = f.Wire.Nodes[0] with { Slots = [new(0, 5461)] };
+        for (int i = 0; i < 2; i++)
+        {
+            await f.Turn();
+            Assert.Empty(f.Wire.Sent);
+            Check(await Conditions(f), "Bootstrapping", "False");
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task QuorumLossWithoutHistoryStaysUnknownAcrossRetries(bool nullStatus, bool splitFirst)
+    {
+        using var f = new TopologyFixture(false);
+        await f.Bootstrap();
+        var root = await f.Sentinel();
+        root.Status = nullStatus ? null : new();
+        await f.Client.Status().UpdateAsync(root);
+        int sent = f.Wire.Sent.Count;
+        f.SplitVotes = splitFirst;
+        if (!splitFirst) f.Unreachable.UnionWith([4, 5]);
+        for (int i = 0; i < 3; i++)
+        {
+            var observed = await new SentinelObserver(f.Client, f).ObserveAsync(await f.Sentinel());
+            Assert.Equal(TopologyHealthVerdict.Unknown, observed.Health);
+            Assert.Contains(splitFirst && i == 0 ? "Sentinels disagree" : "Insufficient non-tilted voters", observed.Reasons);
+            await f.Turn();
+            var conditions = await Conditions(f);
+            Assert.Equal("AmbiguousTopology", Check(conditions, "Degraded", "True").Reason);
+            Check(conditions, "Bootstrapping", "False");
+            Assert.Equal(sent, f.Wire.Sent.Count);
+            f.Unreachable.UnionWith([4, 5]);
+            f.Clock.Advance(10);
+        }
+        f.SplitVotes = false;
+        f.Unreachable.Clear();
+        await f.Turn();
+        Check(await Conditions(f), "Ready", "True");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UntrackedSlotGapDoesNotBecomeBootstrapOnRetry(bool credentialError)
     {
         using var f = new TopologyFixture();
         await f.Start();
@@ -230,12 +306,56 @@ public sealed class TopologyStatusTests
         var root = await f.Cluster();
         root.Status = new();
         await f.Client.Status().UpdateAsync(root);
+        if (credentialError)
+        {
+            var secret = await f.Acl();
+            var password = secret.Data[InternalUsers.Operator];
+            secret.Data.Remove(InternalUsers.Operator);
+            await f.Client.UpdateAsync(secret);
+            await f.Turn();
+            await f.Turn();
+            Assert.Equal("InvalidAclSecret", Check(await Conditions(f), "Degraded", "True").Reason);
+            secret = await f.Acl();
+            secret.Data[InternalUsers.Operator] = password;
+            await f.Client.UpdateAsync(secret);
+        }
         for (int i = 0; i < 2; i++)
         {
             await f.Turn();
             Assert.Empty(f.Wire.Sent);
             Check(await Conditions(f), "Bootstrapping", "False");
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedSentinelSetupEndsOnFirstConsensus(bool pause)
+    {
+        using var f = new TopologyFixture(false);
+        await f.Start();
+        await f.ReadyPods();
+        await f.Turn();
+        var started = Check(await Conditions(f), "Bootstrapping", "True").LastTransitionTime;
+        await f.ReadyPods();
+        f.SplitVotes = true;
+        var root = await f.Sentinel();
+        root.Spec!.Maintenance.Paused = pause;
+        await f.Client.UpdateAsync(root);
+        f.Clock.Advance(10);
+        await f.Turn();
+        root = await f.Sentinel();
+        Assert.Equal(pause ? "Paused" : "Degraded", root.Status!.Phase);
+        Assert.Equal(started, Check(root.Status.Conditions!, "Bootstrapping", "True").LastTransitionTime);
+        root.Spec!.Maintenance.Paused = false;
+        await f.Client.UpdateAsync(root);
+        f.SplitVotes = false;
+        f.Clock.Advance(10);
+        await f.Turn();
+        var resumed = (await f.Sentinel()).Status!;
+        Assert.Equal("db-vks-data-0", resumed.CurrentPrimary);
+        Assert.Equal("Ready", resumed.Phase);
+        Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, Check(resumed.Conditions!, "Bootstrapping", "False").LastTransitionTime);
     }
 
     [Fact]
