@@ -114,7 +114,9 @@ public sealed class DockerAclRevocationTests
                 Metadata = Meta(name),
                 Spec = new()
                 {
-                    TargetRef = target, Username = name, PasswordSecretRef = new() { Name = "password" },
+                    TargetRef = target,
+                    Username = name,
+                    PasswordSecretRef = new() { Name = "password" },
                     AclRules = ["+hello", "+ping"]
                 }
             });
