@@ -184,6 +184,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
                 string.Join(' ', p.Where(t => t.StartsWith('&'))), []));
         Version version = new(9, 2, 2);
         var config = ValkeyConfigSchema.AllowedDataDirectives.ToDictionary(p => p.Key, p => p.Value.DefaultValue92);
+        if (!voter) config["appendonly"] = "yes";
         config["appendfsync"] = "everysec";
         config["save"] = "";
         if (Timeout != null) config["timeout"] = Timeout;

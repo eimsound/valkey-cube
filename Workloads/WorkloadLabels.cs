@@ -55,6 +55,8 @@ public static class WorkloadLabels
         return labels;
     }
 
+    internal static bool IsReserved(string key) => key.StartsWith(Prefix, StringComparison.Ordinal);
+
     public static Dictionary<string, string> Common(WorkloadTarget target, Dictionary<string, string>? extra = null)
     {
         var labels = Selector(target);
@@ -62,7 +64,7 @@ public static class WorkloadLabels
         labels["app.kubernetes.io/instance"] = target.Names.Name;
         labels["app.kubernetes.io/managed-by"] = "valkey-cube";
         foreach (var (key, value) in extra ?? [])
-            if (!key.StartsWith(Prefix, StringComparison.Ordinal)) labels.TryAdd(key, value);
+            if (!IsReserved(key)) labels.TryAdd(key, value);
         return labels;
     }
 

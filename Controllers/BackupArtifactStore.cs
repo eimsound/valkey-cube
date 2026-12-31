@@ -1,13 +1,23 @@
-using System.Text;
 using Amazon.Runtime;
 using ControllerRuntime.Client;
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Storage;
-using ValkeyCube.Workloads;
-using static ValkeyCube.Protocol.ValkeyToolContract;
 
 namespace ValkeyCube.Controllers;
+
+internal enum S3CredentialStatus { Valid, Missing, Invalid }
+
+internal static class S3CredentialPreflight
+{
+    internal static async Task<S3CredentialStatus> CheckAsync(IReader reader, string ns, string? secretName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(secretName)) return S3CredentialStatus.Valid;
+        var secret = await reader.ReadAsync<V1Secret>(new(ns, secretName), ct);
+        if (secret == null) return S3CredentialStatus.Missing;
+        return S3Validation.Credentials(secret.Data) == null ? S3CredentialStatus.Invalid : S3CredentialStatus.Valid;
+    }
+}
 
 public interface IBackupArtifactStore
 {
@@ -21,31 +31,17 @@ public sealed class LiveBackupArtifactStore(IReader reader) : IBackupArtifactSto
     internal static string Prefix(ValkeyS3DestinationSpec s3, string id) =>
         string.IsNullOrWhiteSpace(s3.Prefix?.Trim('/')) ? id : $"{s3.Prefix.Trim('/')}/{id}";
 
-    // The callers hold the target binding. Check names before either mounting or reading credentials.
-    internal static bool Collision(WorkloadTarget target, ValkeyS3DestinationSpec s3) =>
-        s3.CredentialsSecretName == target.Names.Acl || s3.CredentialsSecretName == target.TlsSecret;
-
     private async Task<S3ArtifactStore> OpenAsync(string ns, ValkeyS3DestinationSpec s3, string prefix, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix.Trim('/'));
+        if (!S3Validation.TryEndpoint(s3.Endpoint, out var endpoint)) throw new ArgumentException("Invalid S3 endpoint");
         AWSCredentials credentials;
         if (string.IsNullOrWhiteSpace(s3.CredentialsSecretName)) credentials = new EnvironmentVariablesAWSCredentials();
         else
         {
             var secret = await reader.GetAsync<V1Secret>(new(ns, s3.CredentialsSecretName), ct);
-            if (secret.Data == null || secret.Data.ContainsKey("users.acl") || secret.Data.ContainsKey("tls.key"))
-                throw new InvalidDataException("Expected dedicated S3 credentials");
-            string? Read(string key) => secret.Data.TryGetValue(key, out var bytes)
-                ? new UTF8Encoding(false, true).GetString(bytes).TrimEnd('\r', '\n') : null;
-            var access = Read(S3AccessKeyIdSecretKey);
-            var password = Read(S3SecretAccessKeySecretKey);
-            if (string.IsNullOrWhiteSpace(access) || string.IsNullOrWhiteSpace(password))
-                throw new InvalidDataException("Incomplete S3 credentials");
-            credentials = Read(S3SessionTokenSecretKey) is { Length: > 0 } token
-                ? new SessionAWSCredentials(access, password, token)
-                : new BasicAWSCredentials(access, password);
+            credentials = S3Validation.Credentials(secret.Data) ?? throw new InvalidDataException("Invalid S3 credentials");
         }
-        Uri? endpoint = string.IsNullOrWhiteSpace(s3.Endpoint) ? null : new(s3.Endpoint, UriKind.Absolute);
         return new(new(endpoint, s3.Bucket, prefix, s3.Region, s3.ForcePathStyle, credentials));
     }
 

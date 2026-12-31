@@ -45,7 +45,8 @@ internal sealed partial class TopologyReconciler<T>
     }
 
     private static bool Present(ObservedMember member) => member.PodPresence == ObjectPresence.Present && !member.PodTerminating;
-    private static bool Ready(ObservedMember member) => Present(member) && member.PodReady;
+    private static bool Ready(ObservedMember member) =>
+        Present(member) && member.PodReady && member.Live?.AppendOnlyDrift == null;
 
     private static List<ValkeyMemberRecordApplyConfiguration> Records(ExecutionSnapshot? snapshot,
         TransitionPlan? plan, IReadOnlyList<ValkeyMemberRecord> previous)
@@ -98,7 +99,7 @@ internal sealed partial class TopologyReconciler<T>
                 RunId = m.RunId ?? (prior?.PodUid != null && prior.PodUid == seen?.PodUid ? prior.RunId : null),
                 ObservedRole = m.ObservedRole ?? prior?.ObservedRole,
                 Zone = m.Zone,
-                Ready = m.Ready
+                Ready = seen?.Live?.AppendOnlyDrift != null ? false : m.Ready
             };
         }
         return records.OrderBy(m => m.Name, StringComparer.Ordinal).Select(Apply).ToList();

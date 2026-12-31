@@ -2,6 +2,7 @@ using System.Globalization;
 using k8s.Models;
 using KubeMachinery.Apply.Builtins.Core.V1;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Storage;
 using static ValkeyCube.Protocol.ValkeyToolContract;
 
 namespace ValkeyCube.Workloads.Jobs;
@@ -63,11 +64,12 @@ internal static class ToolTemplate
         ArgumentException.ThrowIfNullOrWhiteSpace(isolatedPrefix);
         var args = container.Args!;
         args.AddRange([S3BucketFlag, s3.Bucket]);
-        if (!string.IsNullOrWhiteSpace(s3.Endpoint)) args.AddRange([S3EndpointFlag, s3.Endpoint]);
+        if (!S3Validation.TryEndpoint(s3.Endpoint, out _)) throw new ArgumentException("Invalid S3 endpoint", nameof(s3));
+        if (s3.Endpoint != null) args.AddRange([S3EndpointFlag, s3.Endpoint]);
         args.AddRange([S3RegionFlag, s3.Region, S3PrefixFlag, isolatedPrefix, S3ForcePathStyleFlag, s3.ForcePathStyle ? "true" : "false"]);
         if (string.IsNullOrWhiteSpace(s3.CredentialsSecretName)) return;
 
-        if (s3.CredentialsSecretName == target.Names.Acl || s3.CredentialsSecretName == target.TlsSecret)
+        if (target.IsReservedSecret(s3.CredentialsSecretName))
             throw new ArgumentException("Use a dedicated S3 credentials Secret", nameof(s3));
         args.AddRange([S3CredentialsFileFlag, S3Path]);
         container.VolumeMounts!.Add(new() { Name = "s3", MountPath = S3Path, ReadOnly = true });

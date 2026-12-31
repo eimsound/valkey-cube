@@ -27,7 +27,11 @@ public enum ValkeyConfigMergeKind
 public sealed record ValkeyConfigDirectiveRule(
     string Name,
     ValkeyConfigMergeKind MergeKind,
-    string DefaultValue92);
+    string DefaultValue92)
+{
+    internal string? AliasFor { get; init; }
+    internal string CanonicalName => AliasFor ?? Name;
+}
 
 /// <summary>
 /// Single source of truth for allowed Valkey 9.2+ server and Sentinel configuration directives,
@@ -84,8 +88,6 @@ public static class ValkeyConfigSchema
             ["zset-max-listpack-entries"] = new("zset-max-listpack-entries", ValkeyConfigMergeKind.DynamicScalar, "128"),
             ["zset-max-listpack-value"] = new("zset-max-listpack-value", ValkeyConfigMergeKind.DynamicScalar, "64"),
             ["notify-keyspace-events"] = new("notify-keyspace-events", ValkeyConfigMergeKind.DynamicScalar, ""),
-            ["slowlog-log-slower-than"] = new("slowlog-log-slower-than", ValkeyConfigMergeKind.DynamicScalar, "10000"),
-            ["slowlog-max-len"] = new("slowlog-max-len", ValkeyConfigMergeKind.DynamicScalar, "128"),
             ["commandlog-execution-slower-than"] = new("commandlog-execution-slower-than", ValkeyConfigMergeKind.DynamicScalar, "10000"),
             ["commandlog-slow-execution-max-len"] = new("commandlog-slow-execution-max-len", ValkeyConfigMergeKind.DynamicScalar, "128"),
             ["repl-backlog-size"] = new("repl-backlog-size", ValkeyConfigMergeKind.DynamicScalar, "10mb"),
@@ -102,6 +104,15 @@ public static class ValkeyConfigSchema
             ["auto-aof-rewrite-percentage"] = new("auto-aof-rewrite-percentage", ValkeyConfigMergeKind.DynamicScalar, "100"),
             ["auto-aof-rewrite-min-size"] = new("auto-aof-rewrite-min-size", ValkeyConfigMergeKind.DynamicScalar, "64mb"),
         };
+
+    static ValkeyConfigSchema()
+    {
+        AddAlias("slowlog-log-slower-than", "commandlog-execution-slower-than");
+        AddAlias("slowlog-max-len", "commandlog-slow-execution-max-len");
+
+        static void AddAlias(string alias, string name) =>
+            DataRules.Add(alias, DataRules[name] with { Name = alias, AliasFor = name });
+    }
 
     private static readonly Dictionary<string, ValkeyConfigDirectiveRule> SentinelRules =
         new(StringComparer.OrdinalIgnoreCase)

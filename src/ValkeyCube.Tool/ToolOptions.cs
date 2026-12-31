@@ -1,5 +1,6 @@
 using System.Globalization;
 using ValkeyCube.Protocol;
+using ValkeyCube.Storage;
 using static ValkeyCube.Protocol.ValkeyToolContract;
 
 namespace ValkeyCube.Tool;
@@ -113,10 +114,7 @@ internal sealed class ToolOptions
 
     private S3Options S3()
     {
-        Uri? endpoint = null;
-        if (Optional(S3EndpointFlag) is { } uri && (!Uri.TryCreate(uri, UriKind.Absolute, out endpoint) ||
-            endpoint.Scheme is not ("https" or "http") || endpoint.UserInfo.Length != 0 ||
-            endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0))
+        if (!S3Validation.TryEndpoint(Optional(S3EndpointFlag), out var endpoint))
             throw new ArgumentException($"Invalid {S3EndpointFlag}");
         string prefix = Required(S3PrefixFlag).Trim('/');
         if (string.IsNullOrWhiteSpace(prefix) || prefix.Contains('\\') || prefix.Split('/').Any(p => p is "" or "." or ".."))

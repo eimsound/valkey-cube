@@ -17,6 +17,8 @@ public sealed class WorkloadTarget
     public ValkeyTlsSpec Tls => Cluster?.Tls ?? Sentinel!.Tls;
     public string TlsSecret => Tls.SecretName ?? Names.Tls;
 
+    internal bool IsReservedSecret(string? name) => name == Names.Acl || name == TlsSecret;
+
     public WorkloadTarget(ValkeyCluster cluster) : this(ValkeyTargetKinds.ValkeyCluster, cluster.Metadata) =>
         Cluster = cluster.Spec ?? throw new ArgumentException("Missing cluster spec");
 

@@ -177,10 +177,22 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
             var expectedMount = expected.VolumeMounts?.FirstOrDefault(m => m.Name == "tls");
             if (mount?.MountPath != expectedMount?.MountPath || mount?.ReadOnlyProperty != expectedMount?.ReadOnly ||
                 mount?.SubPath != null || mount?.SubPathExpr != null) return true;
-            if (!SameResources(actual.Resources?.Requests, expected.Resources?.Requests) ||
-                !SameResources(actual.Resources?.Limits, expected.Resources?.Limits)) return true;
+            if (!SameResources(actual.Resources?.Limits, expected.Resources?.Limits) ||
+                !SameResources(EffectiveRequests(actual.Resources?.Requests, actual.Resources?.Limits),
+                    EffectiveRequests(expected.Resources?.Requests, expected.Resources?.Limits))) return true;
         }
         return false;
+    }
+
+    // The API defaults each omitted request independently from its corresponding limit.
+    private static IDictionary<string, ResourceQuantity>? EffectiveRequests(
+        IDictionary<string, ResourceQuantity>? requests, IDictionary<string, ResourceQuantity>? limits)
+    {
+        if (limits is not { Count: > 0 }) return requests;
+        var effective = new Dictionary<string, ResourceQuantity>(limits);
+        if (requests != null)
+            foreach (var (key, value) in requests) effective[key] = value;
+        return effective;
     }
 
     private static bool SameResources(IDictionary<string, ResourceQuantity>? actual, IDictionary<string, ResourceQuantity>? desired) =>

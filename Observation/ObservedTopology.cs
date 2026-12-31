@@ -46,6 +46,8 @@ public sealed record ObservedNodeRuntime(string RunId, string? NativeId, Version
     ObservedVote? Vote, string? ClusterState, IReadOnlySet<string> KnownClusterNodeIds)
 {
     internal DateTimeOffset? AclObservedAt { get; init; }
+    // Changing the on-disk format is unsafe during automatic config convergence.
+    public ConfigDriftEntry? AppendOnlyDrift { get; init; }
 }
 
 public sealed record ObservedMember(string Name, MemberTier Tier, int? ShardId, int MemberId, int Incarnation,

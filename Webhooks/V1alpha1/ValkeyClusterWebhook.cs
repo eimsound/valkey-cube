@@ -74,7 +74,9 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
         ArgumentNullException.ThrowIfNull(newObj);
         _logger.LogInformation("Validating update for ValkeyCluster {Name}", newObj.Metadata?.Name);
 
+        if (ValkeyAdmissionRules.IsFinalizerUpdate(oldObj, newObj)) return Task.FromResult<IReadOnlyList<string>?>(null);
         ValidateCommon(newObj);
+        ValkeyAdmissionRules.ValidatePersistenceUpdate(oldObj.Spec.Persistence, newObj.Spec.Persistence);
 
         if (!string.Equals(oldObj.Spec.Bootstrap?.RestoreName, newObj.Spec.Bootstrap?.RestoreName, StringComparison.Ordinal))
         {
@@ -115,11 +117,12 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
             throw new InvalidOperationException("spec.readReplicas must be non-negative.");
         }
 
+        ValkeyAdmissionRules.ValidateWorkloadLabels(obj.Metadata?.Labels, obj.Spec.Pod, obj.Spec.Metrics);
         ValkeyAdmissionRules.ValidateValkey92Image((obj.Spec.Pod ?? new()).Image, "spec.pod.image");
         ValkeyAdmissionRules.ValidateTlsSpec(obj.Spec.Tls, "spec.tls");
         ValkeyAdmissionRules.ValidatePersistenceSpec(obj.Spec.Persistence);
         ValkeyAdmissionRules.ValidateDataConfig(obj.Spec.Config, "spec.config");
-        ValkeyAdmissionRules.ValidateClusterZoneQuorum(obj.Spec.Shards, obj.Spec.ReplicasPerShard, obj.Spec.Placement);
+        ValkeyAdmissionRules.ValidatePlacement(obj.Spec.Placement, obj.Spec.Shards);
 
         var auto = obj.Spec.ShardAutoscaling;
         if (auto is not null && auto.Enabled)

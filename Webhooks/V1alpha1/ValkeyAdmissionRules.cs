@@ -15,7 +15,12 @@ limitations under the License.
 */
 
 using System.Globalization;
+using System.Text.Json;
+using KubeMachinery.Schema;
+using KubeMachinery.Serialization;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Planning;
+using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Webhooks.V1alpha1;
 
@@ -29,6 +34,22 @@ internal static class ValkeyAdmissionRules
     {
         "redis", "redis-stack", "redis-stack-server", "redis-server"
     };
+
+    // Older objects may predate a validation rule. Adding or removing a finalizer
+    // must still work, but cannot be used to bypass validation of spec or label changes.
+    public static bool IsFinalizerUpdate<TSpec>(CustomResource<TSpec> previous, CustomResource<TSpec> next)
+        where TSpec : new()
+    {
+        var before = previous.Metadata;
+        var after = next.Metadata;
+        if ((before.Finalizers ?? []).SequenceEqual(after.Finalizers ?? []) || before.Name != after.Name ||
+            (before.Labels?.Count ?? 0) != (after.Labels?.Count ?? 0) ||
+            before.Labels?.Any(pair => after.Labels?.Contains(pair) != true) == true) return false;
+
+        static JsonElement Spec(TSpec spec) => JsonSerializer.SerializeToElement(
+            spec, KubeJsonSerializer.GetTypeInfo<TSpec>());
+        return JsonElement.DeepEquals(Spec(previous.Spec), Spec(next.Spec));
+    }
 
     public static void ValidateClusterNameBudget(string? name, bool isCluster)
     {
@@ -108,6 +129,27 @@ internal static class ValkeyAdmissionRules
         }
     }
 
+    public static void ValidateWorkloadLabels(IDictionary<string, string>? metadata, ValkeyPodSpec? pod,
+        ValkeyMetricsSpec? metrics, ValkeyPodSpec? sentinelPod = null)
+    {
+        static void Check(IDictionary<string, string>? labels, string fieldPath)
+        {
+            if (labels?.Keys.FirstOrDefault(WorkloadLabels.IsReserved) is { } key)
+                throw new InvalidOperationException($"{fieldPath}['{key}'] uses the reserved {WorkloadLabels.Prefix} prefix.");
+        }
+
+        Check(metadata, "metadata.labels");
+        Check(pod?.PodLabels, "spec.pod.podLabels");
+        Check(sentinelPod?.PodLabels, "spec.sentinelPod.podLabels");
+        Check(metrics?.ServiceMonitor?.AdditionalLabels, "spec.metrics.serviceMonitor.additionalLabels");
+    }
+
+    public static void ValidatePersistenceUpdate(ValkeyPersistenceSpec? previous, ValkeyPersistenceSpec? next)
+    {
+        if ((previous ?? new()).AppendOnly != (next ?? new()).AppendOnly)
+            throw new InvalidOperationException("spec.persistence.appendOnly is immutable after creation.");
+    }
+
     public static void ValidatePersistenceSpec(ValkeyPersistenceSpec? persistence)
     {
         if (persistence?.SaveSchedules is null)
@@ -133,6 +175,7 @@ internal static class ValkeyAdmissionRules
             return;
         }
 
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in config)
         {
             if (string.IsNullOrWhiteSpace(key) || ValkeyConfigSchema.ContainsControlCharacters(key))
@@ -151,11 +194,15 @@ internal static class ValkeyAdmissionRules
                     $"{fieldPath}['{key}'] is operator-managed runtime state and cannot be overridden in spec.config.");
             }
 
-            if (!ValkeyConfigSchema.TryGetDataRule(key, out _))
+            if (!ValkeyConfigSchema.TryGetDataRule(key, out var rule))
             {
                 throw new InvalidOperationException(
                     $"{fieldPath}['{key}'] is not in the allow-listed Valkey 9.2+ configuration schema.");
             }
+
+            var canonical = rule.CanonicalName;
+            if (!seen.TryAdd(canonical, key))
+                throw new InvalidOperationException($"{fieldPath}: '{key}' and '{seen[canonical]}' specify the same directive.");
         }
     }
 
@@ -186,42 +233,18 @@ internal static class ValkeyAdmissionRules
         }
     }
 
-    /// <summary>
-    /// Validates that under balanced primary spread across Z failure domains, losing any single
-    /// failure domain still leaves a strict majority of voting primaries: P - ceil(P/Z) >= floor(P/2) + 1.
-    /// </summary>
-    public static void ValidateClusterZoneQuorum(int shards, int replicasPerShard, ValkeyPlacementSpec? placement)
+    public static void ValidatePlacement(ValkeyPlacementSpec? placement, int? shards = null)
     {
-        if (placement is null || !placement.StrictZoneQuorum || placement.PreferredZones is null || placement.PreferredZones.Count == 0)
-        {
-            return;
-        }
-
-        var distinctZones = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var zone in placement.PreferredZones)
-        {
-            if (string.IsNullOrWhiteSpace(zone) || !distinctZones.Add(zone))
-            {
-                throw new InvalidOperationException("spec.placement.preferredZones must contain distinct, non-blank zones.");
-            }
-        }
-
-        var zones = placement.PreferredZones.Count;
-        var maxPrimariesInOneZone = (shards + zones - 1) / zones;
-        var survivingPrimaries = shards - maxPrimariesInOneZone;
-        var requiredMajority = (shards / 2) + 1;
-
-        if (survivingPrimaries < requiredMajority)
-        {
+        // With no preferences, the planner checks actual failure domains.
+        if (placement?.PreferredZones is not { } zones) return;
+        if (zones.Any(string.IsNullOrWhiteSpace) || zones.Distinct(StringComparer.Ordinal).Count() != zones.Count)
+            throw new InvalidOperationException("spec.placement.preferredZones must contain distinct, non-blank zones.");
+        if (!placement.StrictZoneQuorum) return;
+        if (zones.Count < 3)
+            throw new InvalidOperationException("strictZoneQuorum requires at least three preferredZones when specified.");
+        if (shards is int count && !ShardAutoscalingPlanner.ZoneSafe(count, zones.Count))
             throw new InvalidOperationException(
-                $"spec.shards ({shards}) across {zones} preferredZones violates strictZoneQuorum: losing one zone leaves {survivingPrimaries} primaries, below required majority {requiredMajority}.");
-        }
-
-        if (replicasPerShard < 1)
-        {
-            throw new InvalidOperationException(
-                "strictZoneQuorum requires at least 1 core replica per shard in a distinct zone.");
-        }
+                $"spec.shards ({count}) across {zones.Count} preferredZones violates strictZoneQuorum: losing one zone leaves no majority.");
     }
 
     public static void ValidateRetentionNoEscalationDuringOperation(

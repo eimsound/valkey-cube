@@ -104,6 +104,8 @@ internal sealed class TopologyHealth
                 Unknown($"{name} native ID differs from status");
             if (member.PodAddress != null && !endpoints.Add((member.PodAddress, member.Tier == MemberTier.Sentinel)))
                 Unknown($"{name} duplicate endpoint");
+            if (runtime.AppendOnlyDrift is { } aof)
+                Degrade($"{name} appendonly is {aof.Actual ?? "unknown"}, expected {aof.Desired}");
             if (runtime.DynamicConfigDrift.Count > 0) Degrade($"{name} configuration drift");
             if (runtime.AclDrifted) Degrade($"{name} ACL drift");
             if (runtime.OperatorCredentialUsed == OperatorCredentialUsed.Secondary) Degrade($"{name} still requires secondary credential");
