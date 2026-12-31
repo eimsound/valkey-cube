@@ -18,7 +18,7 @@ public sealed class ReaderRoutingTests
     {
         var c = Cluster(readers: 2);
         var s = Sentinel() with { Readers = [Node(null, 3, MemberTier.Reader), Node(null, 4, MemberTier.Reader)] };
-        var observed = Artifacts with { ServiceSelectors = new(true, MemberRole.Replica) };
+        var observed = Artifacts with { ServiceSelectors = PublishedCore(cluster ? c.Shards[0].Members[1] : s.Core[1]) };
         var first = cluster ? c.Readers[0] : s.Readers[0];
         var second = (cluster ? c.Readers[1] : s.Readers[1]) with { PodReady = false };
         EndpointProjection Project(ObservedMember m) => cluster

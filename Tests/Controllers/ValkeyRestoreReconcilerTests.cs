@@ -196,6 +196,7 @@ public sealed class ValkeyRestoreReconcilerTests
         // Full coverage initially leaves shards 3 and 4 empty. T7A seeds them via normal scale-out.
         for (int pass = 0; pass < 20; pass++)
         {
+            await ReadEndpointSlices.Sync(f.Client, f.F.Target.Names.Read);
             await Turn();
             var status = (await f.F.Cluster()).Status!;
             if (status.Phase == "Ready") break;
@@ -300,14 +301,10 @@ public sealed class ValkeyRestoreReconcilerTests
         {
             var reading = ((Observation<NodeReadings>.Known)await fixture.ProbeAsync(request, ct)).Value;
             if (!fixture.Wire.Sent.Any(c => c.StartsWith("replicate "))) return new Observation<NodeReadings>.Known(reading);
-            int index = int.Parse(request.Endpoint.Host.Split('.')[3]) - 1;
-            var upstream = new ValkeyEndpoint(ObservationFixture.Ip(index / 2 * 2), 6379);
             var nodes = fixture.Wire.Nodes!;
             if (nodes[0].Slots.Count == 0) fixture.Wire.Nodes = nodes = Nodes(true);
             return new Observation<NodeReadings>.Known(reading with
             {
-                Role = index % 2 == 0 ? new RoleInfo.Primary(100, []) : new RoleInfo.Replica(upstream, "connected", 95),
-                Replication = reading.Replication! with { PrimaryEndpoint = upstream },
                 Cluster = reading.Cluster! with { Nodes = nodes }
             });
         }

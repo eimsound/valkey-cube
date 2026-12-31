@@ -5,11 +5,14 @@ namespace ValkeyCube.Planning;
 
 internal enum ReadRouteReason
 {
-    UnsafeTopology, NoVerifiedReplica, AwaitingReader, AwaitingCoreReplica,
+    UnsafeTopology, NoVerifiedReplica, AwaitingReadEndpoint, AwaitingReader, AwaitingCoreReplica,
     SwitchingToReaders, SwitchingToCore, ServingReaders, ServingCore
 }
 
-internal sealed record ReadRoute(MemberRole Role, ReadRouteReason Reason, bool Available, bool CoreSelectable);
+internal sealed record ReadRoute(MemberRole Role, ReadRouteReason Reason, bool Available, bool CoreSelectable)
+{
+    internal bool Converged => Available && Reason is ReadRouteReason.ServingReaders or ReadRouteReason.ServingCore;
+}
 
 // Grants and handoffs use the same evidence. A grant planned in this snapshot
 // cannot count as a selectable destination until its labels are observed.
@@ -23,7 +26,9 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
         bool established = health is TopologyHealthVerdict.Healthy or TopologyHealthVerdict.Degraded &&
             cluster?.ConflictingSlots.Count is null or 0 &&
             (sentinel == null || sentinel.ConsensusPrimaryMember is Observation<string>.Known);
-        var current = (cluster?.Artifacts ?? sentinel!.Artifacts).ServiceSelectors?.ReadRole;
+        var selectors = (cluster?.Artifacts ?? sentinel!.Artifacts).ServiceSelectors;
+        var current = selectors?.ReadRole;
+        bool available = false;
         bool core = false, reader = false, retiring = false;
 
         var leader = sentinel?.ConsensusPrimaryMember is Observation<string>.Known elected
@@ -39,7 +44,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
             // Never grant an orphan a new route. Preserve verified readers already
             // in the Service until a later observation confirms the handoff.
             bool retain = surplus && m is { Tier: MemberTier.Reader, Serving: true, CurrentRoleLabel: "reader" } &&
-                desiredReaders == 0 && current == MemberRole.Reader;
+                desiredReaders == 0 && (current == MemberRole.Reader || current == MemberRole.Replica && !available);
             if (surplus && !retain) primary = null;
             bool serving = established && primary != null &&
                 TopologyHealth.ReadyPrimary(primary) && TopologyHealth.Ready(m) &&
@@ -56,15 +61,16 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
                 core |= role == MemberRole.Replica;
                 reader |= role == MemberRole.Reader && !surplus;
                 retiring |= retain;
+                available |= role == current && selectors!.Publishes(m);
             }
         }
 
         var active = cluster != null ? cluster.Shards.SelectMany(s => s.Members).Concat(cluster.Readers)
             : sentinel!.Core.Concat(sentinel.Readers);
         foreach (var m in active) Project(m, false);
+        // Decide whether to retain retiring readers only after checking all active core endpoints.
         foreach (var m in cluster?.Orphans ?? sentinel!.Orphans) Project(m, true);
 
-        bool available = current == MemberRole.Replica && core || current == MemberRole.Reader && (reader || retiring);
         bool useReaders = desiredReaders > 0 ? reader : retiring && !core;
         var role = useReaders ? MemberRole.Reader : MemberRole.Replica;
         var reason = role switch
@@ -73,6 +79,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
             _ when !core && !reader && !retiring => ReadRouteReason.NoVerifiedReplica,
             MemberRole.Reader when current != role => ReadRouteReason.SwitchingToReaders,
             MemberRole.Replica when current != role => ReadRouteReason.SwitchingToCore,
+            _ when !available => ReadRouteReason.AwaitingReadEndpoint,
             MemberRole.Reader when desiredReaders == 0 => ReadRouteReason.AwaitingCoreReplica,
             MemberRole.Replica when desiredReaders > 0 => ReadRouteReason.AwaitingReader,
             MemberRole.Reader => ReadRouteReason.ServingReaders,

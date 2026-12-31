@@ -12,6 +12,11 @@ internal static class Topology
     public static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch.AddDays(100);
     public static readonly ObservedArtifacts Artifacts = new("acl", "tls",
         new Observation<CertificateIdentity>.Unknown("disabled"), [], []);
+    public static ObservedServiceSelectors PublishedCore(ObservedMember replica) => new(true, MemberRole.Replica)
+    {
+        ReadyReadEndpoints = new HashSet<(string, string, string)> { (replica.Name, replica.PodUid!, replica.PodAddress!) }
+    };
+
     public static Observation<T> Known<T>(T value) => new Observation<T>.Known(value);
     public static Observation<T> Unknown<T>() => new Observation<T>.Unknown("no evidence");
     public static ObservedNodeRuntime Runtime(this ObservedMember member) =>

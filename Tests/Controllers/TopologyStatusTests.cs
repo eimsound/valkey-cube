@@ -33,6 +33,115 @@ public sealed class TopologyStatusTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task FirstReadyWaitsForReadEndpointPublication(bool cluster, int readers)
+    {
+        using var f = new TopologyFixture(cluster);
+        if (readers > 0) await TopologyFixture.ScaleReaders(f.Client, f.Target, ValkeyReaderScaleModes.Fixed, readers);
+        if (!cluster)
+        {
+            var root = await f.Sentinel();
+            root.Spec!.Quorum = 3;
+            await f.Client.UpdateAsync(root);
+            f.VoterView = (_, view) => view with
+            {
+                Master = view.Master with { Fields = new Dictionary<string, string>(view.Master.Fields) { ["quorum"] = "3" } }
+            };
+        }
+        await f.Start();
+        await f.ReadyPods();
+        await f.Turn();
+        if (!cluster) await f.ReadyPods();
+        await f.Turn();
+        var granted = await Conditions(f);
+        Check(granted, "Bootstrapping", "False");
+        Check(granted, "Ready", "False");
+        Check(granted, "ReadServiceAvailable", "False");
+
+        var sent = f.Wire.Sent.ToArray();
+        if (readers > 0)
+        {
+            await f.Turn();
+            Assert.Equal("SwitchingToReaders", Check(await Conditions(f), "Progressing", "True").Reason);
+        }
+        var retry = await f.Turn();
+        var waiting = await Conditions(f);
+        Assert.Equal("Progressing", cluster ? (await f.Cluster()).Status!.Phase : (await f.Sentinel()).Status!.Phase);
+        Check(waiting, "Ready", "False");
+        Assert.Equal("AwaitingReadEndpoint", Check(waiting, "ReadServiceAvailable", "False").Reason);
+        Assert.Equal("AwaitingReadEndpoint", Check(waiting, "Progressing", "True").Reason);
+        Assert.Equal(TimeSpan.FromSeconds(1), retry.RequeueAfter);
+
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
+        await f.Turn();
+        var ready = await Conditions(f);
+        Check(ready, "Ready", "True");
+        Assert.Equal(readers > 0 ? "ServingReaders" : "ServingCore", Check(ready, "ReadServiceAvailable", "True").Reason);
+        Assert.Equal(sent, f.Wire.Sent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyReadyEndpointsForCurrentVerifiedPodsCount(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        await f.Bootstrap();
+        var slice = Assert.Single(await f.Client.ListAsync<V1EndpointSlice>());
+        var valid = slice.Endpoints[0];
+        var pod = valid.TargetRef;
+        slice.Endpoints =
+        [
+            new() { Addresses = valid.Addresses, TargetRef = pod, Conditions = new() { Ready = false } },
+            new() { Addresses = valid.Addresses, TargetRef = pod, Conditions = new() },
+            new() { Addresses = valid.Addresses, TargetRef = pod, Conditions = new() { Ready = true, Terminating = true } },
+            new() { Addresses = valid.Addresses, TargetRef = pod, Conditions = new() { Ready = true, Serving = false } },
+            new() { Addresses = ["10.99.99.99"], TargetRef = pod, Conditions = valid.Conditions },
+            new() { Addresses = valid.Addresses, Conditions = valid.Conditions,
+                TargetRef = new() { Kind = "Pod", Name = pod.Name, NamespaceProperty = pod.NamespaceProperty, Uid = "old" } }
+        ];
+        await f.Client.UpdateAsync(slice);
+        async Task Pending()
+        {
+            await f.Turn();
+            var conditions = await Conditions(f);
+            Check(conditions, "Ready", "False");
+            Assert.Equal("AwaitingReadEndpoint", Check(conditions, "ReadServiceAvailable", "False").Reason);
+        }
+        await Pending();
+
+        var other = new V1EndpointSlice
+        {
+            Metadata = new()
+            {
+                Name = "other",
+                NamespaceProperty = "ns",
+                OwnerReferences = slice.Metadata.OwnerReferences,
+                Labels = new Dictionary<string, string> { ["kubernetes.io/service-name"] = f.Target.Names.Client }
+            },
+            AddressType = slice.AddressType,
+            Ports = slice.Ports,
+            Endpoints = [valid]
+        };
+        await f.Client.CreateAsync(other);
+        await Pending();
+        other = await f.Client.GetAsync<V1EndpointSlice>(new("ns", "other"));
+        other.Metadata.Labels["kubernetes.io/service-name"] = f.Target.Names.Read;
+        other.Ports[0].Port = 6380;
+        await f.Client.UpdateAsync(other);
+        await Pending();
+        other = await f.Client.GetAsync<V1EndpointSlice>(new("ns", "other"));
+        other.Ports[0].Port = ValkeyConfigRenderer.DataPort;
+        await f.Client.UpdateAsync(other);
+        await f.Turn();
+        Check(await Conditions(f), "Ready", "True");
+        Check(await Conditions(f), "ReadServiceAvailable", "True");
+    }
+
     [Fact]
     public async Task FullQuorumReportsDeferredCleanupWithoutRetriesOrRepeatedWrites()
     {
@@ -93,7 +202,7 @@ public sealed class TopologyStatusTests
         Check(conditions, "Paused", "False");
         Check(conditions, "Degraded", "False");
         Check(conditions, "Bootstrapping", "False");
-        Assert.Equal("NoVerifiedReplica", Check(conditions, "ReadServiceAvailable", "False").Reason);
+        Assert.Equal("ServingCore", Check(conditions, "ReadServiceAvailable", "True").Reason);
         Assert.Equal(6, conditions.Select(c => c.Reason).Distinct().Count());
         Assert.Equal(6, conditions.Select(c => c.Message).Distinct().Count());
     }
@@ -217,6 +326,8 @@ public sealed class TopologyStatusTests
         await Pause(false);
         if (!cluster) await f.ReadyPods();
         await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
+        await f.Turn();
         var ready = await Conditions(f);
         Check(ready, "Ready", "True");
         Check(ready, "Bootstrapping", "False");
@@ -258,6 +369,8 @@ public sealed class TopologyStatusTests
             f.Wire.Sent.Where(s => s.StartsWith("add ")));
         Assert.Equal(started, Check(await Conditions(f), "Bootstrapping", "True").LastTransitionTime);
         f.Clock.Advance(10);
+        await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         Assert.Equal("Ready", (await f.Cluster()).Status!.Phase);
         Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, Check(await Conditions(f), "Bootstrapping", "False").LastTransitionTime);
@@ -325,6 +438,8 @@ public sealed class TopologyStatusTests
         f.SplitVotes = false;
         f.Unreachable.Clear();
         await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
+        await f.Turn();
         Check(await Conditions(f), "Ready", "True");
     }
 
@@ -388,7 +503,10 @@ public sealed class TopologyStatusTests
         await f.Turn();
         var resumed = (await f.Sentinel()).Status!;
         Assert.Equal("db-vks-data-0", resumed.CurrentPrimary);
-        Assert.Equal("Ready", resumed.Phase);
+        Assert.Equal("Progressing", resumed.Phase);
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
+        await f.Turn();
+        Assert.Equal("Ready", (await f.Sentinel()).Status!.Phase);
         Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, Check(resumed.Conditions!, "Bootstrapping", "False").LastTransitionTime);
     }
 
@@ -422,6 +540,7 @@ public sealed class TopologyStatusTests
         var completed = Check(consensus.Conditions!, "Bootstrapping", "False").LastTransitionTime;
         Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, completed);
         await f.ReadyPods();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         f.Clock.Advance(10);
         await f.Turn();
         Assert.Equal("Ready", (await f.Sentinel()).Status!.Phase);

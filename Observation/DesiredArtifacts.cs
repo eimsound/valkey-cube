@@ -35,20 +35,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDoma
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
     {
-        async Task<IDictionary<string, string>?> Selector(string name)
-        {
-            try { return (await reader.GetAsync<V1Service>(new(target.Namespace, name), ct)).Spec?.Selector; }
-            catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { return null; }
-        }
-
-        static bool Matches(IDictionary<string, string>? actual, IDictionary<string, string> expected) =>
-            actual?.Count == expected.Count && expected.All(pair => actual.TryGetValue(pair.Key, out var value) && value == pair.Value);
-
-        var client = ServiceBuilder.Build(target).Single(s => s.Name == target.Names.Client);
-        var read = await Selector(target.Names.Read);
-        serviceSelectors = new(Matches(await Selector(target.Names.Client), client.Spec!.Selector!),
-            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Reader)) ? MemberRole.Reader :
-            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Replica)) ? MemberRole.Replica : null);
+        serviceSelectors = await ObservedServiceSelectors.ReadAsync(reader, target, ct);
 
         var secrets = new Dictionary<string, V1Secret?>();
         async Task<V1Secret?> ReadSecret(string name)

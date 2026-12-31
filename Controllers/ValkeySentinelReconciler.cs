@@ -35,6 +35,7 @@ namespace ValkeyCube.Controllers;
 [KubebuilderRbac(Groups = [""], Resources = ["pods/eviction"], Verbs = ["create"])]
 [KubebuilderRbac(Groups = [""], Resources = ["nodes"], Verbs = ["get", "list", "watch"])]
 [KubebuilderRbac(Groups = [""], Resources = ["events"], Verbs = ["create", "patch"])]
+[KubebuilderRbac(Groups = ["discovery.k8s.io"], Resources = ["endpointslices"], Verbs = ["list"])]
 [KubebuilderRbac(Groups = ["policy"], Resources = ["poddisruptionbudgets"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]
 [KubebuilderRbac(Groups = ["cert-manager.io"], Resources = ["certificates"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]
 [KubebuilderRbac(Groups = ["monitoring.coreos.com"], Resources = ["servicemonitors"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]

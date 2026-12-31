@@ -62,6 +62,12 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - list
+- apiGroups:
   - monitoring.coreos.com
   resources:
   - servicemonitors

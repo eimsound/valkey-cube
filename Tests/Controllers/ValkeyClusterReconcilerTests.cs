@@ -21,7 +21,6 @@ public sealed class ValkeyClusterReconcilerTests
         using var f = new TopologyFixture();
         Assert.Equal(ReconcileResult.Empty, await f.Controller.ReconcileAsync(new("ns", "gone")));
         await f.Bootstrap();
-        await f.Turn(); // Observe the serving labels granted on first consensus.
         var root = await f.Cluster();
         Assert.Contains(root.Status!.Conditions!, c => c.Type == "ReadServiceAvailable" && c.Status == "True" &&
             c.Reason == "ServingCore");
@@ -87,6 +86,7 @@ public sealed class ValkeyClusterReconcilerTests
         await f.ReadyPods();
         await f.Turn(); // Publish the verified reader label.
         await f.Turn(); // Switch the selector.
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         root = await f.Cluster();
         Assert.Equal("Ready", root.Status!.Phase);

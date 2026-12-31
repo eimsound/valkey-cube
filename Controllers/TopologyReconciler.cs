@@ -322,6 +322,10 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                         TopologyHealthVerdict.Degraded => "Degraded",
                         _ => "Progressing"
                     };
+                    // Bootstrap and selector repair must run before Kubernetes can publish the read route.
+                    if (steady == "Ready" && !snapshot.Endpoints.Read.Converged)
+                        return await Finish("Progressing", nameof(ReadRouteReason.AwaitingReadEndpoint),
+                            $"Waiting for a verified Ready endpoint on {target.Names.Read}", 1);
                     var reasons = snapshot.Cluster?.Reasons ?? snapshot.Sentinel!.Reasons;
                     var detail = steady == "Ready" ? "Desired topology converged" :
                         reasons.Count > 0 ? string.Join(", ", reasons.Take(5)) : noop.Reason;

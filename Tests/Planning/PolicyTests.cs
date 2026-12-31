@@ -188,7 +188,7 @@ public class PolicyTests
         var retiring = Cluster() with
         {
             Orphans = Cluster(readers: 1).Readers,
-            Artifacts = Artifacts with { ServiceSelectors = new(true, MemberRole.Replica) }
+            Artifacts = Artifacts with { ServiceSelectors = PublishedCore(Node(0, 1)) }
         };
         var evict = Execute(Plan(retiring), "ReaderScale").Single<EvictMemberPodStep>();
         var status = new ValkeyClusterStatus { Operation = new() { Phase = "Verifying", Kind = "ReaderScale", CurrentStepId = evict.StepId } };

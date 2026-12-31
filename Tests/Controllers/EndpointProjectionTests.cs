@@ -97,6 +97,16 @@ public class EndpointProjectionTests
         Assert.Equal(2, readers.Length);
         Assert.Equal(readers, await Endpoints(f, service));
 
+        async Task AwaitingPublication()
+        {
+            var conditions = cluster ? (await f.Cluster()).Status!.Conditions : (await f.Sentinel()).Status!.Conditions;
+            Assert.Contains(conditions!, c => c.Type == "Ready" && c.Status == "False");
+            Assert.Contains(conditions!, c => c.Type == "ReadServiceAvailable" && c.Status == "False" &&
+                c.Reason == "AwaitingReadEndpoint");
+        }
+        await AwaitingPublication();
+        await ReadEndpointSlices.Sync(f.Client, service);
+        await f.Turn();
         Assert.Equal("ServingReaders", await Reason("ReadServiceAvailable"));
 
         // With no selectable destination, preserve only the verified old route.
@@ -113,6 +123,10 @@ public class EndpointProjectionTests
         Assert.Equal(readers, await ServingReaders());
         Assert.Equal("SwitchingToCore", await Reason());
         Assert.Equal("SwitchingToCore", await Reason("ReadServiceAvailable"));
+        await f.Turn();
+        await AwaitingPublication();
+        Assert.Equal(readers, await ServingReaders());
+        await ReadEndpointSlices.Sync(f.Client, service);
         for (int i = 0; i < 3; i++)
         {
             await f.Turn();

@@ -19,16 +19,16 @@ public class SentinelReaderScaleToZeroTests
         var view = Sentinel();
         var reader = Node(null, 3, MemberTier.Reader);
         var stalled = reader with { Runtime = new Observation<ObservedNodeRuntime>.Unreachable("timeout") };
-        PlanDecision Next(MemberRole? selected, params ObservedMember[] retiring) => Plan(view with
+        PlanDecision Next(ObservedServiceSelectors? selectors, params ObservedMember[] retiring) => Plan(view with
         {
             Orphans = retiring,
             Health = retiring.Length == 0 ? TopologyHealthVerdict.Healthy : TopologyHealthVerdict.Degraded,
-            Artifacts = Artifacts with { ServiceSelectors = selected == null ? null : new(true, selected) }
+            Artifacts = Artifacts with { ServiceSelectors = selectors }
         }, spec, status: status);
 
         foreach (var member in new[] { stalled, reader })
         {
-            var repair = Execute(Next(MemberRole.Reader, member), "ReaderScale");
+            var repair = Execute(Next(new(true, MemberRole.Reader), member), "ReaderScale");
             var step = Assert.IsType<ProjectInfrastructureStep>(Assert.Single(repair.Steps));
             Assert.Equal(MemberRole.Replica, step.ReadRole);
             Assert.Empty(step.Expectations);
@@ -36,13 +36,15 @@ public class SentinelReaderScaleToZeroTests
         }
 
         Blocked(Next(null, reader), PlanBlockKind.AwaitingPodReadiness);
-        Blocked(Next(MemberRole.Replica, stalled), PlanBlockKind.AwaitingPodReadiness);
-        var eviction = Assert.IsType<EvictMemberPodStep>(Assert.Single(Execute(Next(MemberRole.Replica, reader), "ReaderScale").Steps));
+        Blocked(Next(new(true, MemberRole.Replica), reader), PlanBlockKind.AwaitingCoreReplicaEndpoint);
+        var published = PublishedCore(view.Core[1]);
+        Blocked(Next(published, stalled), PlanBlockKind.AwaitingPodReadiness);
+        var eviction = Assert.IsType<EvictMemberPodStep>(Assert.Single(Execute(Next(published, reader), "ReaderScale").Steps));
         Assert.Equal(reader.Name, eviction.MemberName);
         Assert.Equal(reader.PodUid, eviction.ExpectedPodUid);
         Assert.Equal(reader.PvcUid, eviction.ExpectedPvcUid);
         Assert.Equal(PvcLifecycleTransition.WhenScaled, eviction.PvcTransition);
-        Assert.IsType<PlanDecision.NoOp>(Next(MemberRole.Replica));
+        Assert.IsType<PlanDecision.NoOp>(Next(published));
     }
 
     [Fact]

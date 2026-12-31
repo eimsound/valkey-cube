@@ -179,6 +179,8 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
             await ReadyPods();
         }
         await Turn();
+        await ReadEndpointSlices.Sync(Client, Target.Names.Read);
+        await Turn();
         var phase = cluster ? (await Cluster()).Status!.Phase : (await Sentinel()).Status!.Phase;
         Assert.True(phase == "Ready", $"{phase} {string.Join(", ", Events.Events)} {string.Join(", ", Wire.Sent)}");
     }
@@ -187,7 +189,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     private static string Id(int i) => (i + 1).ToString("x40");
     private int Leader(int i)
     {
-        int shard = cluster && i < 6 ? i / 2 : readerShards.GetValueOrDefault(i);
+        int shard = cluster ? readerShards.GetValueOrDefault(i, i / 2) : 0;
         return shard > 0 ? shard * 2 : Failover ? 1 : 0;
     }
     private ClusterNode Node(int i, bool joined)

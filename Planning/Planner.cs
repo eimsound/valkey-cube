@@ -216,8 +216,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
         if (retiringReaders)
         {
             if (selectors == null || surplus.Any(m => !Ready(m))) return Wait("Verify Service selectors and retiring members");
-            if (!route.CoreSelectable)
-                return new Blocked(AwaitingCoreReplicaEndpoint, "Awaiting a verified, selectable core replica", TimeSpan.FromSeconds(2));
+            if (!route.CoreSelectable || !repair && !route.Available)
+                return new Blocked(AwaitingCoreReplicaEndpoint, "Awaiting a published, verified core replica endpoint", TimeSpan.FromSeconds(2));
         }
         if (repair && (retiringReaders || surplus.Length == 0))
         {

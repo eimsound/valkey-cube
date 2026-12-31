@@ -175,8 +175,8 @@ internal sealed partial class TopologyReconciler<T>
         ];
         if (snapshot?.Endpoints.Read is { } route)
             conditions.Add(Condition("ReadServiceAvailable", route.Available, route.Reason.ToString(),
-                route.Available ? "The observed read selector matches a verified Ready replica" :
-                    "The observed read selector has no verified Ready replica"));
+                route.Available ? "The read Service has a ready endpoint for a verified replica" :
+                    "The read Service has no ready endpoint for a verified replica"));
         if (phase == "RecoveryRequired")
             conditions.Add(Condition("RecoveryRequired", true, reason, message));
         else if (previous.Any(c => c.Type == "RecoveryRequired"))

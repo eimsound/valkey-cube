@@ -30,7 +30,7 @@ internal sealed class DockerFactAttribute : FactAttribute
 }
 
 // The fake API stores the real reconciler output. Only scheduling, volume projection,
-// Pod readiness and the Job controller are simulated here.
+// Pod readiness, EndpointSlices and the Job controller are simulated here.
 internal sealed class DockerRuntime : IAsyncDisposable
 {
     private const string Image = "valkey/valkey:9";
@@ -156,6 +156,8 @@ internal sealed class DockerRuntime : IAsyncDisposable
             };
             await Client.Status().UpdateAsync(pod);
         }
+        var names = new WorkloadNaming(Topology is ValkeyClusterReconciler ? "ValkeyCluster" : "ValkeySentinel", Target);
+        await ReadEndpointSlices.Sync(Client, names.Read);
     }
 
     private async Task<Dictionary<string, string>> Project(string pod, V1PodSpec spec)

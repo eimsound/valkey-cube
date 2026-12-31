@@ -91,6 +91,7 @@ public sealed class SentinelRecoveryTests
         for (int i = 0; i < 15; i++)
         {
             int sent = wire.Sent.Count;
+            await ReadEndpointSlices.Sync(f.Client, fixture.Target.Names.Read);
             await f.Run(controller, "db");
             if (wire.Sent.Skip(sent).Contains("coordinated mymaster")) fixture.Failover = !fixture.Failover;
             if ((await fixture.Sentinel()).Status!.Phase == "Ready") break;
@@ -121,6 +122,8 @@ public sealed class SentinelRecoveryTests
             probe: probe, transport: wire, eventRecorder: fixture.Events, timeProvider: f.Clock);
         await Restore(f, probe);
         var controller = Restart();
+        await f.Run(controller, "db");
+        await ReadEndpointSlices.Sync(f.Client, fixture.Target.Names.Read);
         await f.Run(controller, "db");
         Assert.Equal("Ready", (await fixture.Sentinel()).Status!.Phase);
         await Roll(f, controller, probe, "8");
@@ -204,7 +207,9 @@ public sealed class SentinelRecoveryTests
         }
         Assert.Equal(["replicaof 10.0.0.2", "rewrite"], wire.Sent.Skip(sentBeforePause));
         probe.Returning = null;
-        await f.Run(controller, "db", 2);
+        await f.Run(controller, "db");
+        await ReadEndpointSlices.Sync(f.Client, fixture.Target.Names.Read);
+        await f.Run(controller, "db");
         var status = (await fixture.Sentinel()).Status!;
         Assert.Equal("Ready", status.Phase);
         Assert.Equal("restored", status.CompletedRestoreUid);
