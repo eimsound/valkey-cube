@@ -11,6 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Keep this substitution scoped to the manager's NativeAOT compilation. -->
+    <IlcArg Include="--substitution:$(MSBuildProjectDirectory)/Serialization/ManagerSubstitutions.xml" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Cubebuilder.KubeMachinery" Version="0.1.0-preview.1" />
     <PackageReference Include="Cubebuilder.ControllerRuntime" Version="0.1.0-preview.1" />
     <PackageReference Include="KubernetesClient" Version="21.0.41" />

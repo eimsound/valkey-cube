@@ -15,11 +15,14 @@ limitations under the License.
 */
 
 using ControllerRuntime;
+using ControllerRuntime.Cache;
 using ControllerRuntime.Healthz;
 using ControllerRuntime.LeaderElection;
 using ControllerRuntime.Manager;
 using ControllerRuntime.Metrics;
 using ControllerRuntime.Webhook;
+using k8s;
+using k8s.Models;
 using KubeMachinery.Schema;
 using Microsoft.Extensions.Logging;
 using ValkeyV1alpha1 = ValkeyCube.Api.V1alpha1;
@@ -63,9 +66,22 @@ var setupLogger = loggerFactory.CreateLogger("Setup");
 var scheme = Scheme.CreateDefault();
 ValkeyV1alpha1.GroupVersionInfo.AddToScheme(scheme);
 // +kubebuilder:scaffold:scheme
+// These watches route by owner, name or labels only. Keep every namespace and
+// resource version, but don't retain unrelated Secret, ConfigMap or Job payloads.
+// Bypass the projected cache for reads so callers always get complete objects.
+var metadataWatches = new Dictionary<Type, CacheObjectOptions>
+{
+    [typeof(V1Secret)] = MetadataOnly<V1Secret>(),
+    [typeof(V1ConfigMap)] = MetadataOnly<V1ConfigMap>(),
+    [typeof(V1Job)] = MetadataOnly<V1Job>(),
+    [typeof(V1Service)] = MetadataOnly<V1Service>(),
+    [typeof(V1PersistentVolumeClaim)] = MetadataOnly<V1PersistentVolumeClaim>()
+};
 var managerOptions = new ManagerOptions
 {
     Scheme = scheme,
+    CacheOptions = new CacheOptions { ByObject = metadataWatches },
+    UncachedTypes = metadataWatches.Keys.ToArray(),
     MetricsServerOptions = new MetricsServerOptions
     {
         BindAddress = options.MetricsAddr,
@@ -167,3 +183,15 @@ using var signalHandler = Ctrl.SetupSignalHandler();
 
 setupLogger.LogInformation("Starting manager");
 await mgr.StartAsync(signalHandler.Token);
+
+static CacheObjectOptions MetadataOnly<T>() where T : IKubernetesObject<V1ObjectMeta>, new() => new()
+{
+    Transform = static obj =>
+    {
+        // The informer transforms a private copy. Annotations can contain a
+        // second copy of the entire resource (kubectl last-applied).
+        obj.Metadata.ManagedFields = null;
+        obj.Metadata.Annotations = null;
+        return new T { ApiVersion = obj.ApiVersion, Kind = obj.Kind, Metadata = obj.Metadata };
+    }
+};
