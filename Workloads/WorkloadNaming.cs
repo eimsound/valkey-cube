@@ -112,6 +112,13 @@ public sealed class WorkloadNaming
         return name;
     }
 
+    internal static IEnumerable<string> ServiceDnsNames(string service, string ns, string clusterDomain)
+    {
+        yield return service;
+        yield return $"{service}.{ns}.svc";
+        yield return $"{service}.{ns}.svc.{clusterDomain}";
+    }
+
     public static string PodFqdn(string podName, string headlessServiceName, string ns, string clusterDomain = "cluster.local") =>
         $"{podName}.{headlessServiceName}.{ns}.svc.{clusterDomain}";
 }

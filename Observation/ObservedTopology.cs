@@ -30,10 +30,17 @@ public sealed record ObservedUser(string Username, string SecretName, string? Se
     internal string? UserUid { get; init; }
     internal long? Generation { get; init; }
 }
+public enum TlsSecretProblem
+{
+    TlsSecretUnavailable, InvalidTlsCa, InvalidTlsCertificate, InvalidTlsKey,
+    TlsCertificateNotYetValid, TlsCertificateExpired, TlsServiceSanMismatch
+}
+public sealed record TlsSecretIssue(TlsSecretProblem Problem, string Message);
 public sealed record ObservedArtifacts(string? AclSecretResourceVersion, string? TlsSecretResourceVersion,
     Observation<CertificateIdentity> DesiredCertificate, IReadOnlyList<ObservedUser> Users,
     IReadOnlyList<string> Issues)
 {
+    public TlsSecretIssue? TlsIssue { get; init; }
     internal bool? ServiceSelectorsMatch { get; init; }
     internal bool DataConfigDrifted { get; init; }
 }

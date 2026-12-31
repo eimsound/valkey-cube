@@ -26,11 +26,10 @@ public sealed class EcosystemProjector(IKubeClient client, IRestMapper? restMapp
         foreach (var service in ServiceBuilder.Build(target))
         {
             if (service.Name == names.Metrics) continue;
-            var host = $"{service.Name}.{target.Namespace}.svc";
-            dns.Add((JsonNode?)JsonValue.Create(service.Name));
-            dns.Add((JsonNode?)JsonValue.Create(host));
-            dns.Add((JsonNode?)JsonValue.Create($"{host}.{clusterDomain}"));
-            if (service.Spec!.ClusterIP == "None") dns.Add((JsonNode?)JsonValue.Create($"*.{host}.{clusterDomain}"));
+            foreach (var host in WorkloadNaming.ServiceDnsNames(service.Name!, target.Namespace, clusterDomain))
+                dns.Add((JsonNode?)JsonValue.Create(host));
+            if (service.Spec!.ClusterIP == "None")
+                dns.Add((JsonNode?)JsonValue.Create(WorkloadNaming.PodFqdn("*", service.Name!, target.Namespace, clusterDomain)));
         }
         var spec = new JsonObject
         {

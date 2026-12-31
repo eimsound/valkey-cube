@@ -193,6 +193,22 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 return await Finish("Progressing", "AwaitingObservation", "Waiting for the dispatched step to converge", 2);
             }
 
+            var assets = snapshot.Cluster?.Artifacts ?? snapshot.Sentinel!.Artifacts;
+            // cert-manager may still be issuing the initial Secret while Pods are provisioned.
+            if (assets.TlsIssue is { } issue && (target.Tls.IssuerRef == null || issue.Problem != TlsSecretProblem.TlsSecretUnavailable))
+            {
+                var reason = issue.Problem.ToString();
+                var loaded = snapshot.Members.Values.Count(m => m.Live?.TlsRotationStatus == TlsRotationStatus.Converged);
+                var message = loaded == 0 ? issue.Message :
+                    $"{issue.Message}. The leaf matches the running certificate on {loaded} of {snapshot.Members.Count} members";
+                var previous = (resource as ValkeyCluster)?.Status?.Conditions ?? (resource as ValkeySentinel)?.Status?.Conditions;
+                if (previous?.Any(c => c.Type == "Degraded" && c.Status == "True" &&
+                    c.Reason == reason && c.Message.StartsWith(message, StringComparison.Ordinal)) != true)
+                    recorder?.Event(resource, "Warning", reason, message);
+                return await Finish(Health(snapshot) == TopologyHealthVerdict.RecoveryRequired ? "RecoveryRequired" : "Degraded",
+                    reason, message, 10);
+            }
+
             if (resource is ValkeyCluster { Spec.ShardAutoscaling.Enabled: true } cluster &&
                 Health(snapshot) == TopologyHealthVerdict.Healthy && !Active(op) &&
                 await ScaleAsync(cluster, snapshot, tracker, now, policy, ct)) return ReconcileResult.RequeueNow();

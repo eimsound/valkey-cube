@@ -36,6 +36,9 @@ internal sealed class ObservationFixture : IValkeyNodeProbe
         san.AddDnsName("*.cache-vkc-peers.ns.svc.cluster.local");
         san.AddDnsName("*.cache-vks-peers.ns.svc.cluster.local");
         san.AddDnsName("*.cache-vks-sent-hl.ns.svc.cluster.local");
+        san.AddDnsName(Target.Names.Client);
+        san.AddDnsName(Target.Names.Read);
+        if (!cluster) san.AddDnsName(Target.Names.SentinelDiscovery);
         san.AddIpAddress(System.Net.IPAddress.Loopback);
         req.CertificateExtensions.Add(san.Build());
         req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));

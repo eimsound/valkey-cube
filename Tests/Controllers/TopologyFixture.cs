@@ -41,6 +41,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal bool EmptyFormerPrimary;
     internal Func<int, ClusterReadings, ClusterReadings>? ClusterView { get; set; }
     private int clusterNodes = 6;
+    internal CertificateIdentity? PeerIdentity { get; set; }
     internal bool Secondary { get; set; }
     internal int Used = 50;
     internal string? Timeout { get; set; }
@@ -187,6 +188,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         if (!voter) config["appendonly"] = "yes";
         config["appendfsync"] = "everysec";
         config["save"] = "";
+        if (request.Tls != null) config["tls-auto-reload-interval"] = "60";
         if (Timeout != null) config["timeout"] = Timeout;
         var mode = voter ? "sentinel" : cluster ? "cluster" : "standalone";
         ClusterNode[] nodes = joined ? Enumerable.Range(0, clusterNodes).Select(n => Node(n, true)).ToArray() : [Node(i, false)];
@@ -210,6 +212,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
                 Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,
             Sentinel: voter ? new(1, false, null, 0) : null,
             Voter: voter ? ObservationFixture.Vote(Ip(SplitVotes && i == 5 ? 1 : Leader(i))) : null);
+        if (request.Tls != null) response = response with { PeerIdentity = PeerIdentity };
         if (ClusterView != null && response.Cluster != null)
             response = response with { Cluster = ClusterView(i, response.Cluster) };
         return Task.FromResult<Observation<NodeReadings>>(new Observation<NodeReadings>.Known(response));

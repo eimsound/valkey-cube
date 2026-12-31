@@ -78,19 +78,12 @@ internal sealed class ValkeyTransport(Socket socket, Stream stream, RemoteCertif
                 TargetHost = tls.TargetHost,
                 AllowTlsResume = tls.AllowTlsResume,
                 AllowRenegotiation = false,
-                CertificateChainPolicy = new()
-                {
-                    TrustMode = X509ChainTrustMode.CustomRootTrust,
-                    ApplicationPolicy = { new Oid("1.3.6.1.5.5.7.3.1") },
-                    DisableCertificateDownloads = true,
-                    RevocationMode = X509RevocationMode.NoCheck
-                },
+                CertificateChainPolicy = ValkeyTlsPem.ServerPolicy(tls.TrustAnchors),
                 ClientCertificates = tls.ClientCertificate is null ? null : new X509CertificateCollection { tls.ClientCertificate }
             };
-            auth.CertificateChainPolicy.CustomTrustStore.AddRange(tls.TrustAnchors.ToArray());
             await ssl.AuthenticateAsClientAsync(auth, deadline.Token);
             if (ssl.RemoteCertificate is not X509Certificate2 leaf ||
-                !leaf.MatchesHostname(tls.TargetHost, allowCommonName: false))
+                !ValkeyTlsPem.MatchesServerName(leaf, tls.TargetHost))
                 throw new System.Security.Authentication.AuthenticationException("Server SAN mismatch");
             return new(socket, ssl, new(leaf));
         }
