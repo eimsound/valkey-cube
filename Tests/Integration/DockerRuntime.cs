@@ -46,7 +46,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
     internal int Restored { get; private set; }
     internal IEnumerable<string> Events => fixture.Events.Events.Select(e => e.Reason);
 
-    internal DockerRuntime(bool cluster)
+    internal DockerRuntime(bool cluster, TimeProvider? userClock = null)
     {
         fixture = new(cluster, spec: new() { Tls = new() { Enabled = false }, Placement = new() { StrictZoneQuorum = false } });
         var scheme = ((IKubeClient)Client).Scheme;
@@ -57,7 +57,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
         Topology = cluster
             ? new ValkeyClusterReconciler(Client, scheme, null, Client, State, executor, Probe, eventRecorder: fixture.Events)
             : new ValkeySentinelReconciler(Client, scheme, null, Client, State, executor, Probe, eventRecorder: fixture.Events);
-        User = new ValkeyUserReconciler(Client, scheme, null, Client, operations, Probe);
+        User = new ValkeyUserReconciler(Client, scheme, null, Client, operations, Probe, clock: userClock);
         Backup = new ValkeyBackupReconciler(Client, scheme, null, Client, operations, Probe, null, artifacts);
         Schedule = new ValkeyScheduledBackupReconciler(Client, scheme, null, Client, clock: ScheduleClock);
         Restore = new ValkeyRestoreReconciler(Client, scheme, null, Client, operations, Probe, artifacts);
@@ -105,7 +105,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
     internal async Task<V1Pod[]> Pods() => (await Client.ListAsync<V1Pod>()).Where(p =>
         p.Metadata.Labels[WorkloadLabels.Target] == Target && p.Metadata.Labels.ContainsKey(WorkloadLabels.Tier)).ToArray();
 
-    private async Task Sync()
+    internal async Task Sync()
     {
         foreach (var pvc in await Client.ListAsync<V1PersistentVolumeClaim>())
         {

@@ -10,6 +10,8 @@ namespace ValkeyCube.Execution;
 
 internal sealed record AclDisconnect(string Member, string Username, long Killed, bool ConfirmedAbsent, DateTimeOffset At);
 
+public enum AclSyncMode { Reload, DisconnectOnly, DisconnectDeletedOnly }
+
 public sealed record AclSyncResult(ExecutionStatus Status, IReadOnlyList<string> Applied, IReadOnlyList<string> Failed)
 {
     internal string? OperationId { get; init; }
@@ -97,7 +99,7 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
 
     public async Task<AclSyncResult> ExecuteAclUserSyncAsync(ExecutionSnapshot snapshot, string requestId,
         InternalCredentialBundle credentials, IReadOnlyList<ApplicationUser> users, IReadOnlyList<ValkeyUserSpec> revoked,
-        CancellationToken ct)
+        CancellationToken ct, AclSyncMode mode = AclSyncMode.Reload)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
         string? operationId = null;
@@ -117,7 +119,8 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
                 if (active.RequestUid != requestId && !executor.AclExpired(active) && !converged)
                     return ExecutionStatus.Blocked;
             }
-            var disconnect = revoked.Concat(users.Where(u => !u.Spec.Enabled).Select(u => u.Spec))
+            var disabled = users.Where(u => !u.Spec.Enabled).Select(u => u.Spec);
+            var disconnect = (mode == AclSyncMode.DisconnectDeletedOnly ? revoked : revoked.Concat(disabled))
                 .Where(u => u.DisconnectOnRevoke).DistinctBy(u => u.Username).ToArray();
             if (disconnect.Any(u => ValkeyAclPolicy.GetValidationError(u) != null)) return ExecutionStatus.PreconditionFailed;
             // A fresh match covers both the projected Secret and the live ACL,
@@ -131,13 +134,16 @@ public sealed partial class PeripheralOperationCoordinator(TransitionExecutor ex
             operationId = op.Id;
             op.DeadlineAt = executor.Deadline;
             await cursor.SaveAsync(op, ct);
-            var primary = snapshot.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known;
-            var address = primary == null ? null : snapshot.Members.GetValueOrDefault(primary.Value)?.PodIp;
-            var projector = new WorkloadProjector(State.Client, snapshot.Target) { BeforeWrite = () => cursor.MutationStarted = true };
-            await projector.ApplyFilesAsync(credentials, users, address, ct);
+            if (mode == AclSyncMode.Reload)
+            {
+                var primary = snapshot.Sentinel?.ConsensusPrimaryMember as Observation<string>.Known;
+                var address = primary == null ? null : snapshot.Members.GetValueOrDefault(primary.Value)?.PodIp;
+                var projector = new WorkloadProjector(State.Client, snapshot.Target) { BeforeWrite = () => cursor.MutationStarted = true };
+                await projector.ApplyFilesAsync(credentials, users, address, ct);
+            }
             foreach (var member in members)
             {
-                bool load = !skipMatching || member.Live?.AclDrifted != false;
+                bool load = mode == AclSyncMode.Reload && (!skipMatching || member.Live?.AclDrifted != false);
                 if (!load && disconnect.Length == 0)
                 {
                     applied.Add(member.Name);

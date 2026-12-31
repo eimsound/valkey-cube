@@ -1,6 +1,8 @@
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Protocol;
+using ValkeyCube.Tests.Controllers;
+using ValkeyCube.Workloads;
 using Xunit;
 using static ValkeyCube.Tests.Controllers.PeripheralFixture;
 using static ValkeyCube.Tests.Integration.DockerRuntime;
@@ -73,6 +75,96 @@ public sealed class DockerAclRevocationTests
             Assert.False(await client.ClientHasUserAsync(name));
             var error = await Assert.ThrowsAsync<Resp3ServerException>(() => Connect(pod, password, name));
             Assert.StartsWith("WRONGPASS", error.Message);
+        }
+    }
+
+    [DockerFact]
+    public Task ClusterMixedRevocationsShareLoadsAndDisconnectNewSessions() => MixedRevocations(true);
+
+    [DockerFact]
+    public Task SentinelMixedRevocationsShareLoadsAndDisconnectNewSessions() => MixedRevocations(false);
+
+    private static async Task MixedRevocations(bool cluster)
+    {
+        var clock = new FakeTimeProvider();
+        await using var f = new DockerRuntime(cluster, clock);
+        await f.Until(async () => (cluster ? (await f.Cluster()).Status?.Phase : (await f.Sentinel()).Status?.Phase) == "Ready");
+        var target = Target();
+        if (!cluster) target.Kind = ValkeyTargetKinds.ValkeySentinel;
+        string[] names = ["alice", "bob", "carol", "dan"];
+        const string password = "test-password";
+        await f.Client.CreateAsync(new V1Secret
+        {
+            Metadata = Meta("password"),
+            Data = new Dictionary<string, byte[]> { ["password"] = "test-password"u8.ToArray() }
+        });
+        foreach (var name in names)
+            await f.Client.CreateAsync(new ValkeyUser
+            {
+                Metadata = Meta(name),
+                Spec = new()
+                {
+                    TargetRef = target, Username = name, PasswordSecretRef = new() { Name = "password" },
+                    AclRules = ["+hello", "+ping"]
+                }
+            });
+
+        async Task Drain()
+        {
+            foreach (var name in names) await f.User.ReconcileAsync(new("ns", name));
+        }
+        await Drain(); // Finalizers
+        await Drain(); // Target bindings
+        await Drain();
+        await f.Sync();
+        clock.Advance(2);
+        await Drain();
+        var alice = await f.Read<ValkeyUser>("alice");
+        var revision = alice.Status!.AppliedRevision;
+        Assert.NotNull(revision);
+        var pods = (await f.Pods()).Where(p => p.Metadata.Labels[WorkloadLabels.Tier] != "sentinel").ToArray();
+        Assert.Equal(cluster ? 6 : 3, pods.Length);
+        var adminPassword = (await f.Credentials()).OperatorPrimaryPassword;
+        async Task<int> Loads(V1Pod pod)
+        {
+            using var admin = await Connect(pod, adminPassword);
+            var stats = (await admin.InfoAsync("commandstats")).Sections["Commandstats"]["cmdstat_acl|load"];
+            return int.Parse(stats.Split(',').Single(field => field.StartsWith("calls="))["calls=".Length..]);
+        }
+        var before = await Task.WhenAll(pods.Select(Loads));
+
+        alice.Spec!.Enabled = false;
+        await f.Client.UpdateAsync(alice);
+        foreach (var name in names[1..]) await f.Client.DeleteAsync(await f.Read<ValkeyUser>(name));
+        await Drain();
+        Assert.Equal(4, (await f.Client.ListAsync<ValkeyUser>()).Count);
+        Assert.Equal(revision, (await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
+
+        // The old file still admits clients after the first round of kills.
+        var sessions = new List<ValkeyClient>();
+        try
+        {
+            foreach (var name in names) sessions.Add(await Connect(pods[0], password, name));
+            await f.Sync();
+            clock.Advance(2);
+            await Drain();
+            Assert.NotEqual(revision, Assert.Single(await f.Client.ListAsync<ValkeyUser>()).Status!.AppliedRevision);
+            foreach (var session in sessions) await Assert.ThrowsAnyAsync<IOException>(() => session.PingAsync());
+        }
+        finally { foreach (var session in sessions) session.Dispose(); }
+
+        for (int i = 0; i < pods.Length; i++)
+        {
+            Assert.Equal(before[i] + 2, await Loads(pods[i]));
+            using var admin = await Connect(pods[i], adminPassword);
+            foreach (var name in names)
+            {
+                if (name == "alice") Assert.False((await admin.AclGetUserAsync(name))!.Enabled);
+                else Assert.Null(await admin.AclGetUserAsync(name));
+                Assert.False(await admin.ClientHasUserAsync(name));
+                var denied = await Assert.ThrowsAsync<Resp3ServerException>(() => Connect(pods[i], password, name));
+                Assert.StartsWith("WRONGPASS", denied.Message);
+            }
         }
     }
 }

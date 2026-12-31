@@ -27,29 +27,45 @@ internal sealed class AclReloadRetry
 
     private static Member Identity(ObservedMember m) => new(m.Name, m.PodUid, m.Live!.RunId, m.Live.AclDigest);
 
+    internal readonly record struct Window(int Remaining, bool DisabledDispatched, bool DeletionDispatched);
+
     // Only defer a repeat against the same still-stale processes. A new member,
     // a restart, different live ACL or desired credentials gets an immediate turn.
-    internal int Remaining(ExecutionSnapshot snapshot, string request, IEnumerable<ObservedMember> members,
-        DateTimeOffset now, string? requiredDispatch = null, string[]? unavailable = null)
+    internal Window RetryWindow(ExecutionSnapshot snapshot, string request, IEnumerable<ObservedMember> members,
+        DateTimeOffset now, string? deletion = null, string[]? unavailable = null)
     {
         if (snapshot.Operation is not { Kind: "AclSync", Phase: "Succeeded" or "Failed" } op ||
             op.TargetUid != snapshot.Target.Uid)
-            return 0;
+            return default;
 
         lock (attempts)
         {
             if (!attempts.TryGetValue(snapshot.Target.Uid, out var last) ||
                 last.Request != request || last.LatestDispatch != op.RequestUid ||
-                requiredDispatch != null && !last.Dispatches.Contains(requiredDispatch) ||
                 (op.Phase == "Failed") != (last.Unavailable.Length > 0) ||
-                !last.Unavailable.SequenceEqual(unavailable ?? [])) return 0;
+                !last.Unavailable.SequenceEqual(unavailable ?? [])) return default;
             // A wall-clock correction must not turn a short retry into an
             // unbounded wait or carry the old backoff into the next attempt.
             double elapsed = (now - last.LoadedAt).TotalSeconds;
-            if (elapsed < 0 || elapsed >= last.Delay) return 0;
+            if (elapsed < 0 || elapsed >= last.Delay) return default;
             foreach (var m in members)
-                if (m.Live == null || !last.Members.Contains(Identity(m))) return 0;
-            return (int)Math.Ceiling(last.Delay - elapsed);
+                if (m.Live == null || !last.Members.Contains(Identity(m))) return default;
+            return new((int)Math.Ceiling(last.Delay - elapsed), last.Dispatches.Count > 0,
+                deletion != null && last.Dispatches.Contains(deletion));
+        }
+    }
+
+    // A disconnect changes the checkpoint but does not reload the file or
+    // extend its deadline. The first user dispatch also covers disabled users.
+    internal void Disconnected(ExecutionSnapshot snapshot, string request, string dispatch)
+    {
+        lock (attempts)
+        {
+            if (!attempts.TryGetValue(snapshot.Target.Uid, out var last) || last.Request != request ||
+                last.LatestDispatch != snapshot.Operation?.RequestUid) return;
+            if (last.Dispatches.Count >= MaxDispatchesPerTarget) last.Dispatches.Remove(last.Dispatches.First());
+            last.Dispatches.Add(dispatch);
+            attempts[snapshot.Target.Uid] = last with { LatestDispatch = dispatch };
         }
     }
 
@@ -61,30 +77,13 @@ internal sealed class AclReloadRetry
         {
             // Either controller may own the next attempt at the same file.
             int index = 0;
-            var loadedAt = now;
-            HashSet<string> dispatches = [];
             if (attempts.TryGetValue(uid, out var last) && last.Request == request &&
                 last.Unavailable.SequenceEqual(unavailable ?? []) && loaded.IsSubsetOf(last.Members) &&
                 now >= last.LoadedAt && now - last.LoadedAt <= TimeSpan.FromSeconds(last.Delay + 15))
-            {
-                // Each deletion gets its own CLIENT KILL. Remember those dispatches
-                // for this window only, without moving the file's retry deadline.
-                if (now - last.LoadedAt < TimeSpan.FromSeconds(last.Delay))
-                {
-                    loadedAt = last.LoadedAt;
-                    index = last.Index;
-                    dispatches = last.Dispatches;
-                }
-                else index = Math.Min(DelaySeconds.Length - 1, last.Index + 1);
-            }
-            if (dispatch != null)
-            {
-                if (dispatches.Count >= MaxDispatchesPerTarget) dispatches.Remove(dispatches.First());
-                dispatches.Add(dispatch);
-            }
+                index = Math.Min(DelaySeconds.Length - 1, last.Index + 1);
             if (attempts.Count >= 256 && !attempts.ContainsKey(uid))
                 attempts.Remove(attempts.MinBy(entry => entry.Value.LoadedAt).Key);
-            attempts[uid] = new(request, dispatch, dispatches, loaded, unavailable ?? [], index, loadedAt);
+            attempts[uid] = new(request, dispatch, dispatch == null ? [] : [dispatch], loaded, unavailable ?? [], index, now);
         }
     }
 

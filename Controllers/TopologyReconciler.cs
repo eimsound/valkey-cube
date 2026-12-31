@@ -224,7 +224,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                         reload = plan.Steps.OfType<AclLoadStep>().Select(s => snapshot.Members[s.TargetMember]).ToArray();
                         // Root watch events bypass RequeueAfter. Wait before writing even
                         // the Preparing checkpoint, which would enqueue another turn.
-                        int remaining = aclRetry.Remaining(snapshot, aclRequest, reload, Now);
+                        int remaining = aclRetry.RetryWindow(snapshot, aclRequest, reload, Now).Remaining;
                         if (remaining > 0) return After(remaining);
 
                         // Selection and the observation read Secrets independently.
