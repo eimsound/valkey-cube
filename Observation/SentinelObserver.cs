@@ -17,9 +17,13 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         var health = new TopologyHealth();
         var members = pass.Inventory.Members;
         var orphans = new List<ObservedMember>();
-        var core = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Core), spec.DataReplicas + 1, orphans);
-        var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
         var voters = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Sentinel), spec.SentinelReplicas, orphans);
+        // During concurrent scale-in, a low-ID standalone Pod must not displace
+        // the elected owner. Consensus still checks every core Pod, including surplus.
+        var reported = voters.Where(TopologyHealth.HealthyVoter).Select(v => v.Live!.Vote!.Master.Host).ToHashSet();
+        var core = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Core), spec.DataReplicas + 1, orphans,
+            m => m.Live?.Role == ObservedNodeRole.Primary && m.PodAddress != null && reported.Contains(m.PodAddress));
+        var readers = TopologyHealth.Select(members.Where(m => m.Tier == MemberTier.Reader), spec.ReadReplicas, orphans);
         pass.Inventory.SeparateRetained(orphans);
         health.Inspect(pass, target, orphans);
         if (core.Length != spec.DataReplicas + 1 || readers.Length != spec.ReadReplicas || voters.Length != spec.SentinelReplicas)
@@ -33,8 +37,9 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         if (consensus is Observation<string>.Known known)
         {
             var address = core.Single(m => m.Name == known.Value).PodAddress;
-            if (core.Concat(readers).Any(m => m.Live?.PrimaryEndpoint is { } upstream && upstream.Host != address))
-                health.Degrade("Replica follows a different primary");
+            if (core.Concat(readers).Any(m => m.Live is { Role: ObservedNodeRole.Replica } node &&
+                (node.PrimaryEndpoint is not { Port: ValkeyConfigRenderer.DataPort } upstream || upstream.Host != address)))
+                health.Degrade("Replica is not linked to the elected primary");
         }
         return new(core, readers, voters, orphans.ToImmutableArray(), pass.Inventory.Retained.ToImmutableArray(), consensus, pass.Artifacts, health.Verdict(fresh), health.Reasons);
     }
@@ -57,9 +62,12 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
             }
             if (!identities.Add(id) || !addresses.Add(voter.PodAddress!))
                 return new Observation<string>.Unknown("Duplicate voter identity");
-            if (!vote.QuorumAvailable || vote.MasterFlags.Any(flag => flag is "s_down" or "o_down" or "disconnected"))
-                health.Degrade($"{voter.Name} reports unhealthy quorum or master");
             if (vote.ReportedAddress != vote.Master) return new Observation<string>.Unknown("Sentinel address and master disagree");
+            if (!TopologyHealth.HealthyVoter(voter))
+            {
+                health.Degrade($"{voter.Name} reports unhealthy quorum or master");
+                continue;
+            }
             votes.Add(vote.Master);
         }
         if (votes.Distinct().Count() > 1) return new Observation<string>.Unknown("Sentinels disagree");
@@ -74,7 +82,7 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
             return new Observation<string>.Unknown("No unique data primary matching Sentinel quorum");
         foreach (var peer in primaries.Where(m => m != primary))
         {
-            if (!TopologyHealth.UnattachedReplica(peer, status))
+            if (!TopologyHealth.UnattachedReplica(peer, status, primary))
                 return new Observation<string>.Unknown("Competing data primaries");
             health.Degrade($"{peer.Name} awaiting replica attachment");
         }

@@ -78,7 +78,7 @@ kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused"
 kubectl wait --for=condition=Paused vkc/prod-cluster --timeout=2m
 ```
 
-The controller continues observation and preserves the checkpoint for dispatched work. It pauses planned changes. Native failover and previously dispatched work can continue. User, backup and restore controllers wait for the target to resume. Check the desired configuration before resuming because the operator will correct drift.
+The controller continues observation and preserves the checkpoint for dispatched work. It pauses planned changes. Pod routing labels still follow verified roles and replication links so Services can withdraw unsafe endpoints during maintenance. Native failover and previously dispatched work can continue. User, backup and restore controllers wait for the target to resume. Check the desired configuration before resuming because the operator will correct drift.
 
 ```sh
 kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused":false,"reason":null}}}'

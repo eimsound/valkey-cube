@@ -50,8 +50,9 @@ internal sealed partial class Planner
         if (policy.DispatchedStep is { } step)
         {
             if (op.CurrentStepId != step.StepId) return false;
-            // Infrastructure has no DP4 readiness signal. Its SSA can always be reconciled again.
-            if (step is ProjectInfrastructureStep) return true;
+            if (step is ProjectInfrastructureStep infrastructure)
+                return infrastructure.ReadRole == null || infrastructure.ReadRole == ServiceBuilder.ReadRole(readers) &&
+                    artifacts.ServiceSelectorsMatch == true;
             if (step is ProjectFilesStep)
                 return !policy.ConfigMapMissing && artifacts.AclSecretResourceVersion != null && artifacts.Issues.Count == 0;
             if (step is EvictMemberPodStep evict)
@@ -79,18 +80,20 @@ internal sealed partial class Planner
                 ControlledSentinelFailoverStep s => Known(st?.ConsensusPrimaryMember) is { } winner && winner != s.CurrentPrimaryMember,
                 ClusterMeetStep s => Get(s.PeerMember)?.Live?.NativeId is { } id &&
                     Get(s.CoordinatorMember)?.Live?.KnownClusterNodeIds.Contains(id) == true,
-                ClusterReplicateStep s => Get(s.ReplicaMember)?.Live?.PrimaryEndpoint is { } endpoint &&
-                    Get(s.PrimaryMember)?.PodAddress == endpoint.Host && endpoint.Port == ValkeyConfigRenderer.DataPort,
-                ReplicaOfStep s => Get(s.ReplicaMember)?.Live is { } node && node.PrimaryEndpoint == s.PrimaryEndpoint,
-                DynamicConfigSetStep s => Get(s.TargetMember)?.Live?.DynamicConfigDrift.Count == 0,
+                ClusterReplicateStep s => TopologyHealth.Linked(Get(s.ReplicaMember)?.Live, Get(s.PrimaryMember)?.PodAddress),
+                ReplicaOfStep s => s.PrimaryEndpoint is { Port: ValkeyConfigRenderer.DataPort } endpoint &&
+                    TopologyHealth.Linked(Get(s.ReplicaMember)?.Live, endpoint.Host),
+                DynamicConfigSetStep s => Get(s.TargetMember)?.Live is { } data &&
+                    s.Directives.All(d => !data.DynamicConfigDrift.ContainsKey(d.Key)),
                 SentinelSetStep s => Get(s.VoterMember)?.Live is { } voter &&
                     s.Directives.All(d => !voter.DynamicConfigDrift.ContainsKey(d.Key)),
-                SentinelResetStep s => Get(s.VoterMember) is { } v && HealthyVoter(v) &&
+                SentinelResetStep s => Get(s.VoterMember) is { } v && TopologyHealth.HealthyVoter(v) &&
                     !HasGhosts(v, inventory.Values),
                 AclLoadStep s => Get(s.TargetMember)?.Live?.AclDrifted == false,
                 ClusterForgetStep s => s.SurvivingRecipientMembers.All(name =>
                     Get(name)?.Live?.KnownClusterNodeIds.Contains(s.ForgottenNativeId) == false),
-                SyncRoleLabelStep s => Get(names.Pod(s.Member))?.CurrentRoleLabel == s.Member.Role.ToString().ToLowerInvariant(),
+                SyncRoleLabelStep s => Get(names.Pod(s.Member)) is { } pod &&
+                    pod.CurrentRoleLabel == s.RoleLabel && pod.Serving == s.Serving,
                 _ => false
             };
         }

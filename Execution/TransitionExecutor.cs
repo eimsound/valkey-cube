@@ -45,7 +45,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                     !await cursor.IsCurrentAsync(ct)) return ExecutionStatus.PreconditionFailed;
                 var projector = new WorkloadProjector(state.Client, snapshot.Target);
                 foreach (SyncRoleLabelStep label in plan.Steps)
-                    await projector.SyncMemberRoleLabelAsync(label.Member, ct);
+                    await projector.SyncMemberRoleLabelAsync(label.Member, ct, label.Serving, label.Expectations.SingleOrDefault()?.PodUid);
                 return ExecutionStatus.Succeeded;
             }
             if (cursor.Active is { Phase: not (Blocked or Preparing) } or { RequestUid: not null })
@@ -55,6 +55,21 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
             return result;
         }, ct);
         return (status, rejection, rejection == null ? TimeSpan.Zero : state.RetryAfter(rejection));
+    }
+
+    // Declarative endpoint updates never acquire or replace an operation checkpoint.
+    internal Task<ExecutionStatus> ProjectEndpointsAsync(ExecutionSnapshot snapshot, CancellationToken ct)
+    {
+        var changes = EndpointProjection.Plan(snapshot.Cluster, snapshot.Sentinel);
+        if (changes.Count == 0) return Task.FromResult(ExecutionStatus.Succeeded);
+        return state.RunAsync(snapshot, async cursor =>
+        {
+            if (!await cursor.IsCurrentAsync(ct)) return ExecutionStatus.PreconditionFailed;
+            var projector = new WorkloadProjector(state.Client, snapshot.Target);
+            foreach (var step in changes)
+                await projector.SyncMemberRoleLabelAsync(step.Member, ct, step.Serving, step.Expectations.Single().PodUid);
+            return ExecutionStatus.Succeeded;
+        }, ct);
     }
 
     // Only DP5 can prove an in-flight action converged. A deadline never grants permission to replay.
@@ -240,7 +255,7 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
                 await projector.ApplyMemberAsync(s.Member, credentials, ct, s.ColdRestore);
                 break;
             case SyncRoleLabelStep s:
-                await projector.SyncMemberRoleLabelAsync(s.Member, ct);
+                await projector.SyncMemberRoleLabelAsync(s.Member, ct, s.Serving, s.Expectations.SingleOrDefault()?.PodUid);
                 break;
             case DeleteReplacedPvcStep s:
                 var old = snapshot.Members.Values.SingleOrDefault(m => m.PvcName == s.PvcName);

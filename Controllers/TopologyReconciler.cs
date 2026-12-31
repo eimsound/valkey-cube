@@ -125,6 +125,8 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             {
                 // DP5 checks dispatched work first. Keep its checkpoint intact until maintenance ends.
                 var (observed, evidence, at) = await ObservePolicyAsync(false);
+                // Native failover continues during maintenance.
+                if (await executor.ProjectEndpointsAsync(observed, ct) != ExecutionStatus.Succeeded) return After(1);
                 var pause = observed.Plan(at, evidence) as PlanDecision.Paused;
                 await PublishAsync(resource, observed, "Paused", "MaintenancePaused",
                     pause?.Reason ?? maintenance.Reason ?? "Maintenance paused", [], null, Active(observed.Operation), ct);
@@ -164,6 +166,7 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             }
 
             var (snapshot, policy, now) = await ObservePolicyAsync(credentials.OperatorSecondaryPassword != null);
+            if (await executor.ProjectEndpointsAsync(snapshot, ct) != ExecutionStatus.Succeeded) return After(1);
             var op = snapshot.Operation;
 
             async Task<ReconcileResult> Finish(string phase, string reason, string message, double delay,

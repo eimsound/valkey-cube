@@ -30,6 +30,7 @@ public sealed record NodeReadings(HelloInfo Hello, ServerInfo Server, RoleInfo R
     TlsInfo? Tls = null, RemoteCertificateInfo? RemoteCertificate = null, ClusterReadings? Cluster = null,
     SentinelInfo? Sentinel = null, SentinelReadings? Voter = null)
 {
+    public bool? KeyspaceEmpty { get; init; }
     public CertificateIdentity? PeerIdentity { get; init; } = RemoteCertificate == null ? null :
         new(RemoteCertificate.SerialNumber, RemoteCertificate.Sha256Fingerprint);
 }
@@ -118,7 +119,9 @@ public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IV
             Memory = (await client.InfoAsync("memory", ct)).Memory,
             Tls = (await client.InfoAsync("tls", ct)).Tls
         };
-        if (request.Kind != ProbeKind.ClusterData) return result;
+        if (request.Kind == ProbeKind.SentinelData)
+            return role is RoleInfo.Primary { Offset: 0 }
+                ? result with { KeyspaceEmpty = (await client.InfoAsync("keyspace", ct)).KeyspaceEmpty } : result;
         return result with
         {
             NativeId = await client.ClusterMyIdAsync(ct),

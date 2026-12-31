@@ -93,7 +93,10 @@ internal sealed class TopologyPolicyTracker
             {
                 var ids = cluster.Shards.Select(s => s.ShardId.ToString(CultureInfo.InvariantCulture)).ToHashSet();
                 foreach (var stale in primaries.Keys.Except(ids).ToArray()) primaries.Remove(stale);
-                foreach (var shard in cluster.Shards) Track(shard.ShardId.ToString(CultureInfo.InvariantCulture), shard.PrimaryMember);
+                // A slotless bootstrap candidate may change as Pods arrive.
+                foreach (var shard in cluster.Shards.Where(s => s.Slots.Count > 0 &&
+                    cluster.UnassignedSlotRanges.Count == 0 && cluster.ConflictingSlots.Count == 0))
+                    Track(shard.ShardId.ToString(CultureInfo.InvariantCulture), shard.PrimaryMember);
                 if (shards is > 0 && shards != cluster.Shards.Count) Scaled(now);
                 shards = cluster.Shards.Count;
                 if (cluster.Health == TopologyHealthVerdict.Healthy && MemoryPercent(snapshot) is decimal percent)
