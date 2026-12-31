@@ -37,8 +37,6 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 Install `kubectl` and cert-manager first. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Choose one method to install the operator and all six CRDs.
 
-In preview.5, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`.
-
 **Helm (OCI chart)**
 
 ```sh

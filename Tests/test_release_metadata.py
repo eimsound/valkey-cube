@@ -11,7 +11,8 @@ class ReleaseMetadataTests(unittest.TestCase):
     chart = yaml.safe_load(Path("dist/chart/Chart.yaml").read_text())
     version = chart["version"]
     manager = yaml.safe_load(Path("dist/chart/values.yaml").read_text())["manager"]
-    guides = ("README.md", "docs/src/getting-started.md", "docs/src/zh/getting-started.md")
+    install_guides = ("docs/src/getting-started.md", "docs/src/zh/getting-started.md")
+    guides = ("README.md", *install_guides)
 
     def test_image_and_runtime_versions(self):
         self.assertEqual(self.chart["appVersion"], self.version)
@@ -44,7 +45,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         request = resources["requests"]["memory"]
         limit = resources["limits"]["memory"]
         release = re.escape(self.version.split("-")[-1])
-        for path in self.guides:
+        for path in self.install_guides:
             with self.subTest(path=path):
                 doc = Path(path).read_text()
                 self.assertRegex(doc, rf"{release}.*`{request}`.*`{limit}`")
