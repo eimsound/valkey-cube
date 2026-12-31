@@ -50,6 +50,10 @@ public sealed class ExecutionSnapshot
     private ValkeySentinelStatus? SentinelStatus { get; }
     internal IReadOnlyDictionary<string, ObservedMember> Members { get; }
 
+    internal bool PreviouslyStarted(ObservedMember member) =>
+        (ClusterStatus?.Members ?? SentinelStatus?.Members)?.Any(m => m.Name == member.Name &&
+            m.Incarnation == member.Incarnation && (m.PodUid != null || m.ObservedRole != null)) == true;
+
     public ExecutionSnapshot(ValkeyCluster live, ObservedClusterTopology observed)
     {
         Target = new(live.DeepCopy());
@@ -137,23 +141,23 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
         internal ValkeyOperationRecord? Active => snapshot.Operation is { Phase: not (Succeeded or Failed) } op ? op : null;
 
         private async Task<(string Uid, string Version, ValkeyOperationRecord? Operation, string? CompletedRestoreUid)>
-            ReadStatusAsync(CancellationToken ct)
+            ReadStatusAsync(IReader reader, CancellationToken ct)
         {
             var t = snapshot.Target;
             var key = new NamespacedName(t.Namespace, t.Names.Name);
             if (t.Names.IsCluster)
             {
-                var c = await owner.Client.GetAsync<ValkeyCluster>(key, ct);
+                var c = await reader.GetAsync<ValkeyCluster>(key, ct);
                 return (c.Metadata.Uid, c.Metadata.ResourceVersion, c.Status?.Operation, c.Status?.CompletedRestoreUid);
             }
-            var s = await owner.Client.GetAsync<ValkeySentinel>(key, ct);
+            var s = await reader.GetAsync<ValkeySentinel>(key, ct);
             return (s.Metadata.Uid, s.Metadata.ResourceVersion, s.Status?.Operation, s.Status?.CompletedRestoreUid);
         }
 
         // A re-entrant acquisition does not issue SSA. Check that the observed lease is still current.
-        internal async Task<bool> IsCurrentAsync(CancellationToken ct)
+        internal async Task<bool> IsCurrentAsync(CancellationToken ct, IReader? reader = null)
         {
-            var latest = await ReadStatusAsync(ct);
+            var latest = await ReadStatusAsync(reader ?? owner.Client, ct);
             return latest.Uid == snapshot.Target.Uid && latest.Version == version;
         }
 
@@ -168,7 +172,7 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
         };
 
         // Retry only a definitive outcome. A newer observation is required before dispatching any more work.
-        internal async Task SaveRejectionAsync(ValkeyOperationRecord op)
+        internal async Task SaveRejectionAsync(ValkeyOperationRecord op, IReader? reader)
         {
             MutationStarted = false;
             // Preflight may have consumed the reconcile token. Limit cleanup to this status write.
@@ -184,7 +188,7 @@ public sealed class OperationStateMachine(IKubeClient client, TimeProvider? cloc
                 }
                 catch (Exception e) when (KubeErrorHelper.IsConflict(e))
                 {
-                    var latest = await ReadStatusAsync(ct);
+                    var latest = await ReadStatusAsync(reader ?? owner.Client, ct);
                     // Kubernetes timestamps round-trip at microsecond precision.
                     if (latest.Version == version || latest.Uid != snapshot.Target.Uid ||
                         latest.CompletedRestoreUid != snapshot.CompletedRestoreUid ||

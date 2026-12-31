@@ -13,6 +13,8 @@ using ValkeyCube.Workloads.Jobs;
 
 namespace ValkeyCube.Workloads;
 
+internal sealed class PodCreationRejectedException : Exception;
+
 public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
 {
     internal Action? BeforeWrite { get; init; }
@@ -121,19 +123,26 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
     // A returning member must never provision a replacement claim. Recheck the
     // original volume through the API reader before the create-only Pod write.
     internal async Task<bool> RecreatePodAsync(WorkloadMember member, InternalCredentialBundle credentials,
-        string expectedPvcUid, IReader reader, CancellationToken ct)
+        string expectedPvcUid, bool requireBound, IReader reader, CancellationToken ct)
     {
         V1PersistentVolumeClaim claim;
         try { claim = await reader.GetAsync<V1PersistentVolumeClaim>(new(target.Namespace, target.Names.Pvc(member)), ct); }
         catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex)) { return false; }
         var meta = claim.Metadata;
-        if (meta.Uid != expectedPvcUid || meta.DeletionTimestamp != null || claim.Status?.Phase != "Bound" ||
+        if (meta.Uid != expectedPvcUid || meta.DeletionTimestamp != null || claim.Status?.Phase == "Lost" ||
+            requireBound && claim.Status?.Phase != "Bound" ||
             meta.OwnerReferences?.Any(o => o.Controller == true && o.Uid != target.Uid) == true ||
             WorkloadLabels.Member(target, member, pod: false).Any(p => p.Key.StartsWith(WorkloadLabels.Prefix, StringComparison.Ordinal) &&
                 (meta.Labels?.TryGetValue(p.Key, out var value) != true || value != p.Value))) return false;
 
-        await EnsurePodAsync(target.Names.Pod(member),
-            () => PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
+        // The plan observed absence. Even an owned Pod now has an unverified UID.
+        try
+        {
+            await reader.GetAsync<V1Pod>(new(target.Namespace, target.Names.Pod(member)), ct);
+            return false;
+        }
+        catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex)) { }
+        await CreatePodAsync(PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
         return true;
     }
 
@@ -159,10 +168,22 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         }
         catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex))
         {
-            // POST cannot overwrite a Pod created between the read and the write.
-            var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(build()))!;
-            BeforeWrite?.Invoke();
-            await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct);
+            await CreatePodAsync(build(), ct);
+        }
+    }
+
+    private async Task CreatePodAsync(PodApplyConfiguration desired, CancellationToken ct)
+    {
+        // POST cannot overwrite a Pod created between the read and the write.
+        var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(desired))!;
+        BeforeWrite?.Invoke();
+        try { await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct); }
+        catch (KubeApiException e) when (e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized
+            or HttpStatusCode.Forbidden or HttpStatusCode.UnprocessableEntity or HttpStatusCode.TooManyRequests)
+        {
+            // Only the create response proves rejection. A PVC write or Pod GET
+            // can return the same status code earlier in ApplyMemberAsync.
+            throw new PodCreationRejectedException();
         }
     }
 
