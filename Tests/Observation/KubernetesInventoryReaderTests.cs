@@ -27,7 +27,9 @@ public sealed class KubernetesInventoryReaderTests
         {
             Metadata = new()
             {
-                Name = "capture", NamespaceProperty = "ns", Labels = WorkloadLabels.ForBackup(f.Target, backup),
+                Name = "capture",
+                NamespaceProperty = "ns",
+                Labels = WorkloadLabels.ForBackup(f.Target, backup),
                 OwnerReferences = [new() { Kind = "Job", ApiVersion = "batch/v1", Name = "daily", Uid = "job", Controller = true }]
             },
             Spec = new() { Containers = [new() { Name = "upload" }] },
