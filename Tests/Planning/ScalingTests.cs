@@ -450,8 +450,14 @@ public class ScalingTests
         // primary is still subject to its eviction budget.
         var missing = drained[1] with
         {
-            PodPresence = ObjectPresence.Missing, PodUid = null, PodAddress = null, PodReady = false,
-            PvcPresence = ObjectPresence.Missing, PvcUid = null, PvcBound = false, Runtime = Unknown<ObservedNodeRuntime>()
+            PodPresence = ObjectPresence.Missing,
+            PodUid = null,
+            PodAddress = null,
+            PodReady = false,
+            PvcPresence = ObjectPresence.Missing,
+            PvcUid = null,
+            PvcBound = false,
+            Runtime = Unknown<ObservedNodeRuntime>()
         };
         var remaining = Execute(Plan(view with { Orphans = [drained[0], missing] }, Spec(3)), "ShardScaleIn");
         Assert.Equal(drained[0].Name, remaining.Single<EvictMemberPodStep>().MemberName);
