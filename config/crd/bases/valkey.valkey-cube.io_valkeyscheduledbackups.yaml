@@ -130,6 +130,12 @@ spec:
                       spool:
                         description: 'Spool storage settings for the 3-step Backup Job (capture -> valkey-check-rdb -> upload).'
                         properties:
+                          accessMode:
+                            default: ReadWriteOncePod
+                            enum:
+                            - ReadWriteOncePod
+                            - ReadWriteOnce
+                            type: string
                           maxBytes:
                             description: Hard byte ceiling enforced by valkey-tool before every write during capture.
                             format: int64

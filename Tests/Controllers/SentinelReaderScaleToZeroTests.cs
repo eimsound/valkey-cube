@@ -83,6 +83,8 @@ public class SentinelReaderScaleToZeroTests
         await f.Turn();
         Assert.Contains(await f.Client.ListAsync<V1Pod>(), p => p.Metadata.Uid == reader.Metadata.Uid);
         f.Unreachable.Clear();
+        Assert.Equal(TimeSpan.FromSeconds(2), (await f.Turn()).RequeueAfter);
+        f.Clock.Advance(2);
         await f.Turn();
         Assert.Equal(original.Select(p => p.Metadata.Uid).Order(),
             (await f.Client.ListAsync<V1Pod>()).Select(p => p.Metadata.Uid).Order());

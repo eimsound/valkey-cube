@@ -194,7 +194,8 @@ internal sealed partial class Planner
         foreach (var member in moves.SelectMany(m => new[] { m.Source, m.Target }).DistinctBy(m => m.Name))
         {
             if (member.Live?.Memory is not { UsedMemory: >= 0, UsedMemoryRss: >= 0 } memory) return false;
-            decimal? ceiling = limit;
+            decimal? ceiling = member.MemoryLimitBytes;
+            if (limit.HasValue && ceiling.HasValue) ceiling = Math.Min(ceiling.Value, limit.Value);
             if (memory.MaxMemory is > 0 and var max) ceiling = Math.Min(ceiling ?? max, max);
             if (ceiling == null) return false;
             ceilings[member.Name] = ceiling.Value;

@@ -108,6 +108,7 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         if (stale.Count > 0) health.Degrade("Stale cluster peers");
         return new(shards.ToImmutableArray(), readers, orphans.ToImmutableArray(), pass.Inventory.Retained.ToImmutableArray(),
             stale, ledger.Assigned, ledger.Missing,
-            ledger.Conflicts, ledger.Migrations, ledger.MaxEpoch, ledger.Owners, pass.Artifacts, health.Verdict(fresh), health.Reasons);
+            ledger.Conflicts, ledger.Migrations, ledger.MaxEpoch, ledger.Owners, pass.Artifacts, health.Verdict(fresh), health.Reasons)
+        { Readings = pass.Evidence };
     }
 }

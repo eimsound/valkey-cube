@@ -28,7 +28,7 @@ using ValkeyCube.Observation;
 namespace ValkeyCube.Controllers;
 
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters"], Verbs = ["get", "list", "watch", "patch"])]
-[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters/status"], Verbs = ["get", "patch"])]
+[KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters/status"], Verbs = ["get", "patch", "update"])]
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyclusters/finalizers"], Verbs = ["update"])]
 [KubebuilderRbac(Groups = ["valkey.valkey-cube.io"], Resources = ["valkeyusers"], Verbs = ["get", "list", "watch"])]
 [KubebuilderRbac(Groups = [""], Resources = ["pods", "persistentvolumeclaims", "services", "secrets", "configmaps"], Verbs = ["get", "list", "watch", "create", "patch", "delete"])]

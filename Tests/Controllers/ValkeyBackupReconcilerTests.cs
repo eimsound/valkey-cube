@@ -63,6 +63,7 @@ public sealed class ValkeyBackupReconcilerTests
     [InlineData("job", false)]
     [InlineData("manifest", false)]
     [InlineData("wrongShard", false)]
+    [InlineData("timeout", false)]
     [InlineData("cancel", false)]
     public async Task RdbBarrierAndArtifactLifecycle(string outcome, bool delete)
     {
@@ -89,6 +90,22 @@ public sealed class ValkeyBackupReconcilerTests
         Assert.Equal(4, job.Spec.Template.Spec.InitContainers.Count);
         Assert.Equal("verify-rdb", job.Spec.Template.Spec.InitContainers.Last().Name);
         Assert.Equal("upload", job.Spec.Template.Spec.Containers.Single().Name);
+        Assert.Equal(3600L, job.Spec.ActiveDeadlineSeconds);
+        if (outcome == "timeout")
+        {
+            var worker = new V1Pod { Metadata = Meta("stuck"), Spec = job.Spec.Template.Spec };
+            worker.Metadata.Labels = job.Spec.Template.Metadata.Labels;
+            await f.Client.CreateAsync(worker);
+            f.Clock.Advance(3601);
+            await f.Run(f.Backup, "backup");
+            Assert.Empty(await f.Client.ListAsync<V1Job>());
+            Assert.NotEqual("Failed", (await f.F.Cluster()).Status!.Operation!.Phase);
+            await f.Client.DeleteAsync(worker);
+            await f.Run(f.Backup, "backup");
+            Assert.Equal("Failed", (await f.F.Cluster()).Status!.Operation!.Phase);
+            Assert.Equal("BackupDeadlineExceeded", (await f.Read<ValkeyBackup>("backup")).Status!.Conditions![0].Reason);
+            return;
+        }
         if (outcome == "cancel")
         {
             await f.Client.DeleteAsync(backup);

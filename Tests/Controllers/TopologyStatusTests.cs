@@ -14,6 +14,31 @@ public sealed class TopologyStatusCollection;
 [Collection("Topology status")]
 public sealed class TopologyStatusTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClientPublicationIsIndependentOfReadAvailability(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        await f.Bootstrap();
+        var slice = Assert.Single(await f.Client.ListAsync<V1EndpointSlice>(), s => s.Metadata.Name == f.Target.Names.Client + "-slice");
+        var valid = slice.Endpoints.First();
+        slice.Endpoints = cluster ? [] : [valid, new()
+        {
+            Addresses = ["10.0.99.99"], Conditions = new() { Ready = true }
+        }];
+        await f.Client.UpdateAsync(slice);
+        await f.Turn();
+        var conditions = await Conditions(f);
+        Check(conditions, "Ready", "False");
+        Check(conditions, "ReadServiceAvailable", "True");
+        Assert.Equal(cluster ? "AwaitingClientEndpoint" : "AwaitingPrimaryEndpoint", Check(conditions, "Progressing", "True").Reason);
+        slice.Endpoints = [valid, valid];
+        await f.Client.UpdateAsync(slice);
+        await f.Turn();
+        Check(await Conditions(f), "Ready", "True");
+    }
+
     private static async Task<List<V1Condition>> Conditions(TopologyFixture f) =>
         f.Target.Cluster != null ? (await f.Cluster()).Status!.Conditions! : (await f.Sentinel()).Status!.Conditions!;
 
@@ -76,6 +101,7 @@ public sealed class TopologyStatusTests
         Assert.Equal("AwaitingReadEndpoint", Check(waiting, "Progressing", "True").Reason);
         Assert.Equal(TimeSpan.FromSeconds(1), retry.RequeueAfter);
 
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         var ready = await Conditions(f);
@@ -91,7 +117,7 @@ public sealed class TopologyStatusTests
     {
         using var f = new TopologyFixture(cluster);
         await f.Bootstrap();
-        var slice = Assert.Single(await f.Client.ListAsync<V1EndpointSlice>());
+        var slice = Assert.Single(await f.Client.ListAsync<V1EndpointSlice>(), s => s.Metadata.Name == f.Target.Names.Read + "-slice");
         var valid = slice.Endpoints[0];
         var pod = valid.TargetRef;
         slice.Endpoints =
@@ -326,6 +352,7 @@ public sealed class TopologyStatusTests
         await Pause(false);
         if (!cluster) await f.ReadyPods();
         await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         var ready = await Conditions(f);
@@ -370,6 +397,7 @@ public sealed class TopologyStatusTests
         Assert.Equal(started, Check(await Conditions(f), "Bootstrapping", "True").LastTransitionTime);
         f.Clock.Advance(10);
         await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         Assert.Equal("Ready", (await f.Cluster()).Status!.Phase);
@@ -438,6 +466,7 @@ public sealed class TopologyStatusTests
         f.SplitVotes = false;
         f.Unreachable.Clear();
         await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         Check(await Conditions(f), "Ready", "True");
@@ -504,6 +533,7 @@ public sealed class TopologyStatusTests
         var resumed = (await f.Sentinel()).Status!;
         Assert.Equal("db-vks-data-0", resumed.CurrentPrimary);
         Assert.Equal("Progressing", resumed.Phase);
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         Assert.Equal("Ready", (await f.Sentinel()).Status!.Phase);
@@ -540,6 +570,7 @@ public sealed class TopologyStatusTests
         var completed = Check(consensus.Conditions!, "Bootstrapping", "False").LastTransitionTime;
         Assert.Equal(f.Clock.GetUtcNow().UtcDateTime, completed);
         await f.ReadyPods();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         f.Clock.Advance(10);
         await f.Turn();

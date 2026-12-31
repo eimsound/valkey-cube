@@ -522,6 +522,11 @@ public sealed partial class ValkeyBackupSpoolSpec
     [KubebuilderValidation(EnumValues = ["EmptyDir", "EphemeralPvc"])]
     public string StorageType { get; set; } = "EmptyDir";
 
+    [JsonPropertyName("accessMode")]
+    [KubebuilderDefault(ValkeyAccessModes.ReadWriteOncePod)]
+    [KubebuilderValidation(EnumValues = [ValkeyAccessModes.ReadWriteOncePod, ValkeyAccessModes.ReadWriteOnce])]
+    public string AccessMode { get; set; } = ValkeyAccessModes.ReadWriteOncePod;
+
     [JsonPropertyName("sizeLimit")]
     [KubebuilderDefault("20Gi")]
     [KubebuilderValidation(MinLength = 2, MaxLength = 32, Pattern = "^[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|K|M|G|T|P|E)?$")]
@@ -573,7 +578,7 @@ public sealed partial class ValkeyOperationRecord
     [JsonPropertyName("kind")]
     [KubebuilderValidation(EnumValues = [
         "Bootstrap", "RollingUpgrade", "Failback", "ShardScaleOut", "ShardScaleIn",
-        "ReaderScale", "ConfigSync", "AclSync", "BackupBarrier", "Restore", "Recovery"])]
+        "ReaderScale", "ConfigSync", "AclSync", "BackupBarrier", "Restore", "Recovery", "ColdRestart"])]
     public string? Kind { get; set; }
 
     [JsonPropertyName("phase")]

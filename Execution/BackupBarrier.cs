@@ -23,6 +23,7 @@ public sealed record AcquiredBackupBarrier(string TargetUid, string RequestUid, 
 
 public sealed partial class PeripheralOperationCoordinator
 {
+    internal const long BackupLagLimitBytes = 1_048_576;
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     private static string? Fingerprint(ExecutionSnapshot snapshot)
@@ -68,7 +69,7 @@ public sealed partial class PeripheralOperationCoordinator
                 !TopologyHealth.ReadyPrimary(primary)) return false;
             var source = members.Where(m => Healthy(m) && TopologyHealth.Linked(m.Live, primary.PodAddress) &&
                 m.Live?.ReplicationLagBytes is Observation<long>.Known { Value: >= 0 } lag &&
-                lag.Value <= t.Placement.Failback.MaxLagBytes).OrderBy(m => m.Tier).ThenBy(m => m.Name, StringComparer.Ordinal)
+                lag.Value <= BackupLagLimitBytes).OrderBy(m => m.Tier).ThenBy(m => m.Name, StringComparer.Ordinal)
                 .FirstOrDefault() ?? (fallback && Healthy(primary) ? primary : null);
             if (source == null) return false;
             targets.Add(new(new(id, source.PodIp!.ToString(), ValkeyConfigRenderer.DataPort, slots.ToImmutableArray(),

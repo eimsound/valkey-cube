@@ -126,7 +126,15 @@ public class EndpointProjectionTests
         await AwaitingPublication();
         Assert.Equal(readers, await ServingReaders());
         await ReadEndpointSlices.Sync(f.Client, service);
-        for (int i = 0; i <= readers.Length; i++)
+        await f.Turn();
+        Assert.Empty(await ServingReaders());
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
+        Assert.Equal(TimeSpan.FromSeconds(2), (await f.Turn()).RequeueAfter);
+        f.Clock.Advance(1.5);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), (await f.Turn()).RequeueAfter);
+        Assert.Equal(readers.Length, (await f.Client.ListAsync<V1Pod>()).Count(p => p.Metadata.Labels[WorkloadLabels.Tier] == "reader"));
+        f.Clock.Advance(0.5);
+        for (int i = 0; i <= readers.Length * 2; i++)
         {
             await f.Turn();
             Assert.Equal(initial, await Endpoints(f, service));

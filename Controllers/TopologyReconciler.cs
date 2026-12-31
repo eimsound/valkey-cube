@@ -122,6 +122,9 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                 return (observed, evidence, at);
             }
 
+            if (resource is ValkeyCluster clusterResource &&
+                await ColdRestartAsync(clusterResource, secret, ct) is { } cold) return cold;
+
             if (maintenance.Paused)
             {
                 // DP5 checks dispatched work first. Keep its checkpoint intact until maintenance ends.
@@ -171,6 +174,9 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
 
             var (snapshot, policy, now) = await ObservePolicyAsync(credentials.OperatorSecondaryPassword != null);
             if (await executor.ProjectEndpointsAsync(snapshot, ct) != ExecutionStatus.Succeeded) return After(1);
+            var drain = tracker.ObserveDrain(snapshot, now);
+            if (drain.Warn)
+                recorder?.Event(resource, "Warning", "ReaderDrainBlocked", "Waiting for verified replacement and withdrawal of retiring Reader endpoints");
             var op = snapshot.Operation;
 
             async Task<ReconcileResult> Finish(string phase, string reason, string message, double delay,
@@ -219,6 +225,14 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             switch (snapshot.Plan(now, policy))
             {
                 case PlanDecision.Execute(var plan):
+                    if (drain.Remaining > TimeSpan.Zero && plan.Steps.OfType<EvictMemberPodStep>().Any(step =>
+                        step.PvcTransition == PvcLifecycleTransition.WhenScaled &&
+                        snapshot.Members[step.MemberName].Tier == MemberTier.Reader))
+                    {
+                        await PublishAsync(resource, snapshot, "Progressing", "DrainingReaders",
+                            "Waiting for verified endpoint handoff and the Reader drain interval", warnings, null, Active(op), ct);
+                        return ReconcileResult.After(drain.Remaining);
+                    }
                     string? aclRequest = null;
                     ObservedMember[] reload = [];
                     if (plan.OperationKind == "AclSync")
@@ -324,9 +338,30 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
                         _ => "Progressing"
                     };
                     // Bootstrap and selector repair must run before Kubernetes can publish the read route.
+                    if (steady == "Ready")
+                        await new WorkloadProjector(client, target).ApplyInfrastructureAsync(
+                            snapshot.Cluster?.Shards.Select(shard => shard.ShardId), ct, snapshot.Endpoints.Read.Role);
                     if (steady == "Ready" && !snapshot.Endpoints.Read.Converged)
                         return await Finish("Progressing", nameof(ReadRouteReason.AwaitingReadEndpoint),
                             $"Waiting for a verified Ready endpoint on {target.Names.Read}", 1);
+                    if (steady == "Ready" && !snapshot.Endpoints.ClientPublished)
+                        return await Finish("Progressing", target.Names.IsCluster ? "AwaitingClientEndpoint" : "AwaitingPrimaryEndpoint",
+                            $"Waiting for verified publication on {target.Names.Client}", 1);
+                    if (steady == "Ready" && resource is ValkeyCluster { Status: { } current } root &&
+                        snapshot.Cluster is { } topology && !Active(op) &&
+                        ColdRestartInventory.Freeze(root, topology) is { } frozen &&
+                        (current.ColdBaseline == null ||
+                            ColdRestartInventory.Fingerprint(current.ColdBaseline) != ColdRestartInventory.Fingerprint(frozen)))
+                    {
+                        current.ColdBaseline = frozen;
+                        current.ColdRestart = new()
+                        {
+                            Fingerprint = ColdRestartInventory.Fingerprint(frozen),
+                            ConsumedId = current.ColdRestart?.ConsumedId
+                        };
+                        await client.Status().UpdateAsync(root, cancellationToken: ct);
+                        return ReconcileResult.RequeueNow();
+                    }
                     var reasons = snapshot.Cluster?.Reasons ?? snapshot.Sentinel!.Reasons;
                     var detail = steady == "Ready" ? "Desired topology converged" :
                         reasons.Count > 0 ? string.Join(", ", reasons.Take(5)) : noop.Reason;

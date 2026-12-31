@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.1.0-preview.9 - 2027-01-01
+
+### Breaking changes
+
+- Removed the Reader scaling mode from both topologies. Cluster replaces the flat Reader count and scale subresource with `readersPerShard` and per-shard coverage. Sentinel retains `readReplicas` and scale. Both requested and maximum shard counts must fit 2048 members.
+- Removed snapshot clone export, backup consistency class, schedule concurrency policy, restore mode, the CPU autoscaling threshold, the unused probe account, the topology Pending phase and the unused operation cooldown phase. Backup method determines consistency. Scheduled runs remain mutually exclusive.
+- Restore requires sourceTopology and expectedShardCount and complete slot coverage. Older manifests are rejected. TTL is capped at ten years. Pending denial events are bounded. Admission validates quantities, schedules, time zones, reserved metadata, scrape durations and mutually exclusive destinations.
+- Cluster status gains coldBaseline and coldRestart. ColdRestart is a separate operation with an expiring single-use authorization. PVC deletion uses the topology finalizer and UID checks. The operator accepts `--cluster-domain` and ephemeral spool PVCs accept accessMode.
+- Readiness checks both Service publications. Planned Reader retirement waits for endpoint withdrawal and a two-second grace period. Successful and failed backups have separate retention counts.
+
+### Upgrade from preview.8
+
+1. Suspend scheduled backups and wait for Jobs, restores, migrations and operations to finish. Stop writers to the custom resources. Save the current Helm values and manifests, record PVC UIDs and back up the volumes. Keep topology deletion disabled until you verify PVC ownership.
+2. Remove obsolete fields from your manifests. Choose an explicit Cluster `readersPerShard` count. The old total has no automatic conversion. Stop all preview.8 manager replicas so they cannot reconcile the new schema.
+3. Apply all six preview.9 CRDs from `config/crd/bases` and wait for Established. Verify the Cluster scale endpoint is gone and the Sentinel scale endpoint remains. Apply the release RBAC before starting the manager. Grant update on `valkeyclusters/status` for recovery checkpoints. Retain EndpointSlice list, PVC patch/delete and Event create permissions.
+4. Upgrade the chart to `0.1.0-preview.9` with reviewed values. Restore the manager replica count and check the image digest override, `--valkey-tool-image` and `VALKEY_TOOL_IMAGE`. Both binaries must use preview.9. Wait for the Deployment and webhook endpoints. Webhook paths are unchanged.
+5. Apply revised resources. Check all active and retired PVCs for topology owner references, verify service endpoints and check `status.coldBaseline` on eligible Clusters. Take a fresh backup with the new manifest fields before resuming schedules. Do not use a manager-only rollback.
+
 ## 0.1.0-preview.8 - 2027-01-01
 
 ### Upgrade from preview.7
@@ -27,7 +45,7 @@
 
 ### Fixed
 
-- Cluster and Sentinel wait for a verified replica with observed serving labels before switching reads to dedicated readers. When scaling to zero, verified readers can keep serving until a core replica is selectable. Retirement waits for a fresh check of the core selector. This applies to both `Fixed` and `HpaDelegated`.
+- Cluster and Sentinel wait for a verified replica with observed serving labels before switching reads to dedicated readers. When scaling to zero, verified readers can keep serving until a core replica is selectable. Retirement waits for a fresh check of the core selector.
 - Before clearing stale Sentinel entries with `SENTINEL RESET`, the operator checks that the remaining healthy voters meet quorum and see one another. Look for `AwaitingSentinelQuorum` during rediscovery. If quorum requires every voter, the operator skips the reset and reports `SentinelCleanupDeferred` under `Degraded`. The topology can remain `Ready`.
 - When several users are disabled or deleted together, the operator issues one `ACL LOAD` per affected member on each retry for the same file. Each requested `CLIENT KILL USER` can run separately without restarting the delay. A disconnect alone cannot confirm revocation.
 - The operator records pending credential rotation Event IDs in the internal ACL Secret and retries delivery in order across manager restarts. If the API blocks Event creation, the current ACL change can finish. The next rotation waits until the operator confirms delivery of `OperatorCredentialRotationCompleted`.

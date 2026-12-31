@@ -11,6 +11,28 @@ internal sealed record ObservedServiceSelectors(bool ClientMatches, MemberRole? 
     internal IReadOnlySet<(string Name, string Uid, string Address)> ReadyReadEndpoints { get; init; } =
         new HashSet<(string, string, string)>();
 
+    internal HashSet<(string Name, string Uid, string Address)> ClientEndpoints { get; } = [];
+    private readonly HashSet<(string? Uid, string Address)> advertised = [];
+    private bool uncertainClient;
+
+    internal bool PublishesClient(ObservedMember member, bool exclusive) =>
+        ClientMatches && member.PodUid != null && member.PodAddress != null &&
+        ClientEndpoints.Contains((member.Name, member.PodUid, member.PodAddress)) &&
+        (!exclusive || !uncertainClient && ClientEndpoints.Count == 1);
+
+    internal bool Withdrawn(ObservedMember member, IEnumerable<ObservedMember> inventory)
+    {
+        if (member.PodUid == null || member.PodAddress == null) return false;
+        foreach (var (uid, address) in advertised)
+        {
+            if (uid == member.PodUid) return false;
+            if (address == member.PodAddress && (uid == null || !inventory.Any(m =>
+                m.PodUid == uid && m.PodAddress == address && m.PodPresence == ObjectPresence.Present && !m.PodTerminating)))
+                return false;
+        }
+        return true;
+    }
+
     internal bool Match(MemberRole role) => ClientMatches && ReadRole == role;
 
     internal bool Publishes(ObservedMember member) =>
@@ -31,34 +53,44 @@ internal sealed record ObservedServiceSelectors(bool ClientMatches, MemberRole? 
 
         var client = ServiceBuilder.Build(target).Single(s => s.Name == target.Names.Client);
         var read = await Service(target.Names.Read);
-        var selectors = new ObservedServiceSelectors(Matches(await Service(target.Names.Client), client.Spec!.Selector!),
-            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Reader)) ? MemberRole.Reader :
-            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Replica)) ? MemberRole.Replica : null);
-        if (selectors.ReadRole == null || read?.Metadata.Uid is not { Length: > 0 } serviceUid) return selectors;
-
-        // A selector change and its EndpointSlices are published independently.
-        // Reject stale slices after Service recreation and stale targets after Pod replacement.
-        var slices = await reader.ListAsync<V1EndpointSlice>(new()
-        {
-            Namespace = target.Namespace,
-            LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { ["kubernetes.io/service-name"] = target.Names.Read } }
-        }, ct);
+        var entry = await Service(target.Names.Client);
         HashSet<(string, string, string)> ready = [];
-        foreach (var slice in slices)
+        var selectors = new ObservedServiceSelectors(Matches(entry, client.Spec!.Selector!),
+            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Reader)) ? MemberRole.Reader :
+            Matches(read, ServiceBuilder.ReadSelector(target, MemberRole.Replica)) ? MemberRole.Replica : null)
+        { ReadyReadEndpoints = ready };
+
+        async Task Collect(string name, V1Service? service, bool isClient)
         {
-            if (slice.Metadata.DeletionTimestamp != null ||
-                slice.Metadata.OwnerReferences?.Any(o => o.Kind == "Service" && o.Uid == serviceUid) != true ||
-                slice.Ports?.Any(p => p.Name == "valkey" && p.Port == ValkeyConfigRenderer.DataPort && p.Protocol is null or "TCP") != true)
-                continue;
-            foreach (var endpoint in slice.Endpoints ?? [])
+            var slices = await reader.ListAsync<V1EndpointSlice>(new()
             {
-                if (endpoint.Conditions is not { Ready: true, Terminating: not true, Serving: not false } ||
-                    endpoint.TargetRef is not { Kind: "Pod", Uid.Length: > 0 } pod || pod.NamespaceProperty != target.Namespace)
-                    continue;
-                foreach (var address in endpoint.Addresses ?? [])
-                    if (IPAddress.TryParse(address, out var ip)) ready.Add((pod.Name, pod.Uid, ip.ToString()));
+                Namespace = target.Namespace,
+                LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { ["kubernetes.io/service-name"] = name } }
+            }, ct);
+            foreach (var slice in slices)
+            {
+                bool owned = service?.Metadata.Uid is { Length: > 0 } uid && slice.Metadata.DeletionTimestamp == null &&
+                    slice.Metadata.OwnerReferences?.Any(o => o.Kind == "Service" && o.Uid == uid) == true &&
+                    slice.Ports?.Any(p => p.Name == "valkey" && p.Port == ValkeyConfigRenderer.DataPort && p.Protocol is null or "TCP") == true;
+                foreach (var endpoint in slice.Endpoints ?? [])
+                {
+                    var pod = endpoint.TargetRef;
+                    bool verified = owned && endpoint.Conditions is { Ready: true, Terminating: not true, Serving: not false } &&
+                        pod is { Kind: "Pod", Uid.Length: > 0 } && pod.NamespaceProperty == target.Namespace;
+                    foreach (var address in endpoint.Addresses ?? [])
+                    {
+                        var ip = IPAddress.TryParse(address, out var parsed) ? parsed.ToString() : null;
+                        selectors.advertised.Add((pod?.Uid, ip ?? address));
+                        if (verified && ip != null)
+                            (isClient ? selectors.ClientEndpoints : ready).Add((pod!.Name, pod.Uid, ip));
+                        else if (isClient && (endpoint.Conditions?.Ready != false || endpoint.Conditions.Serving == true))
+                            selectors.uncertainClient = true;
+                    }
+                }
             }
         }
-        return selectors with { ReadyReadEndpoints = ready };
+        await Collect(target.Names.Read, read, false);
+        await Collect(target.Names.Client, entry, true);
+        return selectors;
     }
 }

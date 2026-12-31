@@ -305,6 +305,8 @@ internal sealed partial class TopologyReconciler<T>
         if (current == null) return false;
         var old = JsonNode.Parse(KubeJsonSerializer.Serialize(current, current.GetType()))!.AsObject();
         old.Remove("operation");
+        old.Remove("coldBaseline");
+        old.Remove("coldRestart");
         old.Remove("topologyRetries");
         old.Remove("completedRestoreUid");
         var next = JsonNode.Parse(KubeJsonSerializer.Serialize(desired, desired.GetType()))!.AsObject();

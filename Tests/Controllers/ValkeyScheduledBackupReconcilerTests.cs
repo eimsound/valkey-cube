@@ -136,7 +136,29 @@ public sealed class ValkeyScheduledBackupReconcilerTests
         Assert.Contains(status.Conditions!, c => c.Type == "Suspended" && c.Status == "True");
         Assert.Equal("b", status.LastSuccessfulBackupName);
         Assert.Equal("c", status.ActiveBackupName);
-        Assert.Equal(["b", "c", "foreign"], (await f.Client.ListAsync<ValkeyBackup>()).Select(b => b.Metadata.Name).Order());
+        Assert.Equal(["a", "b", "c", "foreign"], (await f.Client.ListAsync<ValkeyBackup>()).Select(b => b.Metadata.Name).Order());
+    }
+
+    [Fact]
+    public async Task RepeatedFailuresDoNotPruneLastSuccessOrActiveRestoreSource()
+    {
+        using var f = new PeripheralFixture();
+        var parent = await Create(f, suspend: true);
+        foreach (var i in Enumerable.Range(0, 9))
+        {
+            var child = NewBackup($"child-{i}");
+            child.Metadata.OwnerReferences = [new() { Uid = parent.Metadata.Uid, Kind = parent.Kind,
+                Name = "daily", ApiVersion = parent.ApiVersion, Controller = true }];
+            await f.Client.CreateAsync(child);
+            child.Status = new() { Phase = i < 2 ? "Succeeded" : "Failed", CompletedAt = f.Clock.GetUtcNow().UtcDateTime };
+            await f.Client.Status().UpdateAsync(child);
+            f.Clock.Advance(1);
+        }
+        await f.Client.CreateAsync(new ValkeyRestore { Metadata = Meta("restore"), Spec = new() { BackupName = "child-0" } });
+        await f.Run(f.Schedule, "daily");
+        Assert.Equal("child-1", (await f.Read<ValkeyScheduledBackup>("daily")).Status!.LastSuccessfulBackupName);
+        Assert.Equal(["child-0", "child-1", "child-8"],
+            (await f.Client.ListAsync<ValkeyBackup>()).Select(b => b.Metadata.Name).Order());
     }
 
     [Fact]

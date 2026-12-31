@@ -49,7 +49,7 @@ public sealed class CoordinatorTests
     {
         var live = await f.Client.GetAsync<ValkeyCluster>(Fixture.Key);
         live.Spec!.Placement.Failback.MaxLagBytes = 99;
-        var lag = Cluster(edit: m => m.With(m.Runtime() with { ReplicationLagBytes = Known(100L) }));
+        var lag = Cluster(edit: m => m.With(m.Runtime() with { ReplicationLagBytes = Known(PeripheralOperationCoordinator.BackupLagLimitBytes + 1) }));
         foreach (var invalid in new[] { lag with { MaxClusterEpoch = Unknown<long>() },lag with { AssignedSlotCount = 1 },
             lag with { ConflictingSlots=[1] },lag with { Migrations=[new("m","move",[], "a","b","running",null,new Dictionary<string,string>())] } })
             Assert.Null((await Coordinator.AcquireBackupBarrierAsync(new(live, invalid), "id", true, ct)).Barrier);
@@ -183,7 +183,7 @@ public sealed class CoordinatorTests
     public async Task RestartVerifiesPersistedBarrierEvenWhenSourceCannotBeReacquired(bool shifted)
     {
         var root = await f.Client.GetAsync<ValkeyCluster>(Fixture.Key);
-        var limit = root.Spec!.Placement.Failback.MaxLagBytes;
+        var limit = PeripheralOperationCoordinator.BackupLagLimitBytes;
         var before = Cluster(edit: m => m.With(m.Runtime() with { ReplicationLagBytes = Known(limit) }));
         var token = (await Coordinator.AcquireBackupBarrierAsync(new(root, before), "capture", false, ct)).Barrier!;
         var source = token.ShardSources[0];

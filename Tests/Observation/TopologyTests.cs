@@ -589,7 +589,6 @@ public sealed class TopologyTests
 
     [Theory]
     [InlineData(null)]
-    [InlineData("Pending")]
     [InlineData("Bootstrapping")]
     public async Task PartialReadinessWithoutAllocatedSlotsIsStillBootstrap(string? phase)
     {

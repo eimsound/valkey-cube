@@ -1,6 +1,6 @@
 # Image URL to use all building/pushing image targets
-IMG ?= ghcr.io/eimsound/valkey-cube:0.1.0-preview.8
-TOOL_IMG ?= ghcr.io/eimsound/valkey-tool:0.1.0-preview.8
+IMG ?= ghcr.io/eimsound/valkey-cube:0.1.0-preview.9
+TOOL_IMG ?= ghcr.io/eimsound/valkey-tool:0.1.0-preview.9
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
@@ -53,6 +53,7 @@ manifests generate: controller-gen
 manifests: ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects and ApplyConfiguration types.
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook applyconfiguration:headerFile="hack/boilerplate.cs.txt" paths="./..." output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac output:webhook:artifacts:config=config/webhook
 	bash hack/sync-crds.sh
+	bash hack/sync-manager-role.sh
 	bash hack/sync-webhooks.sh
 
 .PHONY: generate

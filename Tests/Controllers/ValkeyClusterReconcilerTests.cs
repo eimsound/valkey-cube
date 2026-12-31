@@ -128,6 +128,7 @@ public sealed class ValkeyClusterReconcilerTests
         await f.ReadyPods();
         await f.Turn(); // Publish the verified reader label.
         await f.Turn(); // Switch the selector.
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         root = await f.Cluster();

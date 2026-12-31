@@ -39,7 +39,7 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 Install `kubectl` and cert-manager first. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Choose one method to install the operator and all six CRDs.
 
-**Upgrading from preview.7?** [Update the `ValkeyUser` CRD first](docs/src/getting-started.md#upgrade-from-preview7), then grant the manager permission to list EndpointSlices and verify it can create Events. Roll out the preview.8 manager and check the separate `valkey-tool` image.
+**Upgrading from preview.8?** Follow the [ordered CRD, RBAC and image upgrade](docs/src/getting-started.md#upgrade-from-preview8) before changing any topology.
 
 - [Read readiness](docs/src/scaling.md#service-handoff-and-readiness) now waits for a verified replica in the read Service's EndpointSlices. Proxies can still lag during a switch.
 - [Revocation Events](docs/src/security.md#verify-revocation) distinguish session disconnects from confirmed login denial on each member. One test delayed Secret projection by about 86.7 seconds. Manual in-memory ACL edits can be lost on reload. Export Events before they expire and [check pending deliveries](docs/src/operations.md#check-pending-denial-events) if deletion stalls.
@@ -48,7 +48,7 @@ Install `kubectl` and cert-manager first. Use a Kubernetes account that can inst
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.8 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.9 -n valkey-cube-system --create-namespace
 ```
 
 Use a values file or [`--set-string` overrides](docs/src/getting-started.md#install-with-helm) to change the manager or tool image. Helm replaces the entire `manager.env` list, so include `VALKEY_TOOL_IMAGE` when overriding it.
@@ -56,17 +56,17 @@ Use a values file or [`--set-string` overrides](docs/src/getting-started.md#inst
 **Single-file manifest**
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.8/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.9/install.yaml
 ```
 
-The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.8) also includes `valkey-cube-0.1.0-preview.8.tgz` and SHA-256 checksums for both files.
+The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.9) also includes `valkey-cube-0.1.0-preview.9.tgz` and SHA-256 checksums for both files.
 
 **Kustomize from source**
 
 With the .NET 11 SDK, GNU Make and Kustomize, deploy the [default overlay](config/default/kustomization.yaml) from the repository root.
 
 ```sh
-make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.8
+make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.9
 ```
 
 If you [build and push your own images](docs/src/reference.md#build-from-source), set `IMG` to the manager image and [override `VALKEY_TOOL_IMAGE`](docs/src/getting-started.md#override-the-tool-image-optional) for backup and restore.

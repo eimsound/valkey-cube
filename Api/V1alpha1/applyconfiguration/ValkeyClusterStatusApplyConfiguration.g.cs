@@ -26,6 +26,12 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
     /// </summary>
     public partial class ValkeyClusterStatusApplyConfiguration
     {
+        [global::System.Text.Json.Serialization.JsonPropertyName("coldBaseline")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyColdBaselineApplyConfiguration? ColdBaseline { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("coldRestart")]
+        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyColdRestartApplyConfiguration? ColdRestart { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("observedGeneration")]
         public long? ObservedGeneration { get; set; }
 
@@ -97,6 +103,18 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         /// Constructs a declarative configuration of the ValkeyClusterStatus type for use with apply.
         /// </summary>
         public static ValkeyClusterStatusApplyConfiguration Create() => new ValkeyClusterStatusApplyConfiguration();
+
+        public ValkeyClusterStatusApplyConfiguration WithColdBaseline(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyColdBaselineApplyConfiguration? value)
+        {
+            ColdBaseline = value;
+            return this;
+        }
+
+        public ValkeyClusterStatusApplyConfiguration WithColdRestart(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyColdRestartApplyConfiguration? value)
+        {
+            ColdRestart = value;
+            return this;
+        }
 
         public ValkeyClusterStatusApplyConfiguration WithObservedGeneration(long? value)
         {

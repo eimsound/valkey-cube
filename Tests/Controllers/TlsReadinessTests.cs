@@ -145,6 +145,7 @@ public sealed class TlsReadinessTests
         await f.Turn();
         if (!cluster) await f.ReadyPods();
         await f.Turn();
+        await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Client);
         await ReadEndpointSlices.Sync(f.Client, f.Target.Names.Read);
         await f.Turn();
         Assert.Contains(await Conditions(f), c => c.Type == "Ready" && c.Status == "True");

@@ -36,6 +36,16 @@ internal sealed class DockerRuntime : IAsyncDisposable
     private const string Image = "valkey/valkey:9";
     private readonly string root = Directory.CreateTempSubdirectory().FullName;
     private readonly Dictionary<string, string> containers = [];
+    private string? recoveryNetwork;
+
+    internal async Task StopAllAndChangeNetwork()
+    {
+        await Stop();
+        foreach (var pod in await Pods()) await Client.DeleteAsync(pod);
+        var network = "recovery-" + Guid.NewGuid().ToString("N");
+        await Run("docker", "network", "create", "--internal", network);
+        recoveryNetwork = network;
+    }
     private readonly TopologyFixture fixture;
     internal InMemoryFakeClient Client => fixture.Client;
     internal readonly OperationStateMachine State;
@@ -132,11 +142,12 @@ internal sealed class DockerRuntime : IAsyncDisposable
             var container = Assert.Single(pod.Spec.Containers);
             var id = Track(name);
             List<string> args = ["run", "-d", "--name", id, "--user", await Identity()];
+            if (recoveryNetwork != null) args.AddRange(["--network", recoveryNetwork]);
             foreach (var mount in container.VolumeMounts)
                 args.AddRange(["-v", paths[mount.Name] + ":" + mount.MountPath + (mount.ReadOnlyProperty == true ? ":ro" : "")]);
             foreach (var env in container.Env ?? []) args.AddRange(["-e", env.Name + "=" + env.Value]);
             await Run("docker", [.. args, Image, .. container.Command, .. container.Args]);
-            var ip = await Run("docker", "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", id);
+            var ip = await Run("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", id);
             for (int i = 0; ; i++)
             {
                 if (ip.Length == 0 || i == 60) Assert.Fail(await Run("docker", "logs", id));
@@ -158,6 +169,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
             await Client.Status().UpdateAsync(pod);
         }
         var names = new WorkloadNaming(Topology is ValkeyClusterReconciler ? "ValkeyCluster" : "ValkeySentinel", Target);
+        await ReadEndpointSlices.Sync(Client, names.Client);
         await ReadEndpointSlices.Sync(Client, names.Read);
     }
 
@@ -284,6 +296,10 @@ internal sealed class DockerRuntime : IAsyncDisposable
         Probe.Dispose();
         fixture.Dispose();
         try { await Stop(); }
-        finally { Directory.Delete(root, recursive: true); }
+        finally
+        {
+            if (recoveryNetwork != null) await Run("docker", "network", "rm", recoveryNetwork);
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

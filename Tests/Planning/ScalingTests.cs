@@ -193,14 +193,9 @@ public class ScalingTests
         spec.ReadersPerShard = 1;
         var down = Execute(Plan(full with { Readers = full.Readers.Take(3).ToArray(), Orphans = full.Readers.Skip(3).ToArray() }, spec), "ReaderScale");
         Assert.Equal(full.Readers.Reverse().Take(3).Select(m => m.Name), down.Steps.OfType<EvictMemberPodStep>().Select(s => s.MemberName));
-        Assert.All(down.Steps.Chunk(2), pair =>
-        {
-            var forget = Assert.IsType<ClusterForgetStep>(pair[0]);
-            var evict = Assert.IsType<EvictMemberPodStep>(pair[1]);
-            Assert.Equal(evict.MemberName, forget.ForgottenNativeId);
-            Assert.DoesNotContain(evict.MemberName, forget.SurvivingRecipientMembers);
-            Assert.Equal(PvcLifecycleTransition.WhenScaled, evict.PvcTransition);
-        });
+        Assert.DoesNotContain(down.Steps, step => step is ClusterForgetStep);
+        Assert.All(down.Steps.OfType<EvictMemberPodStep>(), evict =>
+            Assert.Equal(PvcLifecycleTransition.WhenScaled, evict.PvcTransition));
     }
 
     [Fact]
@@ -220,17 +215,17 @@ public class ScalingTests
     {
         var spec = new ValkeyShardAutoscalingSpec { Enabled = true };
         var zones = new ValkeyPlacementSpec { PreferredZones = ["a", "b", "c"] };
-        var hot = new PlanningPolicyContext { UtilizationHistory = [new(Now.AddMinutes(-10), 80, 0), new(Now, 0, 90)] };
+        var hot = new PlanningPolicyContext { UtilizationHistory = [new(Now.AddMinutes(-10), 80), new(Now, 90)] };
         ShardRecommendation Evaluate(PlanningPolicyContext policy, int count = 3) =>
             ShardAutoscalingPlanner.Evaluate(spec, count, zones, Now, policy);
         Assert.Equal(5, Assert.IsType<ShardRecommendation.Scale>(Evaluate(hot)).TargetShards);
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(hot with { LastScaleAt = Now }));
-        Assert.IsType<ShardRecommendation.Hold>(Evaluate(hot with { UtilizationHistory = [new(Now, 90, 90)] }));
+        Assert.IsType<ShardRecommendation.Hold>(Evaluate(hot with { UtilizationHistory = [new(Now, 90)] }));
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(hot with
         {
-            UtilizationHistory = [.. hot.UtilizationHistory, new(Now.AddMinutes(-1), 60, 50)]
+            UtilizationHistory = [.. hot.UtilizationHistory, new(Now.AddMinutes(-1), 60)]
         }));
-        var cold = hot with { UtilizationHistory = [new(Now.AddHours(-1), 25, 20), new(Now, 25, 20)] };
+        var cold = hot with { UtilizationHistory = [new(Now.AddHours(-1), 25), new(Now, 25)] };
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(cold, 5));
         spec.AllowAutomaticScaleIn = true;
         Assert.Equal(3, Assert.IsType<ShardRecommendation.Scale>(Evaluate(cold, 5)).TargetShards);
@@ -238,7 +233,7 @@ public class ScalingTests
         Assert.Equal(3, Assert.IsType<ShardRecommendation.Scale>(Evaluate(memoryOnly, 5)).TargetShards);
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(memoryOnly with
         {
-            UtilizationHistory = [.. memoryOnly.UtilizationHistory, new(Now.AddMinutes(-1), 25, 95)]
+            UtilizationHistory = [.. memoryOnly.UtilizationHistory, new(Now.AddMinutes(-1), 95)]
         }, 5));
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(cold));
         Assert.IsType<ShardRecommendation.Hold>(Evaluate(hot, spec.MaxShards));
@@ -424,7 +419,8 @@ public class ScalingTests
         var snapshot = Cluster(4, edit: m => m.ShardId == 2 ? m.With(m.Runtime() with
         {
             Memory = used.HasValue ? new(used.Value, rss!.Value, max) : null
-        }) : m);
+        }) with
+        { MemoryLimitBytes = limit == null ? null : new k8s.Models.ResourceQuantity(limit).ToDecimal() } : m);
         var observed = snapshot with { Shards = snapshot.Shards.Take(3).ToArray(), Orphans = snapshot.Shards[3].Members };
         var result = Plan(observed, spec);
         if (safe) Assert.NotEmpty(Execute(result, "ShardScaleIn").Steps.OfType<ClusterMigrateSlotsStep>());
@@ -471,7 +467,7 @@ public class ScalingTests
         foreach (var reader in snapshot.Readers.Where(m => m.ShardId >= 3))
         {
             Assert.DoesNotContain(retire.DesiredMembers, m => m.Name == reader.Name);
-            Assert.Contains(retire.Steps.OfType<ClusterForgetStep>(), s => s.ForgottenNativeId == reader.Name);
+            Assert.DoesNotContain(retire.Steps.OfType<ClusterForgetStep>(), s => s.ForgottenNativeId == reader.Name);
             Assert.Contains(retire.Steps.OfType<EvictMemberPodStep>(), s => s.MemberName == reader.Name &&
                 s.PvcTransition == PvcLifecycleTransition.WhenScaled);
         }

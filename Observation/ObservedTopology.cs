@@ -79,6 +79,7 @@ public sealed record ObservedMember(string Name, MemberTier Tier, int? ShardId, 
     Observation<ObservedNodeRuntime> Runtime)
 {
     internal bool Serving { get; init; }
+    internal decimal? MemoryLimitBytes { get; init; }
     // IPAddress.ScopeId is mutable. Do not expose shared references.
     public IPAddress? PodIp => IPAddress.TryParse(PodAddress, out var ip) ? ip : null;
     internal ObservedNodeRuntime? Live => (Runtime as Observation<ObservedNodeRuntime>.Known)?.Value;
@@ -93,7 +94,10 @@ public sealed record ObservedClusterTopology(IReadOnlyList<ObservedClusterShard>
     int AssignedSlotCount, IReadOnlyList<SlotRange> UnassignedSlotRanges,
     IReadOnlyList<int> ConflictingSlots, IReadOnlyList<SlotMigration> Migrations,
     Observation<long> MaxClusterEpoch, IReadOnlyDictionary<string, IReadOnlyList<SlotRange>> SlotsByNativeId,
-    ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons);
+    ObservedArtifacts Artifacts, TopologyHealthVerdict Health, IReadOnlyList<string> Reasons)
+{
+    internal IReadOnlyDictionary<string, NodeReadings> Readings { get; init; } = new Dictionary<string, NodeReadings>();
+}
 
 public sealed record ObservedSentinelTopology(IReadOnlyList<ObservedMember> Core,
     IReadOnlyList<ObservedMember> Readers, IReadOnlyList<ObservedMember> Voters,

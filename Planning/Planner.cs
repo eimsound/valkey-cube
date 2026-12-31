@@ -312,7 +312,10 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             }
             if (m.Tier == MemberTier.Sentinel && Active.Count(x => x.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(x)) < sentinel!.Quorum)
                 return Wait("Decommission would lose voter quorum");
-            if (ct != null && Active.Any(a => a.Live!.KnownClusterNodeIds.Contains(m.Live.NativeId!))) Forget(m.Live.NativeId!);
+            // A Reader blocked by a PDB must stay a known peer. The stale-ID pass
+            // forgets it only after observing that the evicted Pod is gone.
+            if (m.Tier != MemberTier.Reader && ct != null && Active.Any(a => a.Live!.KnownClusterNodeIds.Contains(m.Live.NativeId!)))
+                Forget(m.Live.NativeId!);
             Evict(m, PvcLifecycleTransition.WhenScaled);
         }
         return Emit(kind);

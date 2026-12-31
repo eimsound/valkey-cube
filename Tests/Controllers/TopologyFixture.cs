@@ -171,6 +171,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
             await ReadyPods();
         }
         await Turn();
+        await ReadEndpointSlices.Sync(Client, Target.Names.Client);
         await ReadEndpointSlices.Sync(Client, Target.Names.Read);
         await Turn();
         var phase = cluster ? (await Cluster()).Status!.Phase : (await Sentinel()).Status!.Phase;

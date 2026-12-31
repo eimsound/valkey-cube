@@ -146,10 +146,10 @@ rules:
   - valkey.valkey-cube.io
   resources:
   - valkeyclusters/status
-  - valkeysentinels/status
   verbs:
   - get
   - patch
+  - update
 - apiGroups:
   - valkey.valkey-cube.io
   resources:
@@ -158,3 +158,10 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeysentinels/status
+  verbs:
+  - get
+  - patch

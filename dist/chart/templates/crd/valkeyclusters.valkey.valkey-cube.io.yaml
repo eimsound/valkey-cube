@@ -478,6 +478,117 @@ spec:
           status:
             description: Defines the observed state of ValkeyCluster. All fields are nullable for SSA partial status patches.
             properties:
+              coldBaseline:
+                properties:
+                  currentEpoch:
+                    format: int64
+                    type: integer
+                  generation:
+                    format: int64
+                    type: integer
+                  nodes:
+                    items:
+                      properties:
+                        configEpoch:
+                          format: int64
+                          type: integer
+                        incarnation:
+                          format: int32
+                          type: integer
+                        ip:
+                          type: string
+                        nativeId:
+                          type: string
+                        nativeShardId:
+                          type: string
+                        pod:
+                          type: string
+                        primaryId:
+                          type: string
+                        pvcUid:
+                          type: string
+                        shardId:
+                          format: int32
+                          type: integer
+                        slots:
+                          items:
+                            format: int32
+                            type: integer
+                          maxItems: 16384
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - incarnation
+                      - ip
+                      - nativeId
+                      - pod
+                      - pvcUid
+                      - shardId
+                      type: object
+                    maxItems: 2048
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  persistence:
+                    description: Valkey on-disk persistence settings (AOF and RDB save schedules).
+                    properties:
+                      appendFsync:
+                        default: everysec
+                        enum:
+                        - always
+                        - everysec
+                        - 'no'
+                        type: string
+                      appendOnly:
+                        default: true
+                        type: boolean
+                      saveSchedules:
+                        description: 'RDB save schedule pairs (e.g. "900 1", "300 10"). An empty list explicitly disables automatic RDB saves.'
+                        items:
+                          type: string
+                        maxItems: 16
+                        type: array
+                    type: object
+                  version:
+                    type: string
+                required:
+                - currentEpoch
+                - nodes
+                - persistence
+                - version
+                type: object
+              coldRestart:
+                properties:
+                  challenge:
+                    type: string
+                  consumedId:
+                    type: string
+                  expiresAt:
+                    format: date-time
+                    type: string
+                  failure:
+                    type: string
+                  fingerprint:
+                    type: string
+                  meetSource:
+                    type: string
+                  meetTarget:
+                    type: string
+                  podUids:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 2048
+                    type: object
+                  runIds:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 2048
+                    type: object
+                  sentAt:
+                    format: date-time
+                    type: string
+                required:
+                - fingerprint
+                type: object
               completedRestoreUid:
                 maxLength: 64
                 type: string
@@ -619,6 +730,7 @@ spec:
                     - BackupBarrier
                     - Restore
                     - Recovery
+                    - ColdRestart
                     type: string
                   message:
                     maxLength: 512
@@ -749,6 +861,7 @@ spec:
                       - BackupBarrier
                       - Restore
                       - Recovery
+                      - ColdRestart
                       type: string
                     message:
                       maxLength: 512

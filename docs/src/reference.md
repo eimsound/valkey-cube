@@ -25,7 +25,8 @@ The table lists binary defaults. The [default deployment](getting-started.md) en
 | `--webhook-cert-key` | `tls.key` | Webhook key file |
 | `--webhook-client-ca-name` | Unset | Verify clients with this CA file in the certificate directory |
 | `--webhook-drain-delay` | `0` | Keep serving during shutdown, for example `500ms`, `5s`, `1m` or `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.8` | Select the backup and restore image |
+| `--cluster-domain` | `cluster.local` | Cluster DNS suffix for SANs, probes and execution |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.9` | Select the backup and restore image |
 | `--backup-job-ttl-seconds` | Unset | Set a nonnegative lifetime for finished backup Jobs |
 
 ## valkey-tool
@@ -94,8 +95,8 @@ Install the .NET 11 SDK, Make and Docker. The build uses `Cubebuilder.KubeMachin
 ```sh
 make build
 make test
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.8
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.8
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.9
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.9
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

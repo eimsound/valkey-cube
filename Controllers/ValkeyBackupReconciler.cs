@@ -75,6 +75,9 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
             var expires = start > DateTimeOffset.MaxValue.AddSeconds(-seconds)
                 ? DateTimeOffset.MaxValue : start.AddSeconds(seconds);
             if (expires > now) return ReconcileResult.After(expires - now);
+            var restores = await reader.ListAsync<ValkeyRestore>(new() { Namespace = ns }, ct);
+            if (restores.Any(r => r.Spec?.BackupName == meta.Name && r.Status?.Phase is not ("Succeeded" or "Failed")))
+                return After(30);
             await client.DeleteOwnedAsync(resource, ct);
             return ReconcileResult.Empty;
         }
@@ -143,6 +146,38 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
             return await client.FinalizerAsync(resource, Finalizer, ct);
         }
 
+        // Include the crash window between taking the barrier and publishing StartedAt.
+        var start = status.StartedAt ?? (target?.Holds("BackupBarrier", uid) == true ? target.Operation?.StartedAt : null)
+            ?? meta.CreationTimestamp;
+        if (start != null && now - Utc(start.Value) >= TimeSpan.FromHours(1))
+        {
+            if (rdb)
+            {
+                await DeleteJob();
+                var remaining = await reader.ReadAsync<V1Job>(new(ns, jobName), ct);
+                if (remaining != null && Label(remaining, WorkloadLabels.BackupUid) == uid) return After(2);
+                var workers = await reader.ListAsync<V1Pod>(new()
+                {
+                    Namespace = ns,
+                    LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { [WorkloadLabels.BackupUid] = uid } }
+                }, ct);
+                if (workers.Any(p => p.Status?.Phase is not ("Succeeded" or "Failed")))
+                    return await Publish("Running", "AwaitingWorkerTermination", 2);
+            }
+            else if (await Mapped(ct))
+            {
+                bool deletingSnapshot = false;
+                foreach (var item in await reader.ListAsync(VolumeSnapshot, new() { Namespace = ns }, ct))
+                {
+                    if (Label(item, WorkloadLabels.BackupUid) != uid || Label(item, WorkloadLabels.TargetUid) != status.TargetUid ||
+                        InspectVolumeSnapshot(item).ReadyToUse == true) continue;
+                    await client.DeleteOwnedAsync(item, ct);
+                    deletingSnapshot = true;
+                }
+                if (deletingSnapshot) return await Publish("Verifying", "AwaitingSnapshotTermination", 2);
+            }
+            return await Fail("BackupDeadlineExceeded");
+        }
         if (spec.Destination.InvalidEndpointField() != null) return await Fail("InvalidS3Destination");
         if (target == null) return await Publish("Pending", "AwaitingTarget", 5);
         if (status.TargetUid != null && status.TargetUid != target.Uid) return await Fail("TargetUidMismatch");
@@ -216,10 +251,10 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
             }
             status.JobName = jobName;
             var pods = (await reader.ListAsync<V1Pod>(new()
-        {
-            Namespace = ns,
-            LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { [WorkloadLabels.BackupUid] = uid } }
-        }, ct))
+            {
+                Namespace = ns,
+                LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { [WorkloadLabels.BackupUid] = uid } }
+            }, ct))
                 .Where(p => Label(p, WorkloadLabels.BackupUid) == uid &&
                     p.Metadata.OwnerReferences?.Any(o => o.Controller == true && o.Uid != job.Metadata.Uid) != true).ToList();
             bool Condition(string type) => job.Status?.Conditions?.Any(c => c.Type == type && c.Status == "True") == true;
@@ -245,7 +280,9 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
                 var path = $"{prefix}/{ValkeyToolContract.BackupManifestFileName}";
                 if (summary != null && (summary.BackupUid != uid || summary.TargetUid != target.Uid || summary.ManifestKey != path ||
                     summary.ContractVersion != ValkeyToolContract.ContractVersion)) return await Fail("InvalidUploadSummary");
-                var verified = await artifacts.DownloadManifestAsync(ns, s3!, prefix, summary?.ManifestSha256, ct);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(TimeSpan.FromMinutes(1));
+                var verified = await artifacts.DownloadManifestAsync(ns, s3!, prefix, summary?.ManifestSha256, deadline.Token);
                 var manifest = verified.Manifest;
                 if (!manifest.HasCompleteCoverage() || manifest.SourceTopology != workload.Names.BackupTopology ||
                     manifest.BackupUid != uid || manifest.TargetUid != target.Uid ||

@@ -73,6 +73,30 @@ public sealed class ValkeyClusterWebhookTests
         }
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1Mi")]
+    [InlineData("10bananas")]
+    public async Task RejectsInvalidStorageAndContainerQuantities(string value)
+    {
+        var webhook = new ValkeyClusterWebhook();
+        var root = CreateValidCluster();
+        root.Spec!.Storage.Size = value;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(root));
+        root.Spec.Storage.Size = "10Gi";
+        root.Spec.Pod.Resources = new() { Limits = new() { ["memory"] = value } };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => webhook.ValidateCreateAsync(root));
+    }
+
+    [Fact]
+    public async Task RejectsAutoscalingCapacityOverflow()
+    {
+        var root = CreateValidCluster();
+        root.Spec!.ReadersPerShard = 1;
+        root.Spec.ShardAutoscaling = new() { Enabled = true, MinShards = 3, MaxShards = 683 };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new ValkeyClusterWebhook().ValidateCreateAsync(root));
+    }
+
     [Fact]
     public async Task ValidateCreateAsync_ValidCluster_Succeeds()
     {

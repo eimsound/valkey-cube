@@ -29,6 +29,9 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("storageType")]
         public string? StorageType { get; set; }
 
+        [global::System.Text.Json.Serialization.JsonPropertyName("accessMode")]
+        public string? AccessMode { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("sizeLimit")]
         public string? SizeLimit { get; set; }
 
@@ -53,6 +56,12 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeyBackupSpoolSpecApplyConfiguration WithStorageType(string? value)
         {
             StorageType = value;
+            return this;
+        }
+
+        public ValkeyBackupSpoolSpecApplyConfiguration WithAccessMode(string? value)
+        {
+            AccessMode = value;
             return this;
         }
 

@@ -47,7 +47,7 @@ internal static class ToolTemplate
                     {
                         Spec = new()
                         {
-                            AccessModes = [ValkeyAccessModes.ReadWriteOncePod],
+                            AccessModes = [spool.AccessMode],
                             StorageClassName = spool.StorageClassName,
                             Resources = new() { Requests = new() { ["storage"] = size } }
                         }

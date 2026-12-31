@@ -93,6 +93,22 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         if (status.TargetUid != null && status.TargetUid != target.Uid) return await Publish("Failed", "TargetUidMismatch");
         status.TargetUid = target.Uid;
         if (target.Completed == uid) return await Publish("Succeeded", "RestoreSucceeded");
+        if ((status.StartedAt ?? meta.CreationTimestamp) is { } started && now - Utc(started) >= TimeSpan.FromHours(1))
+        {
+            if (target.Holds("Restore", uid))
+            {
+                var selector = new ListOptions
+                {
+                    Namespace = ns,
+                    LabelSelectorObject = new() { MatchLabels = WorkloadLabels.Selector(target.Workload) }
+                };
+                if ((await reader.ListAsync<V1Pod>(selector, ct)).Count != 0 ||
+                    (await reader.ListAsync<V1PersistentVolumeClaim>(selector, ct)).Count != 0)
+                    return await Publish("Staging", "RestoreDeadlineExceeded", 30,
+                        "Recovery required. Inspect partially restored volumes before releasing the barrier.");
+            }
+            return await Publish("Failed", "RestoreDeadlineExceeded");
+        }
         if (target.Paused) return await Publish("Pending", "TargetPaused", 20);
         var workload = target.Workload;
         if ((workload.Cluster?.Bootstrap ?? workload.Sentinel?.Bootstrap)?.RestoreName != meta.Name)
@@ -149,7 +165,12 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
 
         DownloadedManifestResult downloaded;
         expected ??= status.VerifiedManifestSha256;
-        try { downloaded = await artifacts.DownloadManifestAsync(ns, s3, prefix, expected, ct); }
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromMinutes(1));
+            downloaded = await artifacts.DownloadManifestAsync(ns, s3, prefix, expected, deadline.Token);
+        }
         catch (S3ReadException e)
         {
             return await Publish("Failed", e.IsNotFound ? "RestoreObjectNotFound" : "ManifestReadFailed", message: e.Message);

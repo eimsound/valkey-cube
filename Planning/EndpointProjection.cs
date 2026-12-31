@@ -18,6 +18,9 @@ internal sealed record ReadRoute(MemberRole Role, ReadRouteReason Reason, bool A
 // cannot count as a selectable destination until its labels are observed.
 internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Changes, ReadRoute Read)
 {
+    internal bool ClientPublished { get; init; }
+    internal string? Replacement { get; init; }
+
     internal static EndpointProjection Plan(ObservedClusterTopology? cluster, ObservedSentinelTopology? sentinel,
         int desiredReaders)
     {
@@ -28,7 +31,8 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
             (sentinel == null || sentinel.ConsensusPrimaryMember is Observation<string>.Known);
         var selectors = (cluster?.Artifacts ?? sentinel!.Artifacts).ServiceSelectors;
         var current = selectors?.ReadRole;
-        bool available = false;
+        bool available = false, published = false;
+        List<string> replacements = [];
         bool core = false, reader = false, retiring = false;
 
         var leader = sentinel?.ConsensusPrimaryMember is Observation<string>.Known elected
@@ -44,7 +48,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
             // Never grant an orphan a new route. Preserve verified readers already
             // in the Service until a later observation confirms the handoff.
             bool retain = surplus && m is { Tier: MemberTier.Reader, Serving: true, CurrentRoleLabel: "reader" } &&
-                desiredReaders == 0 && (current == MemberRole.Reader || current == MemberRole.Replica && !available);
+                replacements.Count == 0;
             if (surplus && !retain) primary = null;
             bool serving = established && primary != null &&
                 TopologyHealth.ReadyPrimary(primary) && TopologyHealth.Ready(m) &&
@@ -61,7 +65,14 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
                 core |= role == MemberRole.Replica;
                 reader |= role == MemberRole.Reader && !surplus;
                 retiring |= retain;
-                available |= role == current && selectors!.Publishes(m);
+                if (!surplus && (cluster != null || primary == m))
+                    published |= selectors?.PublishesClient(m, sentinel != null) == true;
+                if (role == current && selectors!.Publishes(m))
+                {
+                    available = true;
+                    if (!surplus && role == (desiredReaders > 0 ? MemberRole.Reader : MemberRole.Replica))
+                        replacements.Add($"{m.PodUid}/{m.PodAddress}/{m.Live?.RunId}");
+                }
             }
         }
 
@@ -71,7 +82,7 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
         // Decide whether to retain retiring readers only after checking all active core endpoints.
         foreach (var m in cluster?.Orphans ?? sentinel!.Orphans) Project(m, true);
 
-        bool useReaders = desiredReaders > 0 ? reader : retiring && !core;
+        bool useReaders = desiredReaders > 0 ? reader || retiring : retiring && !core;
         var role = useReaders ? MemberRole.Reader : MemberRole.Replica;
         var reason = role switch
         {
@@ -87,6 +98,10 @@ internal sealed record EndpointProjection(IReadOnlyList<SyncRoleLabelStep> Chang
         };
         // Withdraw stale routes and demote the previous primary before advertising its successor.
         return new(changes.OrderBy(s => s.Serving).ThenBy(s => s.Member.Role == MemberRole.Primary).ToArray(),
-            new(role, reason, available, core));
+            new(role, reason, available, core))
+        {
+            ClientPublished = published,
+            Replacement = replacements.Order(StringComparer.Ordinal).FirstOrDefault()
+        };
     }
 }

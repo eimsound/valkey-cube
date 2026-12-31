@@ -158,7 +158,10 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
             Presence(claim?.Metadata, record?.PvcUid, target.Names.Pvc(member)), claim?.Metadata.Uid,
             claim?.Status?.Phase == "Bound", claim?.Status?.Phase,
             new Observation<ObservedNodeRuntime>.Unknown("No eligible Pod endpoint"))
-        { Serving = Label(metadata, WorkloadLabels.Serving) == "true" };
+        {
+            Serving = Label(metadata, WorkloadLabels.Serving) == "true",
+            MemoryLimitBytes = main?.Resources?.Limits?.TryGetValue("memory", out var limit) == true ? limit.ToDecimal() : null
+        };
     }
 
     private bool TemplateDrifted(V1Pod pod, WorkloadMember member)
@@ -259,8 +262,11 @@ internal sealed class KubernetesInventoryReader(IReader reader, WorkloadTarget t
         foreach (var toleration in (expected ?? []).Select(Normalize).Distinct())
             if (!live.Remove(toleration)) return false;
         // DefaultTolerationSeconds injects these two NoExecute tolerations with cluster-specific timeouts.
-        return live.All(t => t is { Key: "node.kubernetes.io/not-ready" or "node.kubernetes.io/unreachable",
-            Operator: "Exists", Value: "", Effect: "NoExecute", Seconds: not null });
+        return live.All(t => t is
+        {
+            Key: "node.kubernetes.io/not-ready" or "node.kubernetes.io/unreachable",
+            Operator: "Exists", Value: "", Effect: "NoExecute", Seconds: not null
+        });
     }
 
     // The API defaults each omitted request independently from its corresponding limit.

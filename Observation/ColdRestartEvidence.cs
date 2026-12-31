@@ -68,27 +68,35 @@ public sealed class ColdRestartEvidence
         };
     }
 
-    public static Observation<ColdRestartEvidence> Verify(ColdRestartBaseline baseline, IReadOnlyList<ColdRestartPod> pods)
+    internal static bool ValidBaseline(ColdRestartBaseline baseline)
     {
-        static Observation<ColdRestartEvidence> Reject(string reason) => new Observation<ColdRestartEvidence>.Unknown(reason);
-
         var original = baseline.Nodes;
         var owners = baseline.Owners;
-        if (original.Count == 0 || pods.Count != original.Count ||
+        if (original.Count == 0 ||
             original.Any(n => !ValidAddress(n.Address) || string.IsNullOrWhiteSpace(n.Member.Pod) || !ValidId(n.Member.Id)) ||
             original.DistinctBy(n => n.Member.Id).Count() != original.Count ||
-            original.DistinctBy(n => n.Address).Count() != original.Count ||
-            pods.Any(p => string.IsNullOrWhiteSpace(p.Pod) || !ValidAddress(p.Address)) || pods.DistinctBy(p => p.Address).Count() != pods.Count ||
-            pods.DistinctBy(p => p.Pod).Count() != pods.Count)
-            return Reject("Missing or duplicate core identity or address");
-
+            original.DistinctBy(n => n.Address).Count() != original.Count)
+            return false;
         var primaries = original.Where(n => n.Member.PrimaryId == null).Select(n => n.Member.Id).ToHashSet();
         if (owners.Count != primaries.Count || !primaries.SetEquals(owners.Select(o => o.Id)) ||
             original.Any(n => n.Member.PrimaryId is { } id && !primaries.Contains(id)) ||
             owners.DistinctBy(o => o.ShardId).Count() != owners.Count ||
             owners.Any(o => !ValidId(o.ShardId) || o.ConfigEpoch < 0 || o.ConfigEpoch > baseline.CurrentEpoch || o.Slots.Count == 0) ||
             !CompletePartition(owners))
-            return Reject("Invalid original primary relationships, epochs or slot partition");
+            return false;
+
+        return true;
+    }
+
+    public static Observation<ColdRestartEvidence> Verify(ColdRestartBaseline baseline, IReadOnlyList<ColdRestartPod> pods)
+    {
+        static Observation<ColdRestartEvidence> Reject(string reason) => new Observation<ColdRestartEvidence>.Unknown(reason);
+
+        var original = baseline.Nodes;
+        if (!ValidBaseline(baseline) || pods.Count != original.Count ||
+            pods.Any(p => string.IsNullOrWhiteSpace(p.Pod) || !ValidAddress(p.Address)) || pods.DistinctBy(p => p.Address).Count() != pods.Count ||
+            pods.DistinctBy(p => p.Pod).Count() != pods.Count)
+            return Reject("Invalid baseline, slot partition or current Pod identity");
 
         var byPod = pods.ToDictionary(p => p.Pod);
         var members = new Dictionary<string, ColdRestartNode>();
@@ -135,7 +143,9 @@ public sealed class ColdRestartEvidence
                 info.SlotsFail > SlotCount || info.SlotsOk > SlotCount || pfail != SlotCount - info.SlotsOk - info.SlotsFail ||
                 info.NodesFail == null || info.NodesPFail == null ||
                 info.Size != partition.Count || info.KnownNodes != members.Count || info.ConfigSaveStatus != "ok")
-                return "inconsistent CLUSTER INFO or epoch";
+                return $"inconsistent CLUSTER INFO or epoch: epoch={info.CurrentEpoch}/{currentEpoch}/{baseline.CurrentEpoch}, " +
+                    $"slots={info.SlotsAssigned}/{info.SlotsOk}/{info.SlotsPFail}/{info.SlotsFail}, size={info.Size}/{partition.Count}, " +
+                    $"known={info.KnownNodes}/{members.Count}, config={info.ConfigSaveStatus}";
             if (info.State != "ok" || info.SlotsOk != SlotCount || info.NodesFail != 0 || info.NodesPFail != 0)
                 Pending ??= $"{pod.Pod}: cluster health";
 

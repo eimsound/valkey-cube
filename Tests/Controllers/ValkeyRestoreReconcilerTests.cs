@@ -175,7 +175,8 @@ public sealed class ValkeyRestoreReconcilerTests
         await f.F.Start();
         f.ModifyManifest = m => m with
         {
-            SourceTopology = ValkeyToolContract.SentinelTopology, ExpectedShardCount = 1,
+            SourceTopology = ValkeyToolContract.SentinelTopology,
+            ExpectedShardCount = 1,
             Shards = [m.Shards[0] with { Slots = [] }]
         };
         await AssertRejected(f);
@@ -250,6 +251,7 @@ public sealed class ValkeyRestoreReconcilerTests
         // Full coverage initially leaves shards 3 and 4 empty. T7A seeds them via normal scale-out.
         for (int pass = 0; pass < 20; pass++)
         {
+            await ReadEndpointSlices.Sync(f.Client, f.F.Target.Names.Client);
             await ReadEndpointSlices.Sync(f.Client, f.F.Target.Names.Read);
             await Turn();
             var status = (await f.F.Cluster()).Status!;

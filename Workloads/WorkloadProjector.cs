@@ -17,6 +17,7 @@ internal sealed class PodCreationRejectedException : Exception;
 
 public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
 {
+    internal string? CreatedPodUid { get; private set; }
     internal Action? BeforeWrite { get; init; }
 
     public async Task ApplyAsync(IApplyConfiguration resource, CancellationToken ct)
@@ -60,6 +61,19 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         MemberRole readRole = MemberRole.Replica)
     {
         foreach (var service in ServiceBuilder.Build(target, readRole)) await ApplyAsync(service, ct);
+        if (!target.Metrics.Enabled)
+        {
+            try
+            {
+                var service = await client.GetAsync<V1Service>(new(target.Namespace, target.Names.Metrics), ct);
+                if (service.Metadata.OwnerReferences?.Any(o => o.Uid == target.Uid && o.Controller == true) == true)
+                {
+                    BeforeWrite?.Invoke();
+                    await client.DeleteAsync(service, new DeleteOptions { PreconditionsUid = service.Metadata.Uid }, ct);
+                }
+            }
+            catch (Exception e) when (KubeErrorHelper.IsNotFound(e)) { }
+        }
         var active = shardIds?.ToHashSet();
         foreach (var budget in PdbBuilder.Build(target, active)) await ApplyAsync(budget, ct);
         if (!target.Names.IsCluster || active == null) return;
@@ -124,7 +138,7 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
     // A returning member must never provision a replacement claim. Recheck the
     // original volume through the API reader before the create-only Pod write.
     internal async Task<bool> RecreatePodAsync(WorkloadMember member, InternalCredentialBundle credentials,
-        string expectedPvcUid, bool requireBound, IReader reader, CancellationToken ct)
+        string expectedPvcUid, bool requireBound, IReader reader, CancellationToken ct, bool isolated = false)
     {
         V1PersistentVolumeClaim claim;
         try { claim = await reader.GetAsync<V1PersistentVolumeClaim>(new(target.Namespace, target.Names.Pvc(member)), ct); }
@@ -143,7 +157,9 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
             return false;
         }
         catch (Exception ex) when (KubeErrorHelper.IsNotFound(ex)) { }
-        await CreatePodAsync(PodBuilder.Build(target, member, Render(member.Tier, credentials)), ct);
+        var desired = PodBuilder.Build(target, member, Render(member.Tier, credentials));
+        if (isolated) desired.Metadata!.Labels![WorkloadLabels.Serving] = "false";
+        await CreatePodAsync(desired, ct);
         return true;
     }
 
@@ -178,7 +194,11 @@ public sealed class WorkloadProjector(IKubeClient client, WorkloadTarget target)
         // POST cannot overwrite a Pod created between the read and the write.
         var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(desired))!;
         BeforeWrite?.Invoke();
-        try { await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct); }
+        try
+        {
+            await client.CreateAsync(pod, new() { FieldManager = target.FieldManager }, ct);
+            CreatedPodUid = pod.Metadata.Uid;
+        }
         catch (KubeApiException e) when (e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized
             or HttpStatusCode.Forbidden or HttpStatusCode.UnprocessableEntity or HttpStatusCode.TooManyRequests)
         {

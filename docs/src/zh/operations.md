@@ -31,7 +31,7 @@ kubectl get vku app-reader -o yaml
 kubectl get events --field-selector involvedObject.kind=ValkeyUser,reason=AclAuthenticationDenied -o yaml
 ```
 
-若 ACL 已生效但创建事件失败，已禁用的用户会保持 `Ready=False`，原因为 `AclEventPending`，`status.appliedRevision` 暂不更新。删除用户时，终结器会等待事件送达。此时仍可更新 ACL。重新启用用户或发起删除请求后，待写入的记录仍会保留。若故障持续，反复变更可能导致 `status.pendingDenials` 不断增长，直至接近 API 对象大小上限。
+若 ACL 已生效但创建事件失败，已禁用的用户会保持 `Ready=False`，原因为 `AclEventPending`，`status.appliedRevision` 暂不更新。删除用户时，终结器会等待事件送达。此时仍可更新 ACL。重新启用用户或发起删除请求后，待写入的记录仍会保留。`status.pendingDenials` 最多保留 2048 条，超限时丢弃最早记录并写警告日志。
 
 在管理器日志中查找 `Will retry AclAuthenticationDenied`。恢复 API 访问和创建核心 API 事件的权限，减少后续变更，观察积压记录是否逐步清空。请勿手动清除状态或终结器。按 UID 和版本核对[每个成员的确认记录](security.md)。
 
@@ -145,8 +145,14 @@ kubectl get vkc prod-cluster -w
 
 ## 保留卷和备份
 
-在 `spec.storage.retentionPolicy` 中，`whenScaled` 控制缩容时的卷处理，`whenDeleted` 控制删除拓扑时的卷处理，`whenReplaced` 控制替换卷时如何处理旧卷。三项均默认为 `Retain`，也可设为 `Delete`。投票节点可单独设置 `spec.sentinelStorage.retentionPolicy`。操作进行期间，Webhook 会拒绝将保留策略改为 `Delete`。设置 `whenDeleted: Retain` 时，Operator 不会在 PVC 上设置级联删除的所有者引用。
+在 `spec.storage.retentionPolicy` 中，`whenScaled` 控制缩容时的卷处理，`whenDeleted` 控制删除拓扑时的卷处理，`whenReplaced` 控制替换卷时如何处理旧卷。三项均默认为 `Retain`，也可设为 `Delete`。投票节点可单独设置 `spec.sentinelStorage.retentionPolicy`。操作进行期间，Webhook 会拒绝将保留策略改为 `Delete`。PVC 不再依赖拓扑所有者引用。终结器删除卷前核对当前保留策略及 PVC UID，退役卷也适用。
 
-`ValkeyBackup.spec.ttlSeconds` 指定备份完成后多久删除记录，默认不设置，最小值为 3600 秒。`artifactRetentionPolicy` 默认为 `Retain`。选用 `Delete` 时，删除备份记录也会触发对应 S3 前缀下的对象或快照删除。清理定时备份记录时也适用此策略。
+`ValkeyBackup.spec.ttlSeconds` 指定备份完成后多久删除记录，默认不设置，范围为 3600 至 315360000 秒。`artifactRetentionPolicy` 默认为 `Retain`。选用 `Delete` 时，删除备份记录也会触发对应 S3 前缀下的对象或快照删除。清理定时备份记录时也适用此策略。
 
 管理器默认不为备份 Job 设置 TTL。使用 `EphemeralPvc` 时，每个保留的备份 Pod 仍会占用暂存磁盘。若要清理已结束的 Job 和 Pod，同时保留备份记录和 S3 对象，可在管理器参数中追加 `--backup-job-ttl-seconds=3600`。此例预留一小时供控制器验证结果和运维人员查看日志。TTL 过短可能导致 Job 在验证前就被删除。通过 Helm 设置 `manager.args` 时，请一并保留原有参数。
+
+## Cluster 全停
+
+若出现 `AllCorePodsMissing`，请只读核对 `status.members`、`status.coldBaseline` 和卷 UID。禁止换卷、清空 nodes.conf 或执行 ADDSLOTS。对象仍在但探测失败时，检查网络、证书、ACL 和探针。只有具备完整基线、开启 AOF、无额外成员且全部原卷 Bound 的 Cluster 才能申请冷启动。先停止写入，隔离旧进程和写权限，备份全部原卷，再按 Condition 中的精确值设置 `valkey-cube.io/cold-restart-cluster`。令牌十分钟内有效，只能使用一次。检查 `status.coldRestart` 批次和恢复条件。若出现冲突，保持隔离，禁止手工清除锁。
+
+Core 与 Reader 共用存储和 Pod 策略。Sentinel 的 strictZoneQuorum 无法排除三票同区。默认 failback 按编号选择成员，不指定目标节点。每个拓扑共用 ACL Secret，单个非法用户规则可能影响整个目标。

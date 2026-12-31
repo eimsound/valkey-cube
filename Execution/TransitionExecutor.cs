@@ -14,6 +14,27 @@ public sealed partial class TransitionExecutor(OperationStateMachine state, IVal
     TimeSpan? stepTimeout = null, IReader? apiReader = null)
 {
     internal OperationStateMachine State => state;
+
+    internal async Task MeetColdPeersAsync(WorkloadTarget target, ObservedMember source, ObservedMember peer,
+        InternalCredentialBundle credentials, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(stepTimeout ?? TimeSpan.FromSeconds(10));
+        var reader = apiReader ?? state.Client;
+        async Task<bool> Current(ObservedMember member, IValkeyExecutionSession session)
+        {
+            var pod = await reader.GetAsync<k8s.Models.V1Pod>(new(target.Namespace, member.Name), timeout.Token);
+            var pvc = await reader.GetAsync<k8s.Models.V1PersistentVolumeClaim>(new(target.Namespace, member.PvcName), timeout.Token);
+            return pod.Metadata.Uid == member.PodUid && pod.Metadata.DeletionTimestamp == null &&
+                pod.Status?.PodIP == member.PodAddress && pvc.Metadata.Uid == member.PvcUid &&
+                pvc.Metadata.DeletionTimestamp == null && pvc.Status?.Phase == "Bound" &&
+                await session.RunIdAsync() == member.Live?.RunId && await session.ClusterMyIdAsync() == member.Live.NativeId;
+        }
+        using var from = await transport.ConnectAsync(target, source, credentials, timeout.Token);
+        using var to = await transport.ConnectAsync(target, peer, credentials, timeout.Token);
+        if (await Current(source, from) && await Current(peer, to))
+            await from.ClusterMeetAsync(peer.PodIp!.ToString(), ValkeyConfigRenderer.DataPort);
+    }
     internal DateTime Deadline => (state.Now + (stepTimeout ?? TimeSpan.FromMinutes(5))).UtcDateTime;
     internal bool AclExpired(ValkeyOperationRecord operation) =>
         operation.DeadlineAt == null || operation.DeadlineAt <= state.Now.UtcDateTime;

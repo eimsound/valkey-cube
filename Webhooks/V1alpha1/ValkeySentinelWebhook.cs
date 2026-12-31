@@ -140,7 +140,7 @@ public sealed partial class ValkeySentinelWebhook : ICustomValidator<ValkeySenti
                 $"spec.quorum ({obj.Spec.Quorum}) must be within [{majority}, {obj.Spec.SentinelReplicas}].");
         }
 
-        ValkeyAdmissionRules.ValidateQuantity(obj.Spec.Storage.Size, "spec.storage.size");
+        ValkeyAdmissionRules.ValidateQuantity((obj.Spec.Storage ?? new()).Size, "spec.storage.size");
         if (obj.Spec.SentinelStorage != null) ValkeyAdmissionRules.ValidateQuantity(obj.Spec.SentinelStorage.Size, "spec.sentinelStorage.size");
         ValkeyAdmissionRules.ValidateWorkloadLabels(obj.Metadata?.Labels, obj.Spec.Pod, obj.Spec.Metrics, obj.Spec.SentinelPod);
         ValkeyAdmissionRules.ValidateValkey92Image((obj.Spec.Pod ?? new()).Image, "spec.pod.image");

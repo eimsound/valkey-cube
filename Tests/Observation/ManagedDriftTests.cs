@@ -28,7 +28,10 @@ public sealed class ManagedDriftTests
         pod.Spec.PriorityClassName = "global-default";
         pod.Spec.Tolerations = new[] { "not-ready", "unreachable" }.Select(key => new V1Toleration
         {
-            Key = "node.kubernetes.io/" + key, OperatorProperty = "Exists", Effect = "NoExecute", TolerationSeconds = 300
+            Key = "node.kubernetes.io/" + key,
+            OperatorProperty = "Exists",
+            Effect = "NoExecute",
+            TolerationSeconds = 300
         }).ToList();
         pod.Spec.Containers.Add(new() { Name = "proxy", Image = "proxy:latest" });
         Assert.False(await Drift(f));
@@ -110,7 +113,9 @@ public sealed class ManagedDriftTests
         f.Target.Metrics.Enabled = true;
         f.Target.Metrics.IncludeClusterSlotStats = slots;
         f.Target.Tls.RequireClientAuth = false;
-        var exporter = AddPrimary(f).Spec.Containers.Single(c => c.Name == "exporter");
+        var pod = AddPrimary(f);
+        V1Container Exporter() => pod.Spec.Containers.Single(c => c.Name == "exporter");
+        var exporter = Exporter();
         exporter.ImagePullPolicy = "IfNotPresent";
         exporter.Env = exporter.Env.Reverse().ToList();
         exporter.Env.Add(new() { Name = "INJECTED", Value = "value" });
@@ -120,12 +125,12 @@ public sealed class ManagedDriftTests
         f.Target.Metrics.IncludeClusterSlotStats = !slots;
         Assert.True(await Drift(f));
         f.Target.Metrics.IncludeClusterSlotStats = slots;
-        var password = exporter.Env.Single(e => e.Name == "REDIS_PASSWORD").ValueFrom.SecretKeyRef;
-        password.Key = "wrong";
+        V1SecretKeySelector Password() => Exporter().Env.Single(e => e.Name == "REDIS_PASSWORD").ValueFrom.SecretKeyRef;
+        Password().Key = "wrong";
         Assert.True(await Drift(f));
-        password.Key = InternalUsers.Exporter;
+        Password().Key = InternalUsers.Exporter;
         Assert.False(await Drift(f));
-        exporter.Env.Add(new() { Name = "REDIS_EXPORTER_TLS_CLIENT_KEY_FILE", Value = "obsolete" });
+        Exporter().Env.Add(new() { Name = "REDIS_EXPORTER_TLS_CLIENT_KEY_FILE", Value = "obsolete" });
         Assert.True(await Drift(f));
     }
 
@@ -156,22 +161,22 @@ public sealed class ManagedDriftTests
             (await f.ObserveSentinel()).Artifacts).DataConfigDrifted;
 
         Assert.True(await FilesDrifted());
-        var files = new Dictionary<string, string> { ["extra"] = "ignored" };
+        IDictionary<string, string> Files() => f.Objects.OfType<V1ConfigMap>().Single().Data;
         f.Objects.Add(new V1ConfigMap
         {
             Metadata = new() { Name = f.Target.Names.Config, NamespaceProperty = f.Target.Namespace },
-            Data = files
+            Data = new Dictionary<string, string> { ["extra"] = "ignored" }
         });
-        if (!cluster) files[PodBuilder.VoterConfig] = ValkeyConfigRenderer.RenderSentinelManaged(f.Sentinel.Spec!).Text;
+        if (!cluster) Files()[PodBuilder.VoterConfig] = ValkeyConfigRenderer.RenderSentinelManaged(f.Sentinel.Spec!).Text;
         Assert.True(await FilesDrifted());
-        files[PodBuilder.Guard] = "wrong";
+        Files()[PodBuilder.Guard] = "wrong";
         Assert.True(await FilesDrifted());
-        files[PodBuilder.Guard] = StartupGuardScript.Script;
+        Files()[PodBuilder.Guard] = StartupGuardScript.Script;
         Assert.False(await FilesDrifted());
         if (cluster) return;
-        files.Remove(PodBuilder.VoterConfig);
+        Files().Remove(PodBuilder.VoterConfig);
         Assert.True(await FilesDrifted());
-        files[PodBuilder.VoterConfig] = "wrong";
+        Files()[PodBuilder.VoterConfig] = "wrong";
         Assert.True(await FilesDrifted());
     }
 }

@@ -18,6 +18,44 @@ internal sealed class TopologyPolicyTracker
     private readonly Dictionary<string, string> primaries = new();
     private DateTimeOffset? lastScale, lastFailover, tlsPending;
     private int? shards;
+    private static readonly TimeSpan ReaderDrainGrace = TimeSpan.FromSeconds(2);
+    private sealed record DrainIdentity(long? Generation, string? Replacement, string? PodUid, string? Address,
+        string? PvcUid, string? NativeId, string? RunId);
+    private readonly HashSet<DrainIdentity> draining = [];
+    private DateTimeOffset? drainedAt;
+    private DateTimeOffset? blockedSince;
+    private DateTimeOffset? warnedAt;
+
+    internal (TimeSpan Remaining, bool Warn) ObserveDrain(ExecutionSnapshot snapshot, DateTimeOffset now)
+    {
+        var selectors = (snapshot.Cluster?.Artifacts ?? snapshot.Sentinel!.Artifacts).ServiceSelectors;
+        var exiting = (snapshot.Cluster?.Orphans ?? snapshot.Sentinel!.Orphans)
+            .Where(m => m.Tier == MemberTier.Reader && m.PodPresence != ObjectPresence.Missing).ToArray();
+        var replacement = snapshot.Endpoints.Replacement;
+        bool verified = replacement != null && selectors != null && (snapshot.Cluster == null || snapshot.Endpoints.ClientPublished) && exiting.All(m =>
+            !m.Serving && TopologyHealth.Ready(m) && selectors.Withdrawn(m, snapshot.Members.Values));
+        var identities = exiting.Select(m => new DrainIdentity(snapshot.Generation, replacement, m.PodUid, m.PodAddress,
+            m.PvcUid, m.Live?.NativeId, m.Live?.RunId)).ToHashSet();
+        lock (this)
+        {
+            // A completed eviction shrinks this batch without restarting its shared grace.
+            if (!verified || identities.Count == 0 || !identities.IsSubsetOf(draining)) drainedAt = null;
+            draining.Clear();
+            if (verified) draining.UnionWith(identities);
+            if (exiting.Length > 0 && !verified)
+            {
+                blockedSince ??= now;
+                bool warn = now - (warnedAt ?? blockedSince.Value) >= TimeSpan.FromMinutes(1);
+                if (warn) warnedAt = now;
+                return (ReaderDrainGrace, warn);
+            }
+            blockedSince = warnedAt = null;
+            if (exiting.Length == 0) return (TimeSpan.Zero, false);
+            drainedAt ??= now;
+            var remaining = ReaderDrainGrace - (now - drainedAt.Value);
+            return (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, false);
+        }
+    }
 
     private static void Append<T>(Queue<T> history, T sample)
     {

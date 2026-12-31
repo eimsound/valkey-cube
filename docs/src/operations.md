@@ -31,7 +31,7 @@ kubectl get vku app-reader -o yaml
 kubectl get events --field-selector involvedObject.kind=ValkeyUser,reason=AclAuthenticationDenied -o yaml
 ```
 
-If ACLs have converged but Event creation fails, a disabled user stays at `Ready=False` with reason `AclEventPending`. The controller waits for delivery before advancing `status.appliedRevision` or removing a deleting user’s finalizer. ACL changes can still proceed. Pending records survive re-enablement and deletion requests, so repeated changes during a prolonged outage can grow `status.pendingDenials` toward the API object size limit.
+If ACLs have converged but Event creation fails, a disabled user stays at `Ready=False` with reason `AclEventPending`. The controller waits for delivery before advancing `status.appliedRevision` or removing a deleting user’s finalizer. ACL changes can still proceed. Pending records survive re-enablement and deletion requests, up to 2048 pending records. Overflow drops the oldest entries and logs a warning.
 
 Check manager logs for `Will retry AclAuthenticationDenied`. Restore API access and permission to create core Events, limit further changes and watch the backlog drain. Leave status and finalizers intact. Compare [member confirmations](security.md#verify-revocation) by UID and version.
 
@@ -145,8 +145,14 @@ After the new member is ready, verify its PVC and replication state. Remove the 
 
 ## Retain volumes and backups
 
-Under `spec.storage.retentionPolicy`, `whenScaled` controls member removal, `whenDeleted` controls topology deletion and `whenReplaced` controls volume replacement. Each defaults to `Retain` and accepts `Delete`. Voters can use a separate `spec.sentinelStorage.retentionPolicy`. The webhook rejects changes to `Delete` during an active operation. With `whenDeleted: Retain`, the operator omits the cascading owner reference on PVCs.
+Under `spec.storage.retentionPolicy`, `whenScaled` controls member removal, `whenDeleted` controls topology deletion and `whenReplaced` controls volume replacement. Each defaults to `Retain` and accepts `Delete`. Voters can use a separate `spec.sentinelStorage.retentionPolicy`. The webhook rejects changes to `Delete` during an active operation. PVCs have no topology owner reference. The finalizer checks the latest policy and PVC UID before deletion, including retired volumes.
 
-`ValkeyBackup.spec.ttlSeconds` expires the record after completion. Omit it to disable expiry or set it to 3600 seconds or more. `artifactRetentionPolicy` defaults to `Retain`. With `Delete`, removing a backup also requests deletion of its S3 prefix or snapshots. This applies to scheduled record pruning too.
+`ValkeyBackup.spec.ttlSeconds` expires the record after completion. Omit it to disable expiry or set it to 3600–315360000 seconds. `artifactRetentionPolicy` defaults to `Retain`. With `Delete`, removing a backup also requests deletion of its S3 prefix or snapshots. This applies to scheduled record pruning too.
 
 By default the manager sets no TTL on backup Jobs. Each retained `EphemeralPvc` backup Pod keeps its spool disk allocated. To clean up finished Jobs and their Pods while keeping the backup records and S3 objects, append `--backup-job-ttl-seconds=3600` to the manager arguments. This example allows an hour for the controller to verify the result and for you to inspect logs. A very short TTL can remove the Job before verification. When setting `manager.args` in Helm, include the existing arguments too.
+
+## Cluster outage
+
+On `AllCorePodsMissing`, inspect `status.members`, `status.coldBaseline` and PVC UIDs read-only. Never replace volumes, clear nodes.conf or run ADDSLOTS. For unreachable existing Pods check networking, certificates, ACLs and probes. Cold restart requires a complete baseline, AOF, no extra members and every original volume Bound. Stop writes, fence old processes and write access, then back up every volume before setting `valkey-cube.io/cold-restart-cluster` to the exact value in the condition. The single-use token expires in ten minutes. Monitor `status.coldRestart` and recovery conditions. Keep isolation on conflicts and leave the lock intact.
+
+Core and Reader members share storage and Pod settings. Sentinel strictZoneQuorum can permit three voters in one zone. Default failback chooses by ordinal without pinning a destination node. One invalid user rule can affect the whole topology through its shared ACL Secret.

@@ -669,6 +669,7 @@ spec:
                     - BackupBarrier
                     - Restore
                     - Recovery
+                    - ColdRestart
                     type: string
                   message:
                     maxLength: 512
@@ -777,6 +778,7 @@ spec:
                       - BackupBarrier
                       - Restore
                       - Recovery
+                      - ColdRestart
                       type: string
                     message:
                       maxLength: 512

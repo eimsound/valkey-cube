@@ -112,6 +112,8 @@ public sealed partial class ValkeyUserReconciler(IKubeClient client, Scheme sche
 
         if (!deleting && winner!.Metadata.ResourceVersion != resource.Metadata.ResourceVersion) return After(1);
         status.TargetUid = target.Uid;
+        if (target.Operation is { Kind: "ColdRestart", Phase: not "Succeeded" })
+            return await Publish("ColdRestartInProgress", 5);
         if (target.Paused) return await Publish("TargetPaused", deleting ? 10 : 20);
         if (target.Deleting) return await Publish("TargetNotReady", 5);
         var app = selection.Applications.SingleOrDefault(u => u.Spec.Username == spec.Username);

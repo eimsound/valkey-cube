@@ -108,3 +108,5 @@ With `strictZoneQuorum: true`, losing the largest zone must leave a strict major
 The autoscaler can therefore request 5 shards after 3. Set `maxShards` to at least 5 to allow this change. The planner also checks slot coverage and waits for active migrations to finish.
 
 Before any scale-in that moves slots, the planner estimates incoming memory and RSS by the fraction of each source's slots moving to the destination. It counts all incoming transfers and gives no credit for outgoing ones. For each destination, 110% of the larger projected value must fit within 85% of its limit. Missing measurements or insufficient capacity block the drain with `MemoryCeilingExceeded`. If you raise `spec.config.maxmemory` during a blocked drain, the operator waits for fresh measurements showing enough headroom before moving slots. Check [PVC retention](operations.md) before removing shards.
+
+Stabilization checks only recorded samples. Gaps cannot prove sustained demand. `targetMemoryUtilizationPercent` defaults to 70 and limits projected utilization after resizing.

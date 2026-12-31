@@ -72,7 +72,7 @@ kubectl get vksb prod-cluster-nightly -o yaml
 
 The manager image includes IANA time zone data. Set `spec.timezone` to a name such as `Asia/Shanghai` for local wall time. If `Degraded=True`, correct `spec.schedule` for `InvalidSchedule` or `spec.timezone` for `UnknownTimezone`. Check the Warning event for the rejected field. Scheduling stops until you fix it.
 
-`retentionCount` keeps 7 completed child records by default, including failures. Check `status.activeBackupName` and `status.lastSuccessfulBackupName`. The [artifact policy](operations.md) controls what happens to the stored files when a record expires.
+`retentionCount` keeps the newest 7 successes and 7 failures separately by default. Pruning protects the last success and sources of active restores. Check `status.activeBackupName` and `status.lastSuccessfulBackupName`. The [artifact policy](operations.md) controls what happens to the stored files when a record expires.
 
 ## Restore a new topology
 
@@ -137,3 +137,5 @@ spec:
 ```
 
 The operator creates a `snapshot.storage.k8s.io/v1` `VolumeSnapshot` for each selected claim. It waits for every snapshot to report `status.readyToUse: true`. Snapshots cannot restore data that was never persisted to the volume. Plan volume recovery with your CSI driver. `ValkeyRestore` requires an RDB manifest.
+
+RDB manifests require `sourceTopology` and `expectedShardCount`. Cluster slots must cover all 16384 slots exactly once. Sentinel accepts one shard. Older manifests cannot be restored. Only capture uses `spool.maxBytes`. Ephemeral PVCs accept `spool.accessMode`. Backup Jobs have a one-hour deadline. Restore runs in init containers. After a timeout, existing target Pods or volumes require investigation and the barrier stays in place. ValkeyRestore cannot use VolumeSnapshots.

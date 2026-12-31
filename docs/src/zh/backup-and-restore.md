@@ -72,7 +72,7 @@ kubectl get vksb prod-cluster-nightly -o yaml
 
 管理器镜像已包含 IANA 时区数据。将 `spec.timezone` 设为 `Asia/Shanghai` 等时区名即可按当地时间运行。若出现 `Degraded=True`，请根据原因修改对应字段。`InvalidSchedule` 表示 `spec.schedule` 无效，`UnknownTimezone` 表示无法加载 `spec.timezone`。Warning 事件会指出出错的字段，修复后才会恢复调度。
 
-`retentionCount` 默认保留 7 条已结束的子备份记录，包括失败记录。可通过 `status.activeBackupName` 和 `status.lastSuccessfulBackupName` 查看当前任务和最近成功的备份。记录过期后如何处理文件取决于[备份保留策略](operations.md)。
+`retentionCount` 默认分别保留最近 7 次成功与 7 次失败记录。清理时保护最近成功的备份和活跃恢复的源备份。可通过 `status.activeBackupName` 和 `status.lastSuccessfulBackupName` 查看当前任务和最近成功的备份。记录过期后如何处理文件取决于[备份保留策略](operations.md)。
 
 ## 恢复到新实例
 
@@ -137,3 +137,5 @@ spec:
 ```
 
 Operator 为每个选中的 PVC 创建 `snapshot.storage.k8s.io/v1` 的 `VolumeSnapshot`，等待所有快照报告 `status.readyToUse: true`。快照无法恢复未持久化到卷的数据。请按 CSI 驱动的流程恢复卷。`ValkeyRestore` 需要 RDB 清单。
+
+RDB 清单必须含 `sourceTopology` 和 `expectedShardCount`。Cluster 必须恰好覆盖全部 16384 个槽，Sentinel 只接受单片。旧清单无法用于恢复。捕获阶段才使用 `spool.maxBytes`，临时 PVC 可指定 `spool.accessMode`。备份 Job 的期限为一小时。恢复使用初始化容器，若超时时目标已有 Pod 或卷，需人工核查，屏障继续保留。VolumeSnapshot 不支持 ValkeyRestore。

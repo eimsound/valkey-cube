@@ -127,6 +127,12 @@ public sealed partial class ValkeyShardReaderStatus
 /// </summary>
 public sealed partial class ValkeyClusterStatus
 {
+    [JsonPropertyName("coldBaseline")]
+    public ValkeyColdBaseline? ColdBaseline { get; set; }
+
+    [JsonPropertyName("coldRestart")]
+    public ValkeyColdRestart? ColdRestart { get; set; }
+
     [JsonPropertyName("observedGeneration")]
     public long? ObservedGeneration { get; set; }
 

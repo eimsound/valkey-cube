@@ -16,6 +16,40 @@ namespace ValkeyCube.Tests.Integration;
 public sealed class DockerClusterEndToEndTests
 {
     [DockerFact]
+    public async Task AuthorizedColdRestartWithSixOriginalClaims()
+    {
+        await using var f = new DockerRuntime(true);
+        var root = await f.Cluster();
+        (root.Spec!.Config ??= new())["cluster-node-timeout"] = "120000";
+        await f.Client.UpdateAsync(root);
+        await f.Until(async () => (await f.Cluster()).Status is { Phase: "Ready", ColdBaseline.Nodes.Count: 6 });
+        var before = await CheckCluster(f, 3);
+        var password = (await f.Credentials()).OperatorPrimaryPassword;
+        await ApplyUser(f, "app-writer", ["+set", "+get", "+mset", "+mget", "+ping", "+hello", "~app:*", "~{app:s?}:k"]);
+        await CheckData(before);
+        await Task.Delay(2000);
+        await f.StopAllAndChangeNetwork();
+        await f.Until(async () => (await f.Cluster()).Status?.ColdRestart?.Challenge != null);
+        Assert.Empty(await f.Pods());
+        root = await f.Cluster();
+        var state = root.Status!.ColdRestart!;
+        (root.Metadata.Annotations ??= new Dictionary<string, string>())["valkey-cube.io/cold-restart-cluster"] =
+            $"{root.Metadata.Uid}/{state.Fingerprint}/{state.Challenge}/{state.ExpiresAt:O}";
+        await f.Client.UpdateAsync(root);
+        await f.Until(async () =>
+        {
+            var status = (await f.Cluster()).Status!;
+            Assert.True(status.ColdRestart?.Failure == null, status.ColdRestart?.Failure + " MEET " + status.ColdRestart?.MeetSource + " to " + status.ColdRestart?.MeetTarget);
+            if (status.Operation?.Kind == "ColdRestart" && status.Operation.Phase != "Succeeded")
+                Assert.All(await f.Pods(), pod => Assert.Equal("false", pod.Metadata.Labels[WorkloadLabels.Serving]));
+            return status.Phase == "Ready";
+        }, seconds: 100);
+        var after = await CheckCluster(f, 3);
+        Assert.NotEqual(before[0].Status.PodIP, after[0].Status.PodIP);
+        await CheckData(after, password);
+    }
+
+    [DockerFact]
     public async Task ReplicasToS3ToFourShards()
     {
         await using var s3 = new S3Stub { ExpectedSessionToken = null };
