@@ -17,8 +17,8 @@ LOCALBIN ?= $(shell pwd)/bin
 DOTNET ?= dotnet
 KUBECTL ?= kubectl
 KUSTOMIZE ?= kustomize
-CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
-CONTROLLER_GEN_VERSION ?= 0.1.0
+CONTROLLER_GEN := $(LOCALBIN)/controller-gen
+CONTROLLER_GEN_VERSION ?= 0.1.0-preview.1
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 KIND ?= kind
 KIND_CLUSTER ?= valkey-cube-test-e2e
@@ -32,8 +32,13 @@ $(LOCALBIN):
 
 .PHONY: controller-gen
 controller-gen: | $(LOCALBIN)
-	@if ! command -v "$(firstword $(CONTROLLER_GEN))" >/dev/null; then \
-		$(DOTNET) tool install ControllerTools.Cli --version "$(CONTROLLER_GEN_VERSION)" --tool-path "$(LOCALBIN)"; \
+	@# Removing the shim alone leaves the package registered in the local tool store.
+	@installed=$$($(DOTNET) tool list --tool-path "$(LOCALBIN)" | awk '$$3 == "controller-gen" {print $$1, $$2}'); \
+	if [[ ! -x "$(LOCALBIN)/controller-gen" || "$$installed" != "cubebuilder.controllertools.cli $(CONTROLLER_GEN_VERSION)" ]]; then \
+		if [[ -n "$$installed" ]]; then \
+			$(DOTNET) tool uninstall "$${installed%% *}" --tool-path "$(LOCALBIN)"; \
+		fi; \
+		$(DOTNET) tool install Cubebuilder.ControllerTools.Cli --version "$(CONTROLLER_GEN_VERSION)" --tool-path "$(LOCALBIN)"; \
 	fi
 
 ##@ General

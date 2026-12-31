@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.1.0
+    controller-gen.kubebuilder.io/version: v0.1.0-preview.1
   name: valkeyrestores.valkey.valkey-cube.io
 spec:
   group: valkey.valkey-cube.io

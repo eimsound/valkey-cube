@@ -18,7 +18,7 @@ RUN apt-get update \
 
 WORKDIR /src
 
-COPY ["*NuGet.Confi[g]", "*nuget.confi[g]", "Directory.Build.prop[s]", "Directory.Packages.prop[s]", "./"]
+COPY ["Directory.Build.props", "./"]
 COPY ["src/ValkeyCube.Protocol/ValkeyCube.Protocol.csproj", "src/ValkeyCube.Protocol/"]
 COPY ["src/ValkeyCube.Storage/ValkeyCube.Storage.csproj", "src/ValkeyCube.Storage/"]
 COPY ["src/ValkeyCube.Tool/ValkeyCube.Tool.csproj", "src/ValkeyCube.Tool/"]

@@ -11,8 +11,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="KubeMachinery" Version="0.1.0" />
-    <PackageReference Include="ControllerRuntime" Version="0.1.0" />
+    <PackageReference Include="Cubebuilder.KubeMachinery" Version="0.1.0-preview.1" />
+    <PackageReference Include="Cubebuilder.ControllerRuntime" Version="0.1.0-preview.1" />
     <PackageReference Include="KubernetesClient" Version="21.0.41" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
   </ItemGroup>

@@ -2,7 +2,7 @@
 # This file is used to track the info used to scaffold your project
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
-cliVersion: 0.1.0
+cliVersion: 0.1.0-preview.1
 domain: valkey-cube.io
 layout:
 - csharp.cubebuilder.io/v1
