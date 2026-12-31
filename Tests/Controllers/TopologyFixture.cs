@@ -42,6 +42,7 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal bool EmptyFormerPrimary;
     internal Func<int, ClusterReadings, ClusterReadings>? ClusterView { get; set; }
     private readonly Dictionary<int, int> readerShards = [];
+    internal readonly System.Collections.Concurrent.ConcurrentBag<string> TlsHosts = new();
     internal CertificateIdentity? PeerIdentity { get; set; }
     internal bool Secondary { get; set; }
     internal int Used = 50;
@@ -51,7 +52,8 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
     internal readonly Dictionary<int, string> StaleAcls = [];
     internal readonly Dictionary<int, string> RunIds = [];
 
-    internal TopologyFixture(bool cluster = true, IRestMapper? mapper = null, ValkeyClusterSpec? spec = null)
+    internal TopologyFixture(bool cluster = true, IRestMapper? mapper = null, ValkeyClusterSpec? spec = null,
+        ObservationOptions? observationOptions = null)
     {
         this.cluster = cluster;
         var scheme = Scheme.CreateDefault();
@@ -81,9 +83,9 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
         Client = builder.Build();
         Controller = cluster
             ? new ValkeyClusterReconciler(Client, scheme, probe: this, restMapper: mapper, eventRecorder: Events,
-                timeProvider: Clock, transport: Wire, metrics: metrics)
+                timeProvider: Clock, transport: Wire, metrics: metrics, observationOptions: observationOptions)
             : new ValkeySentinelReconciler(Client, scheme, probe: this, restMapper: mapper, eventRecorder: Events,
-                timeProvider: Clock, transport: Wire, metrics: metrics);
+                timeProvider: Clock, transport: Wire, metrics: metrics, observationOptions: observationOptions);
         Wire.Nodes = Enumerable.Range(0, 6).Select(i => Node(i, false)).ToArray();
         Wire.Role = cluster ? null : new RoleInfo.Primary(0, []);
         Wire.OnSend = async command =>
@@ -239,7 +241,11 @@ internal sealed class TopologyFixture : IValkeyNodeProbe, IDisposable
                 Wire.Epoch, new Dictionary<string, string>()), nodes, [], []) : null,
             Sentinel: voter ? new(1, false, null, 0) : null,
             Voter: voter ? ObservationFixture.Vote(Ip(SplitVotes && i == 5 ? 1 : Leader(i))) : null);
-        if (request.Tls != null) response = response with { PeerIdentity = PeerIdentity };
+        if (request.Tls != null)
+        {
+            TlsHosts.Add(request.Tls.TargetHost);
+            response = response with { PeerIdentity = PeerIdentity };
+        }
         if (VoterView != null && response.Voter != null)
             response = response with { Voter = VoterView(i, response.Voter) };
         if (ClusterView != null && response.Cluster != null)

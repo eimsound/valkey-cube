@@ -241,8 +241,11 @@ public sealed class ControlPlaneWireIntegrationTests
         Assert.Equal(0, Parse(new(), null, "--help"));
         Assert.Contains("--valkey-tool-image", output.ToString());
         Assert.Contains("--backup-job-ttl-seconds", output.ToString());
+        Assert.Contains("--cluster-domain", output.ToString());
         var defaults = new OperatorCliOptions();
         Assert.Null(Parse(defaults, "  "));
+        Assert.Equal("cluster.local", defaults.ClusterDomain);
+        Assert.Equal(new ObservationOptions().ClusterDomain, defaults.ClusterDomain);
         Assert.Null(defaults.ToolImage);
         Assert.Null(defaults.BackupJobTtlSeconds);
         Assert.Equal(2, Parse(new(), "bad image"));
@@ -256,7 +259,13 @@ public sealed class ControlPlaneWireIntegrationTests
         Assert.Equal("tool:v2", options.ToolImage);
         Assert.Equal(45, options.BackupJobTtlSeconds);
         Assert.Equal(TimeSpan.FromMilliseconds(500), options.WebhookDrainDelay);
-        foreach (var flag in new[] { "--bad", "--valkey-tool-image", "--valkey-tool-image= ", "--valkey-tool-image=a b",
+        Assert.Null(Parse(options, null, "--cluster-domain", "east-1.example"));
+        Assert.Equal("east-1.example", options.ClusterDomain);
+        Assert.Null(Parse(options, null, "--cluster-domain=corp.local"));
+        Assert.Equal("corp.local", options.ClusterDomain);
+        foreach (var flag in new[] { "--cluster-domain", "--cluster-domain=", "--cluster-domain=bad domain",
+            "--cluster-domain=bad..domain", "--cluster-domain=-bad", "--cluster-domain=" + new string('a', 64),
+            "--bad", "--valkey-tool-image", "--valkey-tool-image= ", "--valkey-tool-image=a b",
             "--backup-job-ttl-seconds=-1", "--backup-job-ttl-seconds=2147483648", "--backup-job-ttl-seconds=1.5", "--webhook-drain-delay=-1s" })
         {
             errors.GetStringBuilder().Clear();

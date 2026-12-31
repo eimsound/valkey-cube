@@ -28,9 +28,10 @@ internal sealed class PeripheralTarget(ValkeyCluster? cluster, ValkeySentinel? s
     internal bool Holds(string kind, string uid) => Operation is { Phase: not ("Succeeded" or "Failed") } op &&
         op.Kind == kind && op.RequestUid == uid;
 
-    internal async Task<ExecutionSnapshot> ObserveAsync(IReader reader, IValkeyNodeProbe? probe, CancellationToken ct) =>
-        cluster != null ? new(cluster, await new ClusterObserver(reader, probe).ObserveAsync(cluster, ct)) :
-            new(sentinel!, await new SentinelObserver(reader, probe).ObserveAsync(sentinel!, ct));
+    internal async Task<ExecutionSnapshot> ObserveAsync(IReader reader, IValkeyNodeProbe? probe,
+        ObservationOptions options, CancellationToken ct) =>
+        cluster != null ? new(cluster, await new ClusterObserver(reader, probe, options).ObserveAsync(cluster, ct)) :
+            new(sentinel!, await new SentinelObserver(reader, probe, options).ObserveAsync(sentinel!, ct));
 
     internal bool OwnsAcl(V1Secret secret) => Label(secret, WorkloadLabels.TargetUid) == Uid &&
         secret.Metadata.OwnerReferences?.Any(o => o.Controller == true && o.Uid != Uid) != true;

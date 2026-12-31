@@ -1,4 +1,5 @@
 using System.Globalization;
+using ValkeyCube.Workloads;
 
 namespace ValkeyCube.Controllers;
 
@@ -20,6 +21,7 @@ internal sealed class OperatorCliOptions
     internal string? WebhookClientCAName { get; private set; }
     internal TimeSpan WebhookDrainDelay { get; private set; } = TimeSpan.Zero;
 
+    internal string ClusterDomain { get; private set; } = WorkloadNaming.DefaultClusterDomain;
     internal string? ToolImage { get; private set; }
     internal int? BackupJobTtlSeconds { get; private set; }
 
@@ -110,6 +112,10 @@ internal sealed class OperatorCliOptions
             {
                 WebhookDrainDelay = parsedDelay;
             }
+            else if (TryReadFlag(args, ref i, "--cluster-domain", out var domain) && WorkloadNaming.ValidClusterDomain(domain))
+            {
+                ClusterDomain = domain;
+            }
             else if (TryReadFlag(args, ref i, "--valkey-tool-image", out var image) && !image.Any(char.IsWhiteSpace))
             {
                 ToolImage = image;
@@ -193,7 +199,7 @@ internal sealed class OperatorCliOptions
 
     static void PrintUsage(TextWriter stdout)
     {
-        stdout.WriteLine("""
+        stdout.WriteLine($"""
         Usage: valkey-cube [options]
 
         Options:
@@ -212,6 +218,7 @@ internal sealed class OperatorCliOptions
           --webhook-cert-path <dir>            Directory containing the webhook server TLS certificate.
           --webhook-cert-name <file>           Webhook server certificate file name (default "tls.crt").
           --webhook-cert-key <file>            Webhook server key file name (default "tls.key").
+          --cluster-domain <domain>            Kubernetes DNS domain (default "{WorkloadNaming.DefaultClusterDomain}").
           --valkey-tool-image <image>          Backup and restore image (default VALKEY_TOOL_IMAGE or built-in image).
           --backup-job-ttl-seconds <seconds>   Non-negative finished Job TTL (default unset).
           -h, --help                           Display this help message and exit.

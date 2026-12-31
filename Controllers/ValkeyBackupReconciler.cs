@@ -105,8 +105,8 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
         {
             var live = await reader.ResolveAsync(ns, spec.TargetRef, ct);
             if (live == null || live.Uid != status.TargetUid || !live.Holds("BackupBarrier", uid)) return true;
-            return await operations.AbortBackupBarrierAsync(await live.ObserveAsync(reader, probe, ct), uid, ct)
-                == ExecutionStatus.Succeeded;
+            var observed = await live.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
+            return await operations.AbortBackupBarrierAsync(observed, uid, ct) == ExecutionStatus.Succeeded;
         }
 
         async Task<ReconcileResult> Fail(string reason, string? detail = null)
@@ -177,7 +177,7 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
         if ((job != null || status.StartedAt != null) && !target.Holds("BackupBarrier", uid))
             return await Fail("BackupBarrierLost");
 
-        var snapshot = await target.ObserveAsync(reader, probe, ct);
+        var snapshot = await target.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
         var (outcome, barrier) = await operations.AcquireBackupBarrierAsync(snapshot, uid, spec.AllowPrimaryFallback, ct);
         metrics?.RecordOperationExecution(workload.Names.Kind, "BackupBarrier", outcome);
         if (barrier == null)
@@ -285,7 +285,8 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
         await Publish("Verifying", "VerifyingCapture");
         var fresh = await reader.ResolveAsync(ns, spec.TargetRef, ct);
         if (fresh?.Uid != target.Uid || fresh.Paused) return After(2);
-        var verifiedStatus = await operations.VerifyAndReleaseBackupBarrierAsync(await fresh.ObserveAsync(reader, probe, ct), barrier, ct);
+        var verification = await fresh.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
+        var verifiedStatus = await operations.VerifyAndReleaseBackupBarrierAsync(verification, barrier, ct);
         if (verifiedStatus == ExecutionStatus.Failed) return await Publish("Failed", "CaptureTopologyChanged");
         if (verifiedStatus != ExecutionStatus.Succeeded) return After(2);
         return await Publish("Succeeded", "BackupSucceeded");

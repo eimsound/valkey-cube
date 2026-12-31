@@ -39,9 +39,9 @@ internal sealed partial class TopologyReconciler<T>
     private async Task<ExecutionSnapshot> ObserveAsync(T resource, CancellationToken ct)
     {
         if (resource is ValkeyCluster cluster)
-            return new(cluster, await new ClusterObserver(reader, probe).ObserveAsync(cluster, ct));
+            return new(cluster, await new ClusterObserver(reader, probe, observationOptions).ObserveAsync(cluster, ct));
         var sentinel = (ValkeySentinel)(object)resource;
-        return new(sentinel, await new SentinelObserver(reader, probe).ObserveAsync(sentinel, ct));
+        return new(sentinel, await new SentinelObserver(reader, probe, observationOptions).ObserveAsync(sentinel, ct));
     }
 
     private static bool Present(ObservedMember member) => member.PodPresence == ObjectPresence.Present && !member.PodTerminating;

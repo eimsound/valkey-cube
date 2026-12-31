@@ -22,7 +22,7 @@ namespace ValkeyCube.Controllers;
 
 internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader reader, TransitionExecutor executor,
     IValkeyNodeProbe? probe, IRestMapper? mapper, IEventRecorder? recorder, ValkeyOperatorMetrics? metrics,
-    TimeProvider? clock, ILogger? logger) where T : class, IKubernetesObject<V1ObjectMeta>
+    TimeProvider? clock, ILogger? logger, ObservationOptions observationOptions) where T : class, IKubernetesObject<V1ObjectMeta>
 {
     private static readonly string Kind = typeof(T) == typeof(ValkeyCluster)
         ? ValkeyTargetKinds.ValkeyCluster : ValkeyTargetKinds.ValkeySentinel;

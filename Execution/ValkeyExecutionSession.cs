@@ -51,7 +51,8 @@ public interface IValkeyExecutionSession : IDisposable
 
 internal sealed class ExecutionPreflightException(string message, Exception? cause = null) : IOException(message, cause);
 
-public sealed class LiveValkeyExecutionTransport(IReader reader, string clusterDomain = "cluster.local") : IValkeyExecutionTransport
+public sealed class LiveValkeyExecutionTransport(IReader reader,
+    string clusterDomain = WorkloadNaming.DefaultClusterDomain) : IValkeyExecutionTransport
 {
     public async Task<IValkeyExecutionSession> ConnectAsync(WorkloadTarget target, ObservedMember member,
         InternalCredentialBundle credentials, CancellationToken ct)

@@ -47,14 +47,16 @@ public sealed class ValkeyClusterReconciler : IReconciler
         ILogger<ValkeyClusterReconciler>? logger = null, IReader? apiReader = null,
         OperationStateMachine? stateMachine = null, TransitionExecutor? executor = null,
         IValkeyNodeProbe? probe = null, IRestMapper? restMapper = null, IEventRecorder? eventRecorder = null,
-        ValkeyOperatorMetrics? metrics = null, TimeProvider? timeProvider = null, IValkeyExecutionTransport? transport = null)
+        ValkeyOperatorMetrics? metrics = null, TimeProvider? timeProvider = null, IValkeyExecutionTransport? transport = null,
+        ObservationOptions? observationOptions = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(scheme);
         var reader = apiReader ?? client;
-        executor ??= new(stateMachine ?? new(client, timeProvider), transport ?? new LiveValkeyExecutionTransport(reader),
-            apiReader: reader);
-        topology = new(client, reader, executor, probe, restMapper, eventRecorder, metrics, timeProvider, logger);
+        observationOptions ??= new();
+        executor ??= new(stateMachine ?? new(client, timeProvider),
+            transport ?? new LiveValkeyExecutionTransport(reader, observationOptions.ClusterDomain), apiReader: reader);
+        topology = new(client, reader, executor, probe, restMapper, eventRecorder, metrics, timeProvider, logger, observationOptions);
     }
 
     public Task<ReconcileResult> ReconcileAsync(ReconcileRequest request, CancellationToken cancellationToken = default) =>

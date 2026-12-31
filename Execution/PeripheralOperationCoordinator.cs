@@ -18,8 +18,10 @@ public sealed record AclSyncResult(ExecutionStatus Status, IReadOnlyList<string>
     internal IReadOnlyList<AclDisconnect> Disconnects { get; init; } = [];
 }
 
-public sealed partial class PeripheralOperationCoordinator(TransitionExecutor executor, string clusterDomain = "cluster.local")
+public sealed partial class PeripheralOperationCoordinator(TransitionExecutor executor,
+    string clusterDomain = WorkloadNaming.DefaultClusterDomain)
 {
+    internal ObservationOptions ObservationOptions { get; } = new() { ClusterDomain = clusterDomain };
     private OperationStateMachine State => executor.State;
 
     public Task<ExecutionStatus> AcquireRestoreBarrierAsync(ExecutionSnapshot snapshot, string restoreUid, CancellationToken ct) =>

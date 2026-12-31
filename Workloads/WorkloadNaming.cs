@@ -20,6 +20,8 @@ public sealed record WorkloadMember(MemberRole Role, int MemberId, int Incarnati
 
 public sealed class WorkloadNaming
 {
+    public const string DefaultClusterDomain = "cluster.local";
+
     public string Kind { get; }
     public string Name { get; }
     public bool IsCluster => Kind == ValkeyTargetKinds.ValkeyCluster;
@@ -38,6 +40,9 @@ public sealed class WorkloadNaming
 
     private static bool ValidLabel(string label) => label.Length > 0 && label[0] != '-' && label[^1] != '-' &&
         label.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
+
+    internal static bool ValidClusterDomain(string domain) =>
+        domain.Length <= 253 && domain.Split('.').All(label => label.Length <= 63 && ValidLabel(label));
 
     private string Label(string suffix)
     {
@@ -112,13 +117,16 @@ public sealed class WorkloadNaming
         return name;
     }
 
+    private static string ServiceFqdn(string service, string ns, string clusterDomain) =>
+        $"{service}.{ns}.svc.{clusterDomain}";
+
     internal static IEnumerable<string> ServiceDnsNames(string service, string ns, string clusterDomain)
     {
         yield return service;
         yield return $"{service}.{ns}.svc";
-        yield return $"{service}.{ns}.svc.{clusterDomain}";
+        yield return ServiceFqdn(service, ns, clusterDomain);
     }
 
-    public static string PodFqdn(string podName, string headlessServiceName, string ns, string clusterDomain = "cluster.local") =>
-        $"{podName}.{headlessServiceName}.{ns}.svc.{clusterDomain}";
+    public static string PodFqdn(string podName, string headlessServiceName, string ns, string clusterDomain = DefaultClusterDomain) =>
+        $"{podName}.{ServiceFqdn(headlessServiceName, ns, clusterDomain)}";
 }

@@ -79,7 +79,7 @@ public sealed partial class PeripheralOperationCoordinator
                 .FirstOrDefault() ?? (fallback && Healthy(primary) ? primary : null);
             if (source == null) return false;
             targets.Add(new(new(id, source.PodIp!.ToString(), ValkeyConfigRenderer.DataPort, slots.ToImmutableArray(),
-                t.Tls.Enabled ? WorkloadNaming.PodFqdn(source.Name, t.Names.Peers, t.Namespace, clusterDomain) : null),
+                t.Tls.Enabled ? WorkloadNaming.PodFqdn(source.Name, t.Names.Peers, t.Namespace, ObservationOptions.ClusterDomain) : null),
                 source.Name, source.PvcName, source.PvcUid!));
             return true;
         }

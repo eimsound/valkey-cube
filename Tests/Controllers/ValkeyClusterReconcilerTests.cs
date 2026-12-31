@@ -374,12 +374,16 @@ public sealed class ValkeyClusterReconcilerTests
         {
             Tls = new() { Enabled = true, IssuerRef = new() { Name = "issuer" } },
             Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } }
-        });
+        }, observationOptions: new() { ClusterDomain = "corp.local" });
         await f.Start();
         Assert.Equal(6, (await f.Client.ListAsync<V1Pod>()).Count);
         if (installed)
         {
-            Assert.Single(await f.Client.ListAsync(EcosystemProjector.Certificate));
+            var cert = Assert.Single(await f.Client.ListAsync(EcosystemProjector.Certificate));
+            var names = cert.Content["spec"]!["dnsNames"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+            Assert.Contains("db-vkc-client.ns.svc.corp.local", names);
+            Assert.Contains("*.db-vkc-peers.ns.svc.corp.local", names);
+            Assert.DoesNotContain(names, n => n.EndsWith(".cluster.local", StringComparison.Ordinal));
             Assert.Single(await f.Client.ListAsync(EcosystemProjector.ServiceMonitor));
             await f.Client.DeleteAsync(await f.Cluster());
             await f.Turn();

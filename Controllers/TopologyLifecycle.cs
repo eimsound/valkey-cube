@@ -40,7 +40,7 @@ internal sealed partial class TopologyReconciler<T>
             warnings.Add(reason);
             recorder?.Event(resource, "Warning", reason, $"Ecosystem projection {reason} ({status})");
         }
-        var certificate = await projector.ProjectCertificateAsync(target, ct);
+        var certificate = await projector.ProjectCertificateAsync(target, ct, observationOptions.ClusterDomain);
         var monitor = await projector.ProjectServiceMonitorAsync(target, ct);
         if (target.Tls is { Enabled: true, IssuerRef: not null })
             Check(certificate, "CertManagerUnavailable", "ForeignCertificateOwner");

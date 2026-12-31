@@ -64,8 +64,8 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         async Task<bool> Abort(string reason)
         {
             if (target == null || target.Uid != status.TargetUid || !target.Holds("Restore", uid)) return true;
-            return await operations.AbortRestoreBarrierAsync(await target.ObserveAsync(reader, probe, ct), uid, reason, ct)
-                == ExecutionStatus.Succeeded;
+            var observed = await target.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
+            return await operations.AbortRestoreBarrierAsync(observed, uid, reason, ct) == ExecutionStatus.Succeeded;
         }
 
         if (deleting)
@@ -172,7 +172,7 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
             return await Publish("Validating", "AwaitingTargetCredentials");
         if (resource.Status.VerifiedManifestSha256 == null) return await Publish("Validating", "ManifestVerified", 1);
 
-        var snapshot = await target.ObserveAsync(reader, probe, ct);
+        var snapshot = await target.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
         if (!target.Holds("Restore", uid))
         {
             var acquired = await operations.AcquireRestoreBarrierAsync(snapshot, uid, ct);
@@ -182,7 +182,7 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
             if (acquired != ExecutionStatus.Succeeded || !fresh.Holds("Restore", uid))
                 return await Publish("Validating", "WaitingForBarrier", 5);
             target = fresh;
-            snapshot = await target.ObserveAsync(reader, probe, ct);
+            snapshot = await target.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
         }
 
         bool staging = false;

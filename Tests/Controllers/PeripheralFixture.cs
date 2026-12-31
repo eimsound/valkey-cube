@@ -28,11 +28,12 @@ internal sealed class PeripheralFixture : IBackupArtifactStore, IDisposable
     internal FakeTimeProvider Clock => F.Clock;
 
     internal PeripheralFixture(ValkeyClusterSpec? spec = null, IRestMapper? mapper = null, bool cluster = true,
-        Func<TopologyFixture, IValkeyNodeProbe>? probe = null)
+        Func<TopologyFixture, IValkeyNodeProbe>? probe = null, ObservationOptions? observationOptions = null)
     {
-        F = new(cluster, mapper, spec);
+        observationOptions ??= new();
+        F = new(cluster, mapper, spec, observationOptions);
         Executor = new(new(Client, Clock), F.Wire);
-        Coordinator = new(Executor);
+        Coordinator = new(Executor, observationOptions.ClusterDomain);
         var scheme = ((IKubeClient)Client).Scheme;
         var observer = probe?.Invoke(F) ?? F;
         User = new ValkeyUserReconciler(Client, scheme, null, Client, Coordinator, observer, F.Events, clock: Clock);

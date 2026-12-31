@@ -116,10 +116,11 @@ MetricsRegistry.Default.AddMeter(ValkeyOperatorMetrics.MeterName);
 await using var mgr = Ctrl.NewManager(Ctrl.GetConfig(), managerOptions);
 
 var stateMachine = new OperationStateMachine(mgr.Client);
-using var nodeProbe = new LiveValkeyNodeProbe();
-var executionTransport = new LiveValkeyExecutionTransport(mgr.ApiReader);
+var observationOptions = new ObservationOptions { ClusterDomain = options.ClusterDomain };
+using var nodeProbe = new LiveValkeyNodeProbe(observationOptions);
+var executionTransport = new LiveValkeyExecutionTransport(mgr.ApiReader, options.ClusterDomain);
 var executor = new TransitionExecutor(stateMachine, executionTransport, apiReader: mgr.ApiReader);
-var coordinator = new PeripheralOperationCoordinator(executor);
+var coordinator = new PeripheralOperationCoordinator(executor, options.ClusterDomain);
 var artifacts = new LiveBackupArtifactStore(mgr.ApiReader);
 using var operatorMetrics = new ValkeyOperatorMetrics();
 
@@ -128,14 +129,14 @@ new ValkeyClusterReconciler(
     mgr.Scheme,
     mgr.LoggerFactory.CreateLogger<ValkeyClusterReconciler>(),
     mgr.ApiReader, stateMachine, executor, nodeProbe, mgr.RestMapper,
-    mgr.GetEventRecorderFor("valkeycluster-controller"), operatorMetrics)
+    mgr.GetEventRecorderFor("valkeycluster-controller"), operatorMetrics, observationOptions: observationOptions)
     .SetupWithManager(mgr);
 new ValkeySentinelReconciler(
     mgr.Client,
     mgr.Scheme,
     mgr.LoggerFactory.CreateLogger<ValkeySentinelReconciler>(),
     mgr.ApiReader, stateMachine, executor, nodeProbe, mgr.RestMapper,
-    mgr.GetEventRecorderFor("valkeysentinel-controller"), operatorMetrics)
+    mgr.GetEventRecorderFor("valkeysentinel-controller"), operatorMetrics, observationOptions: observationOptions)
     .SetupWithManager(mgr);
 new ValkeyUserReconciler(
     mgr.Client,

@@ -261,7 +261,7 @@ public sealed partial class ValkeyUserReconciler(IKubeClient client, Scheme sche
             }
         }
 
-        var snapshot = await target.ObserveAsync(reader, probe, ct);
+        var snapshot = await target.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
         var data = Data(snapshot);
         if (!data.Any(m => m.PodPresence == ObjectPresence.Present)) return new("TargetNotReady", 5);
         if (!await CurrentAsync(snapshot, secret.Metadata.ResourceVersion)) return new("Retry", 1);
@@ -357,7 +357,7 @@ public sealed partial class ValkeyUserReconciler(IKubeClient client, Scheme sche
 
         var fresh = await reader.ResolveAsync(workload.Namespace, reference, ct);
         if (fresh?.Uid != target.Uid || fresh.Paused || fresh.Deleting) return new("Retry", 1);
-        var verification = await fresh.ObserveAsync(reader, probe, ct);
+        var verification = await fresh.ObserveAsync(reader, probe, operations.ObservationOptions, ct);
         var verified = Data(verification);
         static (string, string?, string?) Process(ObservedMember m) => (m.Name, m.PodUid, m.Live?.RunId);
         bool current = await CurrentAsync(verification, null);

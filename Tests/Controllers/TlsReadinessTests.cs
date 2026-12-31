@@ -2,6 +2,7 @@ using ControllerRuntime.Client;
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Observation;
+using ValkeyCube.Protocol;
 using ValkeyCube.Tests.Observation;
 using Xunit;
 
@@ -29,6 +30,43 @@ public sealed class TlsReadinessTests
 
     private static async Task<List<V1Condition>> Conditions(TopologyFixture f) =>
         f.Target.Cluster != null ? (await f.Cluster()).Status!.Conditions! : (await f.Sentinel()).Status!.Conditions!;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CustomDomainCoversServiceSansPodProbesAndBackupCapture(bool cluster)
+    {
+        using var f = new PeripheralFixture(cluster: cluster, observationOptions: new() { ClusterDomain = "corp.local" });
+        using var ca = new TlsSecretFixture();
+        await EnableTls(f.F, true);
+        var (secret, identity) = ca.Issue(cluster
+            ? ["*.ns.svc.corp.local", "*.db-vkc-peers.ns.svc.corp.local"]
+            : ["*.ns.svc.corp.local", "*.db-vks-peers.ns.svc.corp.local", "*.db-vks-sent-hl.ns.svc.corp.local"]);
+        await f.Client.CreateAsync(secret);
+        f.F.PeerIdentity = identity;
+        await f.F.Bootstrap();
+        var peers = cluster ? ".db-vkc-peers.ns.svc.corp.local" : ".db-vks-peers.ns.svc.corp.local";
+        Assert.Contains(f.F.TlsHosts, host => host.EndsWith(peers, StringComparison.Ordinal));
+        if (!cluster) Assert.Contains(f.F.TlsHosts, host => host.EndsWith(".db-vks-sent-hl.ns.svc.corp.local", StringComparison.Ordinal));
+        Assert.All(f.F.TlsHosts, host => Assert.EndsWith(".svc.corp.local", host));
+
+        f.F.TlsHosts.Clear();
+        var backup = PeripheralFixture.NewBackup();
+        backup.Spec!.TargetRef.Kind = f.F.Target.Names.Kind;
+        await f.Client.CreateAsync(backup);
+        await f.Run(f.Backup, "backup", 3);
+        Assert.NotEmpty(f.F.TlsHosts);
+        Assert.All(f.F.TlsHosts, host => Assert.EndsWith(".svc.corp.local", host));
+        var job = Assert.Single(await f.Client.ListAsync<V1Job>());
+        var captures = job.Spec.Template.Spec.InitContainers.Where(c => c.Args.Contains(ValkeyToolContract.TlsServerNameFlag)).ToArray();
+        Assert.Equal(cluster ? 3 : 1, captures.Length);
+        foreach (var capture in captures)
+        {
+            var host = capture.Args[capture.Args.IndexOf(ValkeyToolContract.TlsServerNameFlag) + 1];
+            Assert.EndsWith(peers, host);
+            Assert.Contains(host, f.F.TlsHosts);
+        }
+    }
 
     [Theory]
     [InlineData(true)]

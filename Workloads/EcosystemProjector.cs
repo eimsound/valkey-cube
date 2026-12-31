@@ -16,7 +16,7 @@ public sealed class EcosystemProjector(IKubeClient client, IRestMapper? restMapp
     public static readonly GroupVersionKind ServiceMonitor = new("monitoring.coreos.com", "v1", "ServiceMonitor");
 
     public async Task<EcosystemProjectionStatus> ProjectCertificateAsync(WorkloadTarget target, CancellationToken ct,
-        string clusterDomain = "cluster.local")
+        string clusterDomain = WorkloadNaming.DefaultClusterDomain)
     {
         if (restMapper == null || await restMapper.TryMapAsync(Certificate, ct) == null)
             return EcosystemProjectionStatus.CrdNotInstalled;
