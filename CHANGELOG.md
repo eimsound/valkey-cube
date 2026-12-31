@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.0-preview.4 - 2026-12-31
+
+### Fixed
+
+- When ResourceQuota rejects creation of a Cluster member Pod, ACL sync no longer resets the exponential backoff for retries. User revocation can still proceed.
+
 ## 0.1.0-preview.3 - 2026-12-31
 
 ### Fixed

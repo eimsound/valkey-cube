@@ -8,7 +8,7 @@ namespace ValkeyCube.Metrics;
 public sealed class ValkeyOperatorMetrics : IDisposable
 {
     public const string MeterName = "ValkeyCube";
-    private readonly Meter meter = new(MeterName, "0.1.0-preview.3");
+    private readonly Meter meter = new(MeterName, "0.1.0-preview.4");
     private readonly Counter<long> operations;
     private readonly Counter<long> failovers;
     private readonly ConcurrentDictionary<Key, Snapshot> targets = new();

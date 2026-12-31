@@ -41,7 +41,7 @@ Install `kubectl` and cert-manager first. Use a Kubernetes account that can inst
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.3 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.4 -n valkey-cube-system --create-namespace
 ```
 
 Use a values file or [`--set-string` overrides](docs/src/getting-started.md#install-with-helm) to change the manager or tool image. Helm replaces the entire `manager.env` list, so include `VALKEY_TOOL_IMAGE` when overriding it.
@@ -49,17 +49,17 @@ Use a values file or [`--set-string` overrides](docs/src/getting-started.md#inst
 **Single-file manifest**
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.3/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.4/install.yaml
 ```
 
-The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.3) also includes `valkey-cube-0.1.0-preview.3.tgz` and SHA-256 checksums for both files.
+The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.4) also includes `valkey-cube-0.1.0-preview.4.tgz` and SHA-256 checksums for both files.
 
 **Kustomize from source**
 
 With the .NET 11 SDK, GNU Make and Kustomize, deploy the [default overlay](config/default/kustomization.yaml) from the repository root.
 
 ```sh
-make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.3
+make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.4
 ```
 
 If you [build and push your own images](docs/src/reference.md#build-from-source), set `IMG` to the manager image and [override `VALKEY_TOOL_IMAGE`](docs/src/getting-started.md#override-the-tool-image-optional) for backup and restore.
