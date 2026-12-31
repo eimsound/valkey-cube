@@ -137,8 +137,13 @@ internal sealed partial class Planner
     {
         var spec = placement.Failback;
         if (!spec.Enabled) return null;
-        var primaries = desired.Where(d => d.Member.Role == MemberRole.Primary).Select(d => d.Seen!).ToArray();
-        var counts = zones.ToDictionary(z => z, z => primaries.Count(m => Known(m.Zone) == z));
+        var counts = zones.ToDictionary(z => z, _ => 0);
+        foreach (var owner in desired.Where(d => d.Member.Role == MemberRole.Primary))
+        {
+            var zone = Known(owner.Seen!.Zone);
+            if (ct != null && zone == null) return null;
+            if (zone != null && counts.ContainsKey(zone)) counts[zone]++;
+        }
         bool imbalanced = ct != null && counts.Count > 1 && counts.Values.Max() - counts.Values.Min() > placement.SpreadMaxSkew;
         Blocked? pending = null;
         var candidates = desired.Where(d => d.Member.Role == MemberRole.Replica).Select(d => d.Seen!);
@@ -147,14 +152,11 @@ internal sealed partial class Planner
             var primary = Primary(target.ShardId);
             var from = Known(primary.Zone);
             var to = Known(target.Zone);
-            bool across = ct != null && counts.Count > 1 && from != to;
-            if (imbalanced)
-            {
-                if (!across || from == null || to == null || !counts.TryGetValue(from, out var a) ||
-                    !counts.TryGetValue(to, out var b) || a - b < 2) continue;
-            }
-            else if (target.MemberId != 0 || across && (from == null || to == null ||
-                !counts.TryGetValue(from, out var source) || !counts.TryGetValue(to, out var dest) || source <= dest)) continue;
+            bool across = ct != null && from != to;
+            if (imbalanced ? !across : target.MemberId != 0) continue;
+            // Even a canonical failback must not just swap a 2:1 split for 1:2.
+            if (across && (from == null || to == null || !counts.TryGetValue(from, out var source) ||
+                !counts.TryGetValue(to, out var dest) || source - dest < 2)) continue;
 
             if (!CaughtUp(target) || target.Live!.LastPrimaryAckSeconds is not Observation<long>.Known { Value: >= 0 } ack ||
                 ack.Value > spec.MaxAckAgeSeconds)
@@ -184,6 +186,7 @@ internal sealed partial class Planner
             pending ??= blocked;
         }
         if (pending != null) return pending;
-        return imbalanced ? new Blocked(ZoneQuorumUnsafe, "No replica can improve primary distribution") : null;
+        return imbalanced && placement.StrictZoneQuorum
+            ? new Blocked(ZoneQuorumUnsafe, "No replica can improve primary distribution") : null;
     }
 }

@@ -50,6 +50,11 @@ public static class PodBuilder
             container.Ports.Add(new() { Name = "cluster-bus", ContainerPort = ValkeyConfigRenderer.ClusterBusPort, Protocol = "TCP" });
         var placement = target.Placement;
         var peers = new LabelSelectorApplyConfiguration { MatchLabels = WorkloadLabels.Selector(target, member.Tier, member.ShardId) };
+        var strict = placement.StrictZoneQuorum && placement.PreferredZones?.Count > 1;
+        // Readers attach to individual shards but serve one pool. Keep hard constraints shard-local.
+        var pool = names.IsCluster && member.Tier == MemberTier.Reader
+            ? new LabelSelectorApplyConfiguration { MatchLabels = WorkloadLabels.Selector(target, MemberTier.Reader) }
+            : peers;
         var spec = new PodSpecApplyConfiguration
         {
             Hostname = name,
@@ -76,11 +81,11 @@ public static class PodBuilder
                 Effect = t.Effect,
                 TolerationSeconds = t.TolerationSeconds
             }).ToList(),
-            Affinity = Affinity(placement, peers, member.Tier),
+            Affinity = Affinity(target, pool, member.Role),
             TopologySpreadConstraints = [new()
             {
-                MaxSkew = placement.SpreadMaxSkew, TopologyKey = placement.TopologyKey, LabelSelector = peers,
-                WhenUnsatisfiable = placement.StrictZoneQuorum && placement.PreferredZones?.Count > 1 ? "DoNotSchedule" : "ScheduleAnyway"
+                MaxSkew = placement.SpreadMaxSkew, TopologyKey = placement.TopologyKey, LabelSelector = strict ? peers : pool,
+                WhenUnsatisfiable = strict ? "DoNotSchedule" : "ScheduleAnyway"
             }]
         };
         if (target.Tls.Enabled)
@@ -125,10 +130,12 @@ public static class PodBuilder
         ];
     }
 
-    private static AffinityApplyConfiguration? Affinity(ValkeyPlacementSpec placement, LabelSelectorApplyConfiguration peers, MemberTier tier)
+    private static AffinityApplyConfiguration? Affinity(WorkloadTarget target, LabelSelectorApplyConfiguration peers, MemberRole role)
     {
+        var placement = target.Placement;
         var affinity = new AffinityApplyConfiguration();
-        if (tier != MemberTier.Reader)
+        if (role != MemberRole.Reader || target.Names.IsCluster)
+        {
             affinity.PodAntiAffinity = new()
             {
                 PreferredDuringSchedulingIgnoredDuringExecution = new[] { "kubernetes.io/hostname", placement.TopologyKey }
@@ -138,6 +145,18 @@ public static class PodBuilder
                         PodAffinityTerm = new() { TopologyKey = key, LabelSelector = peers }
                     }).ToList()
             };
+            if (target.Names.IsCluster && role == MemberRole.Primary)
+            {
+                // Break ties across shards without adding a second spread constraint on the same key.
+                var primaries = WorkloadLabels.Selector(target, MemberTier.Core);
+                primaries[WorkloadLabels.Role] = "primary";
+                affinity.PodAntiAffinity.PreferredDuringSchedulingIgnoredDuringExecution.Add(new()
+                {
+                    Weight = 1,
+                    PodAffinityTerm = new() { TopologyKey = placement.TopologyKey, LabelSelector = new() { MatchLabels = primaries } }
+                });
+            }
+        }
         if (placement.PreferredZones is { Count: > 0 } zones)
             affinity.NodeAffinity = new()
             {
