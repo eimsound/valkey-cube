@@ -519,6 +519,28 @@ namespace ValkeyCube.Api.V1alpha1
         public object DeepCopyObject() => DeepCopy();
     }
 
+    partial class ValkeyPendingDenial : global::KubeMachinery.Schema.IDeepCopyable<ValkeyPendingDenial>
+    {
+        public void DeepCopyInto(ValkeyPendingDenial target)
+        {
+            global::System.ArgumentNullException.ThrowIfNull(target);
+            if (((object)this).GetType() != ((object)target).GetType()) throw new global::System.InvalidOperationException("DeepCopyInto requires matching runtime types.");
+            target.UserVersion = this.UserVersion;
+            target.Member = this.Member;
+            target.AclSecretVersion = this.AclSecretVersion;
+            target.ConfirmedAt = this.ConfirmedAt;
+        }
+
+        public ValkeyPendingDenial DeepCopy()
+        {
+            var copy = new ValkeyPendingDenial();
+            DeepCopyInto(copy);
+            return copy;
+        }
+
+        public object DeepCopyObject() => DeepCopy();
+    }
+
     partial class ValkeyPersistenceSpec : global::KubeMachinery.Schema.IDeepCopyable<ValkeyPersistenceSpec>
     {
         public void DeepCopyInto(ValkeyPersistenceSpec target)
@@ -1170,6 +1192,10 @@ namespace ValkeyCube.Api.V1alpha1
             target.AppliedRevision = this.AppliedRevision;
             target.AppliedMembers = this.AppliedMembers;
             target.FailedMembers = (this.FailedMembers is null ? null! : new global::System.Collections.Generic.List<string>(this.FailedMembers));
+            target.DenialVersion = this.DenialVersion;
+            target.DenialOnDelete = this.DenialOnDelete;
+            target.DeniedMembers = (this.DeniedMembers is null ? null! : new global::System.Collections.Generic.List<string>(this.DeniedMembers));
+            target.PendingDenials = (this.PendingDenials is null ? null! : new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyPendingDenial>(global::System.Linq.Enumerable.Select<global::ValkeyCube.Api.V1alpha1.ValkeyPendingDenial, global::ValkeyCube.Api.V1alpha1.ValkeyPendingDenial>(this.PendingDenials, item0 => (item0 is null ? null! : item0.DeepCopy()))));
             target.Conditions = (this.Conditions is null ? null! : new global::System.Collections.Generic.List<global::k8s.Models.V1Condition>(global::System.Linq.Enumerable.Select<global::k8s.Models.V1Condition, global::k8s.Models.V1Condition>(this.Conditions, item0 => global::KubeMachinery.Meta.KubeDeepCopyHelper.DeepCopy(item0))));
         }
 
@@ -1286,6 +1312,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyCluster>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyMemberRecord>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord>))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyPendingDenial>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyRestore>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeyScheduledBackup>))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ValkeySentinel>))]
@@ -1331,6 +1358,7 @@ namespace ValkeyCube.Api.V1alpha1
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyMetricsSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyOperationRecord[]))]
+    [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPendingDenial))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPersistenceSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPlacementSpec))]
     [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::ValkeyCube.Api.V1alpha1.ValkeyPodSpec))]

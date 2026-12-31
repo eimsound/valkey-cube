@@ -145,6 +145,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              denialOnDelete:
+                type: boolean
+              denialVersion:
+                description: 'First resource version observed for this disable or deletion, stable across status writes.'
+                type: string
+              deniedMembers:
+                description: Members whose denial Event was delivered for denialVersion.
+                items:
+                  type: string
+                maxItems: 2048
+                type: array
+                x-kubernetes-list-type: atomic
               failedMembers:
                 items:
                   type: string
@@ -153,6 +165,27 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              pendingDenials:
+                items:
+                  description: A verified login denial awaiting Event creation.
+                  properties:
+                    aclSecretVersion:
+                      type: string
+                    confirmedAt:
+                      format: date-time
+                      type: string
+                    member:
+                      type: string
+                    userVersion:
+                      type: string
+                  required:
+                  - aclSecretVersion
+                  - confirmedAt
+                  - member
+                  - userVersion
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               targetUid:
                 maxLength: 64
                 type: string

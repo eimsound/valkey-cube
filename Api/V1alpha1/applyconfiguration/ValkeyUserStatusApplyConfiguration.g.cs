@@ -41,6 +41,24 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("failedMembers")]
         public global::System.Collections.Generic.List<string>? FailedMembers { get; set; }
 
+        /// <summary>
+        /// First resource version observed for this disable or deletion, stable across status writes.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("denialVersion")]
+        public string? DenialVersion { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("denialOnDelete")]
+        public bool? DenialOnDelete { get; set; }
+
+        /// <summary>
+        /// Members whose denial Event was delivered for denialVersion.
+        /// </summary>
+        [global::System.Text.Json.Serialization.JsonPropertyName("deniedMembers")]
+        public global::System.Collections.Generic.List<string>? DeniedMembers { get; set; }
+
+        [global::System.Text.Json.Serialization.JsonPropertyName("pendingDenials")]
+        public global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPendingDenialApplyConfiguration>? PendingDenials { get; set; }
+
         [global::System.Text.Json.Serialization.JsonPropertyName("conditions")]
         public global::System.Collections.Generic.List<global::KubeMachinery.Apply.ConditionApplyConfiguration>? Conditions { get; set; }
 
@@ -87,6 +105,47 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
             foreach (var item in values)
             {
                 FailedMembers.Add(item);
+            }
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithDenialVersion(string? value)
+        {
+            DenialVersion = value;
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithDenialOnDelete(bool? value)
+        {
+            DenialOnDelete = value;
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithDeniedMembers(params string[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            DeniedMembers ??= new global::System.Collections.Generic.List<string>(values.Length);
+            foreach (var item in values)
+            {
+                DeniedMembers.Add(item);
+            }
+            return this;
+        }
+
+        public ValkeyUserStatusApplyConfiguration WithPendingDenials(params global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPendingDenialApplyConfiguration[] values)
+        {
+            if (values is null || values.Length == 0)
+            {
+                return this;
+            }
+            PendingDenials ??= new global::System.Collections.Generic.List<global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyPendingDenialApplyConfiguration>(values.Length);
+            foreach (var item in values)
+            {
+                global::System.ArgumentNullException.ThrowIfNull(item);
+                PendingDenials.Add(item);
             }
             return this;
         }

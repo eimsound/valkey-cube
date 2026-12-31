@@ -1,5 +1,7 @@
 using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
+using ValkeyCube.Controllers;
+using ValkeyCube.Execution;
 using ValkeyCube.Protocol;
 using ValkeyCube.Tests.Controllers;
 using ValkeyCube.Workloads;
@@ -116,6 +118,7 @@ public sealed class DockerAclRevocationTests
                 {
                     TargetRef = target,
                     Username = name,
+                    DisconnectOnRevoke = name is "alice" or "dan",
                     PasswordSecretRef = new() { Name = "password" },
                     AclRules = ["+hello", "+ping"]
                 }
@@ -148,6 +151,7 @@ public sealed class DockerAclRevocationTests
         alice.Spec!.Enabled = false;
         await f.Client.UpdateAsync(alice);
         foreach (var name in names[1..]) await f.Client.DeleteAsync(await f.Read<ValkeyUser>(name));
+        var revoked = (await f.Client.ListAsync<ValkeyUser>()).ToArray();
         await Drain();
         Assert.Equal(4, (await f.Client.ListAsync<ValkeyUser>()).Count);
         Assert.Equal(revision, (await f.Read<ValkeyUser>("alice")).Status!.AppliedRevision);
@@ -157,17 +161,51 @@ public sealed class DockerAclRevocationTests
         try
         {
             foreach (var name in names) sessions.Add(await Connect(pods[0], password, name));
+            // Keep one projected volume behind until 86.7s. The retry
+            // schedule is virtual, but each LOAD reads the real mounted file.
+            foreach (var delay in new[] { 2, 4, 8 })
+            {
+                clock.Advance(delay);
+                await Drain();
+            }
+            var last = pods[^1];
+            await f.Sync(deferProjectionFor: last.Metadata.Name);
+            foreach (var delay in new[] { 10, 20, 20, 20 })
+            {
+                clock.Advance(delay);
+                await Drain();
+            }
+            clock.Advance(2.7);
             await f.Sync();
-            clock.Advance(2);
+            await Drain();
+            Assert.Equal(4, (await f.Client.ListAsync<ValkeyUser>()).Count);
+            Assert.DoesNotContain(await f.Client.ListAsync<Corev1Event>(), e => e.Reason == AclDenialDeliveryTests.Reason &&
+                e.Message.StartsWith($"member={last.Metadata.Name} ", StringComparison.Ordinal));
+            using (var stale = await Connect(last, password, "alice")) Assert.Equal("PONG", await stale.PingAsync());
+
+            clock.Advance(17.3);
+            foreach (var name in names[..3]) await f.User.ReconcileAsync(new("ns", name));
+            var fault = new EventFailureClient(f.Client, AclDenialDeliveryTests.Reason, lostResponse: cluster,
+                e => e.Message.StartsWith($"member={last.Metadata.Name} ", StringComparison.Ordinal));
+            var retry = new ValkeyUserReconciler(fault, fault.Scheme, null, f.Client,
+                new(new(f.State, new LiveValkeyExecutionTransport(f.Client))), f.Probe, clock: clock);
+            await retry.ReconcileAsync(new("ns", "dan"));
+            Assert.Single(fault.Attempts);
+            Assert.NotEmpty((await f.Read<ValkeyUser>("dan")).Metadata.Finalizers);
+            await Drain();
             await Drain();
             Assert.NotEqual(revision, Assert.Single(await f.Client.ListAsync<ValkeyUser>()).Status!.AppliedRevision);
             foreach (var session in sessions) await Assert.ThrowsAnyAsync<IOException>(() => session.PingAsync());
         }
         finally { foreach (var session in sessions) session.Dispose(); }
 
+        AclDenialDeliveryTests.AssertDelivered(await f.Client.ListAsync<Corev1Event>(), revoked,
+            pods.Select(p => p.Metadata.Name).ToArray());
+        var after = await Task.WhenAll(pods.Select(Loads));
+        Assert.InRange(after.Sum() - before.Sum(), 1, cluster ? 42 : 19);
         for (int i = 0; i < pods.Length; i++)
         {
-            Assert.Equal(before[i] + 2, await Loads(pods[i]));
+            Assert.Equal(before[i] + (i == pods.Length - 1 ? 9 : 5), after[i]);
             using var admin = await Connect(pods[i], adminPassword);
             foreach (var name in names)
             {

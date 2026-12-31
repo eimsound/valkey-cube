@@ -63,6 +63,26 @@ public sealed partial class ValkeyUserSpec
     public bool DisconnectOnRevoke { get; set; } = true;
 }
 
+/// <summary>A verified login denial awaiting Event creation.</summary>
+public sealed partial class ValkeyPendingDenial
+{
+    [JsonPropertyName("userVersion")]
+    [KubebuilderValidation(Required = true)]
+    public string UserVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("member")]
+    [KubebuilderValidation(Required = true)]
+    public string Member { get; set; } = string.Empty;
+
+    [JsonPropertyName("aclSecretVersion")]
+    [KubebuilderValidation(Required = true)]
+    public string AclSecretVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("confirmedAt")]
+    [KubebuilderValidation(Required = true)]
+    public DateTime ConfirmedAt { get; set; }
+}
+
 /// <summary>
 /// Observed convergence status of <see cref="ValkeyUser"/> (never stores secrets or hashes).
 /// </summary>
@@ -85,6 +105,22 @@ public sealed partial class ValkeyUserStatus
     [JsonPropertyName("failedMembers")]
     [KubebuilderValidation(MaxItems = 256)]
     public List<string>? FailedMembers { get; set; }
+
+    /// <summary>First resource version observed for this disable or deletion, stable across status writes.</summary>
+    [JsonPropertyName("denialVersion")]
+    public string? DenialVersion { get; set; }
+
+    [JsonPropertyName("denialOnDelete")]
+    public bool? DenialOnDelete { get; set; }
+
+    /// <summary>Members whose denial Event was delivered for denialVersion.</summary>
+    [JsonPropertyName("deniedMembers")]
+    [KubebuilderValidation(ListType = "atomic", MaxItems = 2048)]
+    public List<string>? DeniedMembers { get; set; }
+
+    [JsonPropertyName("pendingDenials")]
+    [KubebuilderValidation(ListType = "atomic")]
+    public List<ValkeyPendingDenial>? PendingDenials { get; set; }
 
     [JsonPropertyName("conditions")]
     [KubebuilderValidation(ListType = "map", ListMapKeys = ["type"], MaxItems = 16)]

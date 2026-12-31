@@ -105,7 +105,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
     internal async Task<V1Pod[]> Pods() => (await Client.ListAsync<V1Pod>()).Where(p =>
         p.Metadata.Labels[WorkloadLabels.Target] == Target && p.Metadata.Labels.ContainsKey(WorkloadLabels.Tier)).ToArray();
 
-    internal async Task Sync()
+    internal async Task Sync(string? deferProjectionFor = null)
     {
         foreach (var pvc in await Client.ListAsync<V1PersistentVolumeClaim>())
         {
@@ -118,6 +118,7 @@ internal sealed class DockerRuntime : IAsyncDisposable
         foreach (var pod in pods)
         {
             string name = pod.Metadata.Name;
+            if (name == deferProjectionFor && containers.ContainsKey(name)) continue;
             var paths = await Project(name, pod.Spec);
             if (containers.ContainsKey(name)) continue;
             foreach (var init in pod.Spec.InitContainers ?? [])

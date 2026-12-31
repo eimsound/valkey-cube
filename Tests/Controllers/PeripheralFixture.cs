@@ -58,6 +58,9 @@ internal sealed class PeripheralFixture : IBackupArtifactStore, IDisposable
 
     internal Task<T> Read<T>(string name) where T : class, k8s.IKubernetesObject<V1ObjectMeta> => Client.GetAsync<T>(new("ns", name));
 
+    internal async Task<Corev1Event[]> Denials() => (await Client.ListAsync<Corev1Event>())
+        .Where(e => e.Reason == "AclAuthenticationDenied").ToArray();
+
     internal async Task Pause(bool value)
     {
         var root = await F.Cluster();
