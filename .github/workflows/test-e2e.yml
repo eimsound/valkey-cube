@@ -2,7 +2,14 @@ name: E2E Tests
 
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['v*'] # Release runs this workflow for the resolved tag commit.
   pull_request:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
 
 permissions: {}
 
@@ -12,21 +19,39 @@ jobs:
       contents: read
     name: Run on Ubuntu
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Clone the code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '11.0.x'
 
-      - name: Install kind and kubectl
-        uses: helm/kind-action@v1.15.2
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          install_only: true
+          version: v3.22.1
+
+      - name: Install Kind and check runner kubectl
+        env:
+          VERSION: v0.33.0
+          SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o kind \
+            "https://github.com/kubernetes-sigs/kind/releases/download/$VERSION/kind-linux-amd64"
+          echo "$SHA256  kind" | sha256sum --check
+          chmod +x kind
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          kubectl version --client
 
       - name: Run E2E tests
-        run: make test-e2e
+        env:
+          KIND_NODE_IMAGE: kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        run: |
+          # Dispatched releases can target a tag predating the smoke test.
+          test -f hack/test-e2e.sh
+          make test-e2e
