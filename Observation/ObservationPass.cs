@@ -94,7 +94,21 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
             node.Replication?.SyncInProgress, node.Memory, node.Persistence, node.Credential,
             Drift(node, target), node.AclDigest, desired.AclDrifted(member.Tier == MemberTier.Sentinel, node),
             desired.Rotation(node), node.RemoteCertificate, node.Tls, vote, node.Cluster?.Info.State,
-            (node.Cluster?.Nodes ?? []).Select(n => n.Id).Where(IsClusterId).ToImmutableSortedSet(StringComparer.Ordinal));
+            (node.Cluster?.Nodes ?? []).Select(n => n.Id).Where(IsClusterId).ToImmutableSortedSet(StringComparer.Ordinal))
+        {
+            AppendOnlyDrift = member.Tier == MemberTier.Sentinel ? null : AppendOnlyDrift(node, target)
+        };
+    }
+
+    private static ConfigDriftEntry? AppendOnlyDrift(NodeReadings node, WorkloadTarget target)
+    {
+        var enabled = (target.Cluster?.Persistence ?? target.Sentinel!.Persistence).AppendOnly;
+        var desired = ValkeyConfigRenderer.YesNo(enabled);
+        if (node.Persistence is { } info && info.AofEnabled != enabled)
+            return new(ValkeyConfigRenderer.YesNo(info.AofEnabled), desired);
+        if (node.Config.TryGetValue("appendonly", out var configured))
+            return configured.Equals(desired, StringComparison.OrdinalIgnoreCase) ? null : new(configured, desired);
+        return node.Persistence == null ? new(null, desired) : null;
     }
 
     internal static bool IsClusterId(string id) => id.Length == 40 && id.All(char.IsAsciiHexDigit);
@@ -128,14 +142,14 @@ internal sealed record ObservationPass(Inventory Inventory, ObservedArtifacts Ar
                 if (actual == null || !Equivalent(name, actual, expected)) drift[name] = new(actual, expected);
             }
 
+            // CONFIG GET returns both names. Resetting the other spelling would undo the override.
+            var aliased = config.Keys.Select(key => ValkeyConfigSchema.AllowedDataDirectives.GetValueOrDefault(key)?.AliasFor)
+                .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var rule in ValkeyConfigSchema.AllowedDataDirectives.Values)
             {
                 if (rule.MergeKind != ValkeyConfigMergeKind.DynamicScalar ||
                     !ValkeyConfigSchema.ManageDataDirective(rule.Name, config)) continue;
-                // CONFIG GET returns both names. A reset via the alias would undo a desired change.
-                if (rule.Name is "slowlog-max-len" or "slowlog-log-slower-than" && !config.ContainsKey(rule.Name)) continue;
-                if (rule.Name == "commandlog-slow-execution-max-len" && config.ContainsKey("slowlog-max-len")) continue;
-                if (rule.Name == "commandlog-execution-slower-than" && config.ContainsKey("slowlog-log-slower-than")) continue;
+                if (rule.AliasFor != null ? !config.ContainsKey(rule.Name) : aliased.Contains(rule.Name)) continue;
                 Check(rule.Name, config.GetValueOrDefault(rule.Name, rule.DefaultValue92));
             }
 

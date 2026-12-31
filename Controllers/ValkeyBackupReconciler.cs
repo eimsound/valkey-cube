@@ -16,6 +16,7 @@ using ValkeyCube.Execution;
 using ValkeyCube.Metrics;
 using ValkeyCube.Observation;
 using ValkeyCube.Protocol;
+using ValkeyCube.Storage;
 using ValkeyCube.Workloads.Jobs;
 using ValkeyCube.Workloads;
 using k8s.Models;
@@ -130,7 +131,7 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
             if (spec.ArtifactRetentionPolicy == ValkeyRetentionPolicies.Delete)
             {
                 if (rdb && s3 != null && !string.IsNullOrWhiteSpace(status.BackupId) &&
-                    (target == null || !Collision(target.Workload, s3)))
+                    (target == null || !target.Workload.IsReservedSecret(s3.CredentialsSecretName)))
                     await artifacts.DeleteBackupPrefixAsync(ns, s3, Prefix(s3, status.BackupId), ct);
                 if (!rdb && status.TargetUid != null && await Mapped(ct))
                     foreach (var item in await reader.ListAsync(VolumeSnapshot, new() { Namespace = ns }, ct))
@@ -140,6 +141,7 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
             return await client.FinalizerAsync(resource, Finalizer, ct);
         }
 
+        if (!ValidEndpoints(spec.Destination)) return await Fail("InvalidS3Destination");
         if (target == null) return await Publish("Pending", "AwaitingTarget", 5);
         if (status.TargetUid != null && status.TargetUid != target.Uid) return await Fail("TargetUidMismatch");
         status.TargetUid = target.Uid;
@@ -151,12 +153,16 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
         if (released && status.ShardCount != null) return await Publish("Succeeded", "BackupSucceeded");
         if (rdb)
         {
-            if (s3 == null || string.IsNullOrWhiteSpace(s3.Bucket) || Collision(workload, s3))
+            if (s3 == null || string.IsNullOrWhiteSpace(s3.Bucket) || workload.IsReservedSecret(s3.CredentialsSecretName))
                 return await Fail("InvalidS3Destination");
-            if (!string.IsNullOrWhiteSpace(s3.CredentialsSecretName) &&
-                await reader.ReadAsync<V1Secret>(new(ns, s3.CredentialsSecretName), ct) == null)
-                return target.Holds("BackupBarrier", uid) ? await Fail("S3CredentialsUnavailable") :
-                    await Publish("Pending", "AwaitingS3Credentials", 5);
+            if (!string.IsNullOrWhiteSpace(s3.CredentialsSecretName))
+            {
+                var secret = await reader.ReadAsync<V1Secret>(new(ns, s3.CredentialsSecretName), ct);
+                if (secret == null)
+                    return target.Holds("BackupBarrier", uid) ? await Fail("S3CredentialsUnavailable") :
+                        await Publish("Pending", "AwaitingS3Credentials", 5);
+                if (S3Validation.Credentials(secret.Data) == null) return await Fail("InvalidS3Credentials");
+            }
         }
         else
         {

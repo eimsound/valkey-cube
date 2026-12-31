@@ -132,7 +132,8 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         }
         else return await Publish("Failed", "InvalidSourceBackup");
 
-        if (string.IsNullOrWhiteSpace(prefix) || string.IsNullOrWhiteSpace(s3.Bucket) || Collision(workload, s3))
+        if (string.IsNullOrWhiteSpace(prefix) || string.IsNullOrWhiteSpace(s3.Bucket) ||
+            workload.IsReservedSecret(s3.CredentialsSecretName) || !S3Validation.TryEndpoint(s3.Endpoint, out _))
             return await Publish("Failed", "InvalidManifestSource");
         if (resource.Status?.TargetUid == null || resource.Status.SourceBackupUid != status.SourceBackupUid)
             return await Publish("Validating", "SourceBound", 1);

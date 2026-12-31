@@ -108,7 +108,7 @@ public sealed class LiveValkeyNodeProbe(ObservationOptions? options = null) : IV
         // Never retain credentials or unrelated settings from CONFIG GET *.
         foreach (var pair in await client.ConfigGetAsync("*", ct))
             if (ValkeyConfigSchema.AllowedDataDirectives.ContainsKey(pair.Key) ||
-                pair.Key is "appendfsync" or "save" or "tls-auto-reload-interval")
+                pair.Key is "appendonly" or "appendfsync" or "save" or "tls-auto-reload-interval")
                 config[pair.Key] = pair.Value;
 
         result = result with

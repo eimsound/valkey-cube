@@ -43,7 +43,11 @@ public sealed record ObservedNodeRuntime(string RunId, string? NativeId, Version
     MemoryInfo? Memory, PersistenceInfo? Persistence, OperatorCredentialUsed OperatorCredentialUsed,
     IReadOnlyDictionary<string, ConfigDriftEntry> DynamicConfigDrift, string AclDigest, bool AclDrifted,
     TlsRotationStatus TlsRotationStatus, RemoteCertificateInfo? RemoteCertificate, TlsInfo? Tls,
-    ObservedVote? Vote, string? ClusterState, IReadOnlySet<string> KnownClusterNodeIds);
+    ObservedVote? Vote, string? ClusterState, IReadOnlySet<string> KnownClusterNodeIds)
+{
+    // Changing the on-disk format is unsafe during automatic config convergence.
+    public ConfigDriftEntry? AppendOnlyDrift { get; init; }
+}
 
 public sealed record ObservedMember(string Name, MemberTier Tier, int? ShardId, int MemberId, int Incarnation,
     string? RecordedNativeId, string? RecordedPodUid, string? RecordedPvcUid, ObjectPresence PodPresence, string? PodUid, string? PodResourceVersion,

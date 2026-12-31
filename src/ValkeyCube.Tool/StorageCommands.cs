@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Amazon.Runtime;
 using ValkeyCube.Protocol;
@@ -19,19 +20,19 @@ internal static partial class StorageCommands
             return new EnvironmentVariablesAWSCredentials();
         }
 
-        Dictionary<string, string> values = new(StringComparer.Ordinal);
+        Dictionary<string, byte[]> values = new(StringComparer.Ordinal);
         if (Directory.Exists(path))
         {
-            foreach (string name in new[] { S3AccessKeyIdSecretKey, S3SecretAccessKeySecretKey, S3SessionTokenSecretKey })
+            foreach (var file in Directory.EnumerateFiles(path))
             {
-                string file = Path.Combine(path, name);
-                if (name == S3SessionTokenSecretKey && !File.Exists(file)) continue;
-                values.Add(name, File.ReadAllText(file).TrimEnd('\r', '\n'));
+                var key = Path.GetFileName(file);
+                if (!S3Validation.IsCredentialKey(key)) throw new ArgumentException("Expected dedicated S3 credentials");
+                values.Add(key, File.ReadAllBytes(file));
             }
         }
         else
         {
-            foreach (string raw in File.ReadLines(path))
+            foreach (string raw in File.ReadLines(path, new UTF8Encoding(false, true)))
             {
                 string line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith('#')) continue;
@@ -44,16 +45,11 @@ internal static partial class StorageCommands
                     S3SessionTokenSecretKey or "AWS_SESSION_TOKEN" => S3SessionTokenSecretKey,
                     _ => throw new ArgumentException("Unknown S3 credential key")
                 };
-                if (!values.TryAdd(key, line[(separator + 1)..].Trim()))
+                if (!values.TryAdd(key, Encoding.UTF8.GetBytes(line[(separator + 1)..].Trim())))
                     throw new ArgumentException("Duplicate S3 credential key");
             }
         }
-        if (!values.TryGetValue(S3AccessKeyIdSecretKey, out string? access) ||
-            !values.TryGetValue(S3SecretAccessKeySecretKey, out string? secret) ||
-            string.IsNullOrWhiteSpace(access) || string.IsNullOrWhiteSpace(secret))
-            throw new ArgumentException("Missing S3 access key ID or secret access key");
-        return values.TryGetValue(S3SessionTokenSecretKey, out string? token) && !string.IsNullOrEmpty(token)
-            ? new SessionAWSCredentials(access, secret, token) : new BasicAWSCredentials(access, secret);
+        return S3Validation.Credentials(values) ?? throw new ArgumentException("Invalid or incomplete S3 credentials");
     }
 
     private static S3ArtifactStore OpenStore(S3Options s3, int? partSize = null, int? maxConcurrency = null)

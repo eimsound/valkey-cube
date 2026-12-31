@@ -75,6 +75,7 @@ public sealed partial class ValkeySentinelWebhook : ICustomValidator<ValkeySenti
         _logger.LogInformation("Validating update for ValkeySentinel {Name}", newObj.Metadata?.Name);
 
         ValidateCommon(newObj);
+        ValkeyAdmissionRules.ValidatePersistenceUpdate(oldObj.Spec.Persistence, newObj.Spec.Persistence);
 
         if (!string.Equals(oldObj.Spec.PrimaryName, newObj.Spec.PrimaryName, StringComparison.Ordinal))
         {
@@ -138,6 +139,7 @@ public sealed partial class ValkeySentinelWebhook : ICustomValidator<ValkeySenti
                 $"spec.quorum ({obj.Spec.Quorum}) must be within [{majority}, {obj.Spec.SentinelReplicas}].");
         }
 
+        ValkeyAdmissionRules.ValidateWorkloadLabels(obj.Metadata?.Labels, obj.Spec.Pod, obj.Spec.Metrics, obj.Spec.SentinelPod);
         ValkeyAdmissionRules.ValidateValkey92Image((obj.Spec.Pod ?? new()).Image, "spec.pod.image");
         if (obj.Spec.SentinelPod is not null)
         {
@@ -147,6 +149,7 @@ public sealed partial class ValkeySentinelWebhook : ICustomValidator<ValkeySenti
         ValkeyAdmissionRules.ValidateTlsSpec(obj.Spec.Tls, "spec.tls");
         ValkeyAdmissionRules.ValidatePersistenceSpec(obj.Spec.Persistence);
         ValkeyAdmissionRules.ValidateDataConfig(obj.Spec.Config, "spec.config");
+        ValkeyAdmissionRules.ValidatePlacement(obj.Spec.Placement);
         ValkeyAdmissionRules.ValidateSentinelConfig(obj.Spec.SentinelConfig, "spec.sentinelConfig");
     }
 }

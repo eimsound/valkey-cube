@@ -130,7 +130,7 @@ public static class ValkeyConfigRenderer
         return new(string.Join('\n', lines) + "\n", Convert.ToHexStringLower(hash));
     }
 
-    private static string YesNo(bool enabled) => enabled ? "yes" : "no";
+    internal static string YesNo(bool enabled) => enabled ? "yes" : "no";
     private static string Password(string value)
     {
         ArgumentException.ThrowIfNullOrEmpty(value);
