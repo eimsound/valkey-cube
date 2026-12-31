@@ -8,7 +8,6 @@ spec:
     name: prod-cluster
   schedule: "0 2 * * *"
   timezone: UTC
-  concurrencyPolicy: Forbid
   missedRunPolicy: Skip
   retentionCount: 7
   template:

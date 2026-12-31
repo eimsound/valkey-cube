@@ -104,8 +104,18 @@ public sealed class ValkeyScheduledBackupReconciler(IKubeClient client, Scheme s
             status.LastSuccessfulBackupName = success.Metadata.Name;
             status.LastSuccessfulTime = completed;
         }
-        foreach (var child in terminal.Take(terminal.Count - spec.RetentionCount))
-            if (child.Metadata.DeletionTimestamp == null) await client.DeleteOwnedAsync(child, ct);
+        var expired = terminal.GroupBy(b => b.Status!.Phase)
+            .SelectMany(group => group.Reverse().Skip(spec.RetentionCount))
+            .Where(b => b.Metadata.DeletionTimestamp == null && b.Metadata.Name != status.LastSuccessfulBackupName)
+            .ToArray();
+        if (expired.Length > 0)
+        {
+            var protectedNames = (await reader.ListAsync<ValkeyRestore>(new() { Namespace = ns }, ct))
+                .Where(r => r.Status?.Phase is not ("Succeeded" or "Failed"))
+                .Select(r => r.Spec?.BackupName).ToHashSet(StringComparer.Ordinal);
+            foreach (var child in expired)
+                if (!protectedNames.Contains(child.Metadata.Name)) await client.DeleteOwnedAsync(child, ct);
+        }
 
         // Recover the scheduling cursor after a create succeeded but publishing status was interrupted.
         const string slot = WorkloadLabels.Prefix + "scheduled-at";
@@ -167,7 +177,6 @@ public sealed class ValkeyScheduledBackupReconciler(IKubeClient client, Scheme s
             {
                 TargetRef = spec.TargetRef.DeepCopy(),
                 Method = template.Method,
-                ConsistencyClass = template.ConsistencyClass,
                 Destination = template.Destination.DeepCopy(),
                 AllowPrimaryFallback = template.AllowPrimaryFallback,
                 TtlSeconds = template.TtlSeconds,

@@ -122,6 +122,7 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
             throw new InvalidOperationException("spec.shards * (1 + replicasPerShard + readersPerShard) must not exceed 2048.");
         }
 
+        ValkeyAdmissionRules.ValidateQuantity(obj.Spec.Storage.Size, "spec.storage.size");
         ValkeyAdmissionRules.ValidateWorkloadLabels(obj.Metadata?.Labels, obj.Spec.Pod, obj.Spec.Metrics);
         ValkeyAdmissionRules.ValidateValkey92Image((obj.Spec.Pod ?? new()).Image, "spec.pod.image");
         ValkeyAdmissionRules.ValidateTlsSpec(obj.Spec.Tls, "spec.tls");
@@ -130,6 +131,8 @@ public sealed partial class ValkeyClusterWebhook : ICustomValidator<ValkeyCluste
         ValkeyAdmissionRules.ValidatePlacement(obj.Spec.Placement, obj.Spec.Shards);
 
         var auto = obj.Spec.ShardAutoscaling;
+        if (auto != null && !obj.Spec.FitsMemberLimit(auto.MaxShards))
+            throw new InvalidOperationException("spec.shardAutoscaling.maxShards would exceed 2048 members.");
         if (auto is not null && auto.Enabled)
         {
             if (auto.MinShards < 3 || auto.MinShards > auto.MaxShards)

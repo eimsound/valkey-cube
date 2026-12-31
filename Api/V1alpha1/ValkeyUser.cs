@@ -88,6 +88,8 @@ public sealed partial class ValkeyPendingDenial
 /// </summary>
 public sealed partial class ValkeyUserStatus
 {
+    public const int PendingLimit = 2048;
+
     [JsonPropertyName("observedGeneration")]
     public long? ObservedGeneration { get; set; }
 
@@ -119,7 +121,7 @@ public sealed partial class ValkeyUserStatus
     public List<string>? DeniedMembers { get; set; }
 
     [JsonPropertyName("pendingDenials")]
-    [KubebuilderValidation(ListType = "atomic")]
+    [KubebuilderValidation(ListType = "atomic", MaxItems = PendingLimit)]
     public List<ValkeyPendingDenial>? PendingDenials { get; set; }
 
     [JsonPropertyName("conditions")]

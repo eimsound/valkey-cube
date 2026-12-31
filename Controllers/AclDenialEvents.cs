@@ -35,7 +35,7 @@ public sealed partial class ValkeyUserReconciler
         confirmed.Select(m => new DenialEvidence(m.Name, secretVersion,
             (m.Live!.AclObservedAt ?? Now).UtcDateTime)).ToArray();
 
-    private static List<ValkeyPendingDenialApplyConfiguration> EnqueueDenials(
+    private List<ValkeyPendingDenialApplyConfiguration> EnqueueDenials(
         ValkeyUserStatusApplyConfiguration status, DenialEvidence[]? evidence)
     {
         List<ValkeyPendingDenialApplyConfiguration> added = [];
@@ -53,6 +53,12 @@ public sealed partial class ValkeyUserReconciler
                     ConfirmedAt = item.ConfirmedAt
                 });
         if (added.Count > 0) (status.PendingDenials ??= []).AddRange(added);
+        if (status.PendingDenials is { Count: > ValkeyUserStatus.PendingLimit } queue)
+        {
+            var excess = queue.Count - ValkeyUserStatus.PendingLimit;
+            queue.RemoveRange(0, excess);
+            logger?.LogWarning("Dropped {Count} oldest pending ACL denial events at queue capacity", excess);
+        }
         return added;
     }
 

@@ -187,6 +187,7 @@ spec:
                   - member
                   - userVersion
                   type: object
+                maxItems: 2048
                 type: array
                 x-kubernetes-list-type: atomic
               targetUid:

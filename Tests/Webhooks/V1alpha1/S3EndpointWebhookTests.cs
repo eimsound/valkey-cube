@@ -11,28 +11,24 @@ public sealed class S3EndpointWebhookTests
 {
     private static ValkeyS3DestinationSpec S3(string? endpoint) => new() { Bucket = "store", Endpoint = endpoint };
 
-    private static ValkeyBackupDestinationSpec Destination(string? endpoint, bool export) => export
-        ? new() { VolumeSnapshot = new() { ExportCloneToS3 = S3(endpoint) } }
-        : new() { S3 = S3(endpoint) };
-
-    private static ValkeyBackup Backup(string? endpoint, bool export) => new()
+    private static ValkeyBackup Backup(string? endpoint) => new()
     {
         Spec = new()
         {
-            Method = export ? ValkeyBackupMethods.VolumeSnapshot : ValkeyBackupMethods.Rdb,
-            Destination = Destination(endpoint, export)
+            Method = ValkeyBackupMethods.Rdb,
+            Destination = new() { S3 = S3(endpoint) }
         }
     };
 
-    private static ValkeyScheduledBackup Schedule(string? endpoint, bool export) => new()
+    private static ValkeyScheduledBackup Schedule(string? endpoint) => new()
     {
         Spec = new()
         {
             Schedule = "0 2 * * *",
             Template = new()
             {
-                Method = export ? ValkeyBackupMethods.VolumeSnapshot : ValkeyBackupMethods.Rdb,
-                Destination = Destination(endpoint, export)
+                Method = ValkeyBackupMethods.Rdb,
+                Destination = new() { S3 = S3(endpoint) }
             }
         }
     };
@@ -64,12 +60,8 @@ public sealed class S3EndpointWebhookTests
             Assert.Equal(create.Message, update.Message);
         }
 
-        foreach (bool export in new[] { false, true })
-        {
-            string field = export ? "volumeSnapshot.exportCloneToS3.endpoint" : "s3.endpoint";
-            await Reject(new ValkeyBackupWebhook(), Backup(null, export), Backup(endpoint, export), "spec.destination." + field);
-            await Reject(new ValkeyScheduledBackupWebhook(), Schedule(null, export), Schedule(endpoint, export), "spec.template.destination." + field);
-        }
+        await Reject(new ValkeyBackupWebhook(), Backup(null), Backup(endpoint), "spec.destination.s3.endpoint");
+        await Reject(new ValkeyScheduledBackupWebhook(), Schedule(null), Schedule(endpoint), "spec.template.destination.s3.endpoint");
         await Reject(new ValkeyRestoreWebhook(), Restore(null), Restore(endpoint), "spec.externalSource.s3.endpoint");
     }
 
@@ -79,8 +71,8 @@ public sealed class S3EndpointWebhookTests
     [InlineData("https://store.example/path")]
     public async Task ValidEndpointsAndBackupReferencesAreAllowed(string? endpoint)
     {
-        await new ValkeyBackupWebhook().ValidateCreateAsync(Backup(endpoint, false));
-        await new ValkeyScheduledBackupWebhook().ValidateUpdateAsync(Schedule(null, true), Schedule(endpoint, true));
+        await new ValkeyBackupWebhook().ValidateCreateAsync(Backup(endpoint));
+        await new ValkeyScheduledBackupWebhook().ValidateUpdateAsync(Schedule(null), Schedule(endpoint));
         var webhook = new ValkeyRestoreWebhook();
         await webhook.ValidateCreateAsync(Restore(endpoint));
         var reference = new ValkeyRestore { Spec = new() { BackupName = "backup" } };
@@ -105,8 +97,8 @@ public sealed class S3EndpointWebhookTests
             await webhook.ValidateDeleteAsync(before);
         }
 
-        await Check(new ValkeyBackupWebhook(), endpoint => Backup(endpoint, false));
-        await Check(new ValkeyScheduledBackupWebhook(), endpoint => Schedule(endpoint, true));
+        await Check(new ValkeyBackupWebhook(), endpoint => Backup(endpoint));
+        await Check(new ValkeyScheduledBackupWebhook(), endpoint => Schedule(endpoint));
         await Check(new ValkeyRestoreWebhook(), Restore);
     }
 }

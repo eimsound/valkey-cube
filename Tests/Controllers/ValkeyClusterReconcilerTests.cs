@@ -418,7 +418,6 @@ public sealed class ValkeyClusterReconcilerTests
         var next = tracker.Observe(new(root, pending), now.AddSeconds(20), null, false, true, "member:2:pvc", null);
         var sample = Assert.Single(next.UtilizationHistory);
         Assert.Equal(600m * 100 / 1024, sample.MemoryPercent);
-        Assert.Null(sample.CpuPercent);
         Assert.Equal(2, next.Recovery!.ExpectedIncarnation);
         Assert.Equal(now, next.TlsPendingSince);
         var last = tracker.Observe(new(root, Topology.Cluster()), now.AddSeconds(22), null, false, false, null, null);

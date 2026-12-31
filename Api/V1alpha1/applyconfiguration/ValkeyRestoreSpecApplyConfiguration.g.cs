@@ -47,9 +47,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("expectedManifestSha256")]
         public string? ExpectedManifestSha256 { get; set; }
 
-        [global::System.Text.Json.Serialization.JsonPropertyName("mode")]
-        public string? Mode { get; set; }
-
         [global::System.Text.Json.Serialization.JsonPropertyName("spool")]
         public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyBackupSpoolSpecApplyConfiguration? Spool { get; set; }
 
@@ -83,12 +80,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeyRestoreSpecApplyConfiguration WithExpectedManifestSha256(string? value)
         {
             ExpectedManifestSha256 = value;
-            return this;
-        }
-
-        public ValkeyRestoreSpecApplyConfiguration WithMode(string? value)
-        {
-            Mode = value;
             return this;
         }
 

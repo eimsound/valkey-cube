@@ -29,9 +29,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("method")]
         public string? Method { get; set; }
 
-        [global::System.Text.Json.Serialization.JsonPropertyName("consistencyClass")]
-        public string? ConsistencyClass { get; set; }
-
         [global::System.Text.Json.Serialization.JsonPropertyName("allowPrimaryFallback")]
         public bool? AllowPrimaryFallback { get; set; }
 
@@ -56,12 +53,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeyBackupTemplateSpecApplyConfiguration WithMethod(string? value)
         {
             Method = value;
-            return this;
-        }
-
-        public ValkeyBackupTemplateSpecApplyConfiguration WithConsistencyClass(string? value)
-        {
-            ConsistencyClass = value;
             return this;
         }
 

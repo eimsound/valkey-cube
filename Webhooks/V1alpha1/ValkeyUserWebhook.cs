@@ -74,6 +74,8 @@ public sealed partial class ValkeyUserWebhook : ICustomValidator<ValkeyUser>
         ArgumentNullException.ThrowIfNull(newObj);
         _logger.LogInformation("Validating update for ValkeyUser {Name}", newObj.Metadata?.Name);
 
+        if (ValkeyAdmissionRules.IsFinalizerUpdate(oldObj, newObj))
+            return Task.FromResult<IReadOnlyList<string>?>(null);
         ValidateCommon(newObj);
 
         if (!string.Equals(oldObj.Spec.TargetRef.Kind, newObj.Spec.TargetRef.Kind, StringComparison.Ordinal) ||

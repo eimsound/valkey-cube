@@ -154,7 +154,7 @@ public sealed partial class ValkeySentinelStatus
     public long? ObservedGeneration { get; set; }
 
     [JsonPropertyName("phase")]
-    [KubebuilderValidation(EnumValues = ["Pending", "Bootstrapping", "Ready", "Progressing", "Degraded", "Paused", "RecoveryRequired", "Terminating"])]
+    [KubebuilderValidation(EnumValues = ["Bootstrapping", "Ready", "Progressing", "Degraded", "Paused", "RecoveryRequired", "Terminating"])]
     public string? Phase { get; set; }
 
     [JsonPropertyName("currentPrimary")]

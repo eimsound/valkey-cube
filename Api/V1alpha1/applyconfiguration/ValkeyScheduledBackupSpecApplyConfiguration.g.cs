@@ -41,9 +41,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("suspend")]
         public bool? Suspend { get; set; }
 
-        [global::System.Text.Json.Serialization.JsonPropertyName("concurrencyPolicy")]
-        public string? ConcurrencyPolicy { get; set; }
-
         [global::System.Text.Json.Serialization.JsonPropertyName("missedRunPolicy")]
         public string? MissedRunPolicy { get; set; }
 
@@ -83,12 +80,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeyScheduledBackupSpecApplyConfiguration WithSuspend(bool? value)
         {
             Suspend = value;
-            return this;
-        }
-
-        public ValkeyScheduledBackupSpecApplyConfiguration WithConcurrencyPolicy(string? value)
-        {
-            ConcurrencyPolicy = value;
             return this;
         }
 

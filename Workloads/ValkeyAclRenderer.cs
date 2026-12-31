@@ -13,12 +13,11 @@ public static class InternalUsers
     public const string SentinelPeer = "valkey-cube-sentinel-peer";
     public const string Exporter = "valkey-cube-exporter";
     public const string Backup = "valkey-cube-backup";
-    public const string Probe = "valkey-cube-probe";
 }
 
 public sealed record InternalCredentialBundle(
     string OperatorPrimaryPassword, string ReplicationPassword, string SentinelDataAuthPassword,
-    string SentinelPeerPassword, string ExporterPassword, string BackupPassword, string ProbePassword,
+    string SentinelPeerPassword, string ExporterPassword, string BackupPassword,
     string? OperatorSecondaryPassword = null)
 {
     internal const string SecondaryKey = InternalUsers.Operator + "-secondary";
@@ -30,7 +29,7 @@ public sealed record InternalCredentialBundle(
     public static InternalCredentialBundle Generate(Func<string>? passwordSource = null)
     {
         var next = passwordSource ?? GeneratePassword;
-        return new(next(), next(), next(), next(), next(), next(), next());
+        return new(next(), next(), next(), next(), next(), next());
     }
 
     public Dictionary<string, byte[]> ToSecretData()
@@ -42,8 +41,7 @@ public sealed record InternalCredentialBundle(
             [InternalUsers.SentinelAuth] = Encoding.UTF8.GetBytes(SentinelDataAuthPassword),
             [InternalUsers.SentinelPeer] = Encoding.UTF8.GetBytes(SentinelPeerPassword),
             [InternalUsers.Exporter] = Encoding.UTF8.GetBytes(ExporterPassword),
-            [InternalUsers.Backup] = Encoding.UTF8.GetBytes(BackupPassword),
-            [InternalUsers.Probe] = Encoding.UTF8.GetBytes(ProbePassword)
+            [InternalUsers.Backup] = Encoding.UTF8.GetBytes(BackupPassword)
         };
         if (OperatorSecondaryPassword != null) data[SecondaryKey] = Encoding.UTF8.GetBytes(OperatorSecondaryPassword);
         return data;
@@ -55,7 +53,7 @@ public sealed record InternalCredentialBundle(
         string Read(string key) => secret.Data != null && secret.Data.TryGetValue(key, out var bytes) && bytes.Length > 0
             ? utf8.GetString(bytes) : throw new InvalidOperationException($"Missing credential {key}");
         return new(Read(InternalUsers.Operator), Read(InternalUsers.Replication), Read(InternalUsers.SentinelAuth),
-            Read(InternalUsers.SentinelPeer), Read(InternalUsers.Exporter), Read(InternalUsers.Backup), Read(InternalUsers.Probe),
+            Read(InternalUsers.SentinelPeer), Read(InternalUsers.Exporter), Read(InternalUsers.Backup),
             secret.Data?.ContainsKey(SecondaryKey) == true ? Read(SecondaryKey) : null);
     }
 }
@@ -91,7 +89,6 @@ public static class ValkeyAclRenderer
         var result = Start(credentials);
         result.Append($"user {InternalUsers.Replication} on {Hash(credentials.ReplicationPassword)} {ReplicationRules}\n");
         result.Append($"user {InternalUsers.Backup} on {Hash(credentials.BackupPassword)} {ReplicationRules}\n");
-        result.Append($"user {InternalUsers.Probe} on {Hash(credentials.ProbePassword)} -@all +ping +hello\n");
         if (isSentinelDataNode)
             result.Append($"user {InternalUsers.SentinelAuth} on {Hash(credentials.SentinelDataAuthPassword)} {SentinelAuthRules}\n");
         if (metricsEnabled)
@@ -119,7 +116,6 @@ public static class ValkeyAclRenderer
     {
         var result = Start(credentials);
         result.Append($"user {InternalUsers.SentinelPeer} on {Hash(credentials.SentinelPeerPassword)} ~* &* -@all +sentinel +ping +hello +info +publish +subscribe +unsubscribe +psubscribe +punsubscribe +client|setname\n");
-        result.Append($"user {InternalUsers.Probe} on {Hash(credentials.ProbePassword)} -@all +ping +hello\n");
         if (metricsEnabled)
             result.Append($"user {InternalUsers.Exporter} on {Hash(credentials.ExporterPassword)} -@all +ping +hello +info +sentinel +role +client|setname\n");
         return result.ToString();

@@ -32,7 +32,6 @@ metadata:
 spec:
   targetRef: {kind: ValkeyCluster, name: prod-cluster}
   method: Rdb
-  consistencyClass: PerShardPointInTime
   allowPrimaryFallback: false
   destination:
     s3:
@@ -69,7 +68,7 @@ kubectl apply -f config/samples/valkey_v1alpha1_valkeyscheduledbackup.yaml
 kubectl get vksb prod-cluster-nightly -o yaml
 ```
 
-`spec.schedule` takes five cron fields, such as `"0 2 * * *"`. `timezone` defaults to `UTC`. `concurrencyPolicy` accepts only `Forbid`. `missedRunPolicy: Skip` skips runs at least one minute late. `RunOnce` starts one run for the latest missed time. Set `suspend: true` to stop new runs.
+`spec.schedule` takes five cron fields, such as `"0 2 * * *"`. `timezone` defaults to `UTC`. Scheduled backups cannot overlap. `missedRunPolicy: Skip` skips runs at least one minute late. `RunOnce` starts one run for the latest missed time. Set `suspend: true` to stop new runs.
 
 The manager image includes IANA time zone data. Set `spec.timezone` to a name such as `Asia/Shanghai` for local wall time. If `Degraded=True`, correct `spec.schedule` for `InvalidSchedule` or `spec.timezone` for `UnknownTimezone`. Check the Warning event for the rejected field. Scheduling stops until you fix it.
 
@@ -102,7 +101,6 @@ metadata:
 spec:
   targetRef: {kind: ValkeyCluster, name: prod-cluster-restored}
   backupName: prod-cluster-backup-01
-  mode: BootstrapNewCluster
 ```
 
 The immutable restore spec requires either `backupName` for a successful RDB backup or `externalSource` with `s3` and `manifestKey`. For an external backup, supply a key such as `prod-cluster/backup-id/backup-manifest.json` and pin `spec.expectedManifestSha256` to the 64 lowercase hexadecimal digits you recorded. Use `spec.spool` to size temporary storage per restore Pod.
@@ -133,10 +131,9 @@ metadata:
 spec:
   targetRef: {kind: ValkeyCluster, name: prod-cluster}
   method: VolumeSnapshot
-  consistencyClass: CrashConsistentVolume
   destination:
     volumeSnapshot:
       volumeSnapshotClassName: csi-snapshots
 ```
 
-The operator creates a `snapshot.storage.k8s.io/v1` `VolumeSnapshot` for each selected claim. It waits for every snapshot to report `status.readyToUse: true`. The controller does not export clones to S3 despite the `exportCloneToS3` schema field. Plan volume recovery with your CSI driver. `ValkeyRestore` requires an RDB manifest.
+The operator creates a `snapshot.storage.k8s.io/v1` `VolumeSnapshot` for each selected claim. It waits for every snapshot to report `status.readyToUse: true`. Snapshots cannot restore data that was never persisted to the volume. Plan volume recovery with your CSI driver. `ValkeyRestore` requires an RDB manifest.

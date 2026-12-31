@@ -7,7 +7,6 @@ spec:
     kind: ValkeyCluster
     name: prod-cluster
   method: Rdb
-  consistencyClass: PerShardPointInTime
   destination:
     s3:
       bucket: valkey-backups

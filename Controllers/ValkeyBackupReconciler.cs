@@ -70,7 +70,10 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
         {
             if (spec.TtlSeconds is not long ttl || status.CompletedAt is not DateTime completed)
                 return ReconcileResult.Empty;
-            var expires = Utc(completed).AddSeconds(ttl);
+            var start = Utc(completed);
+            var seconds = Math.Clamp(ttl, 0, 315360000);
+            var expires = start > DateTimeOffset.MaxValue.AddSeconds(-seconds)
+                ? DateTimeOffset.MaxValue : start.AddSeconds(seconds);
             if (expires > now) return ReconcileResult.After(expires - now);
             await client.DeleteOwnedAsync(resource, ct);
             return ReconcileResult.Empty;
@@ -212,7 +215,11 @@ public sealed class ValkeyBackupReconciler(IKubeClient client, Scheme scheme, IL
                 return await Publish("Running", "JobCreated");
             }
             status.JobName = jobName;
-            var pods = (await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct))
+            var pods = (await reader.ListAsync<V1Pod>(new()
+        {
+            Namespace = ns,
+            LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { [WorkloadLabels.BackupUid] = uid } }
+        }, ct))
                 .Where(p => Label(p, WorkloadLabels.BackupUid) == uid &&
                     p.Metadata.OwnerReferences?.Any(o => o.Controller == true && o.Uid != job.Metadata.Uid) != true).ToList();
             bool Condition(string type) => job.Status?.Conditions?.Any(c => c.Type == type && c.Status == "True") == true;

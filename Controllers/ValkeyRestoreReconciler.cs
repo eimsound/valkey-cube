@@ -186,7 +186,11 @@ public sealed class ValkeyRestoreReconciler(IKubeClient client, Scheme scheme, I
         }
 
         bool staging = false;
-        foreach (var pod in await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct))
+        foreach (var pod in await reader.ListAsync<V1Pod>(new()
+        {
+            Namespace = ns,
+            LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { [WorkloadLabels.TargetUid] = target.Uid } }
+        }, ct))
         {
             if (Label(pod, WorkloadLabels.TargetUid) != target.Uid || pod.Metadata.DeletionTimestamp != null ||
                 pod.Spec?.InitContainers?.Any(c => c.Name == ValkeyToolContract.SubcommandRestore) != true) continue;

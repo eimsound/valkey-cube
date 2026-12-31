@@ -29,12 +29,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("volumeSnapshotClassName")]
         public string? VolumeSnapshotClassName { get; set; }
 
-        /// <summary>
-        /// Optional S3 export performed from an isolated clone of the snapshot.
-        /// </summary>
-        [global::System.Text.Json.Serialization.JsonPropertyName("exportCloneToS3")]
-        public global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyS3DestinationSpecApplyConfiguration? ExportCloneToS3 { get; set; }
-
         public ValkeyVolumeSnapshotDestinationSpecApplyConfiguration()
         {
         }
@@ -47,12 +41,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeyVolumeSnapshotDestinationSpecApplyConfiguration WithVolumeSnapshotClassName(string? value)
         {
             VolumeSnapshotClassName = value;
-            return this;
-        }
-
-        public ValkeyVolumeSnapshotDestinationSpecApplyConfiguration WithExportCloneToS3(global::ValkeyCube.Api.V1alpha1.ApplyConfiguration.ValkeyS3DestinationSpecApplyConfiguration? value)
-        {
-            ExportCloneToS3 = value;
             return this;
         }
 

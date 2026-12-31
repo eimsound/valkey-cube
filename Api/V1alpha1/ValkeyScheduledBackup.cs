@@ -34,11 +34,6 @@ public sealed partial class ValkeyBackupTemplateSpec
     [KubebuilderValidation(EnumValues = [ValkeyBackupMethods.Rdb, ValkeyBackupMethods.VolumeSnapshot])]
     public string Method { get; set; } = ValkeyBackupMethods.Rdb;
 
-    [JsonPropertyName("consistencyClass")]
-    [KubebuilderDefault("PerShardPointInTime")]
-    [KubebuilderValidation(EnumValues = ["PerShardPointInTime", "CrashConsistentVolume"])]
-    public string ConsistencyClass { get; set; } = "PerShardPointInTime";
-
     [JsonPropertyName("allowPrimaryFallback")]
     [KubebuilderDefault(false)]
     public bool AllowPrimaryFallback { get; set; }
@@ -48,7 +43,7 @@ public sealed partial class ValkeyBackupTemplateSpec
     public ValkeyBackupDestinationSpec Destination { get; set; } = new();
 
     [JsonPropertyName("ttlSeconds")]
-    [KubebuilderValidation(Minimum = 3600)]
+    [KubebuilderValidation(Minimum = 3600, Maximum = 315360000)]
     public long? TtlSeconds { get; set; }
 
     [JsonPropertyName("artifactRetentionPolicy")]
@@ -84,11 +79,6 @@ public sealed partial class ValkeyScheduledBackupSpec
     [JsonPropertyName("suspend")]
     [KubebuilderDefault(false)]
     public bool Suspend { get; set; }
-
-    [JsonPropertyName("concurrencyPolicy")]
-    [KubebuilderDefault("Forbid")]
-    [KubebuilderValidation(EnumValues = ["Forbid"])]
-    public string ConcurrencyPolicy { get; set; } = "Forbid";
 
     [JsonPropertyName("missedRunPolicy")]
     [KubebuilderDefault("Skip")]

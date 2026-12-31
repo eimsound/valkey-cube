@@ -37,6 +37,11 @@ public sealed class ValkeyBackupWebhook : S3EndpointWebhook<ValkeyBackup, Valkey
     public static void SetupWebhookWithManager(IManager mgr) =>
         Ctrl.NewWebhookManagedBy<ValkeyBackup>(mgr).WithValidator(new ValkeyBackupWebhook()).Complete();
 
+    protected override void ValidateSpec(ValkeyBackupSpec spec)
+    {
+        ValkeyAdmissionRules.ValidateDestination(spec.Destination);
+    }
+
     protected override string? InvalidEndpointField(ValkeyBackupSpec spec) =>
         spec.Destination.InvalidEndpointField() is { } field ? $"spec.destination.{field}" : null;
 }

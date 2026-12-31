@@ -129,6 +129,37 @@ internal static class ValkeyAdmissionRules
         }
     }
 
+    public static void ValidateDestination(ValkeyBackupDestinationSpec destination)
+    {
+        if (destination.S3 != null && destination.VolumeSnapshot != null)
+            throw new InvalidOperationException("s3 and volumeSnapshot are mutually exclusive.");
+        ValidateSpool(destination.Spool);
+    }
+
+    public static void ValidateSpool(ValkeyBackupSpoolSpec? spool)
+    {
+        if (spool == null) return;
+        try { Workloads.Jobs.BackupJobBuilder.ParseKubernetesQuantityBytes(spool.SizeLimit); }
+        catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
+        {
+            throw new InvalidOperationException("spool.sizeLimit must be a positive Int64 byte quantity.", e);
+        }
+    }
+
+    public static void ValidateQuantity(string? quantity, string field)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(quantity) && quantity.Trim() == quantity &&
+                new k8s.Models.ResourceQuantity(quantity).ToDecimal() > 0) return;
+        }
+        catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
+        {
+            throw new InvalidOperationException($"{field} must be a positive Kubernetes quantity.", e);
+        }
+        throw new InvalidOperationException($"{field} must be a positive Kubernetes quantity.");
+    }
+
     public static void ValidateWorkloadLabels(IDictionary<string, string>? metadata, ValkeyPodSpec? pod,
         ValkeyMetricsSpec? metrics, ValkeyPodSpec? sentinelPod = null)
     {
@@ -138,6 +169,20 @@ internal static class ValkeyAdmissionRules
                 throw new InvalidOperationException($"{fieldPath}['{key}'] uses the reserved {WorkloadLabels.Prefix} prefix.");
         }
 
+        foreach (var resources in new[] { pod?.Resources, sentinelPod?.Resources, metrics?.Resources })
+            foreach (var entry in (resources?.Requests ?? []).Concat(resources?.Limits ?? []))
+                ValidateQuantity(entry.Value, $"resources.{entry.Key}");
+        if (metrics?.ServiceMonitor is { } monitor)
+            foreach (var duration in new[] { monitor.Interval, monitor.ScrapeTimeout })
+                if (!System.Text.RegularExpressions.Regex.IsMatch(duration,
+                    @"\A(?=.*[1-9])(?:[0-9]+y)?(?:[0-9]+w)?(?:[0-9]+d)?(?:[0-9]+h)?(?:[0-9]+m)?(?:[0-9]+s)?(?:[0-9]+ms)?\z",
+                    System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+                    throw new InvalidOperationException("Invalid serviceMonitor interval or scrapeTimeout.");
+        Check(pod?.PodAnnotations, "spec.pod.podAnnotations");
+        Check(sentinelPod?.PodAnnotations, "spec.sentinelPod.podAnnotations");
+        foreach (var labels in new[] { pod?.PodLabels, sentinelPod?.PodLabels })
+            if (labels?.Keys.Any(WorkloadLabels.IsManagedAppLabel) == true)
+                throw new InvalidOperationException("podLabels cannot override managed app.kubernetes.io labels.");
         Check(metadata, "metadata.labels");
         Check(pod?.PodLabels, "spec.pod.podLabels");
         Check(sentinelPod?.PodLabels, "spec.sentinelPod.podLabels");

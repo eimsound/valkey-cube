@@ -51,7 +51,6 @@ public static class ValkeyOperationPhases
     public const string Preparing = "Preparing";
     public const string Dispatched = "Dispatched";
     public const string Verifying = "Verifying";
-    public const string CoolingDown = "CoolingDown";
     public const string Succeeded = "Succeeded";
     public const string Failed = "Failed";
     public const string Blocked = "Blocked";
@@ -444,11 +443,6 @@ public sealed partial class ValkeyShardAutoscalingSpec
     [KubebuilderValidation(Minimum = 10, Maximum = 60)]
     public int MemoryScaleInPercent { get; set; } = 35;
 
-    [JsonPropertyName("cpuScaleOutPercent")]
-    [KubebuilderDefault(80)]
-    [KubebuilderValidation(Minimum = 50, Maximum = 95)]
-    public int CpuScaleOutPercent { get; set; } = 80;
-
     [JsonPropertyName("targetMemoryUtilizationPercent")]
     [KubebuilderDefault(70)]
     [KubebuilderValidation(Minimum = 40, Maximum = 85)]
@@ -516,12 +510,6 @@ public sealed partial class ValkeyVolumeSnapshotDestinationSpec
     [JsonPropertyName("volumeSnapshotClassName")]
     [KubebuilderValidation(MaxLength = 253)]
     public string? VolumeSnapshotClassName { get; set; }
-
-    /// <summary>
-    /// Optional S3 export performed from an isolated clone of the snapshot.
-    /// </summary>
-    [JsonPropertyName("exportCloneToS3")]
-    public ValkeyS3DestinationSpec? ExportCloneToS3 { get; set; }
 }
 
 /// <summary>
@@ -554,13 +542,12 @@ public sealed partial class ValkeyBackupSpoolSpec
 /// <summary>
 /// Combined destination settings for ValkeyBackup.
 /// </summary>
+[KubebuilderXValidation(Rule = "!has(self.s3) || !has(self.volumeSnapshot)", Message = "s3 and volumeSnapshot are mutually exclusive")]
 public sealed partial class ValkeyBackupDestinationSpec
 {
     internal string? InvalidEndpointField()
     {
         if (!S3Validation.TryEndpoint(S3?.Endpoint, out _)) return "s3.endpoint";
-        if (!S3Validation.TryEndpoint(VolumeSnapshot?.ExportCloneToS3?.Endpoint, out _))
-            return "volumeSnapshot.exportCloneToS3.endpoint";
         return null;
     }
 
@@ -592,7 +579,7 @@ public sealed partial class ValkeyOperationRecord
     [JsonPropertyName("phase")]
     [KubebuilderValidation(EnumValues = [
         ValkeyOperationPhases.Pending, ValkeyOperationPhases.Preparing, ValkeyOperationPhases.Dispatched,
-        ValkeyOperationPhases.Verifying, ValkeyOperationPhases.CoolingDown, ValkeyOperationPhases.Succeeded,
+        ValkeyOperationPhases.Verifying, ValkeyOperationPhases.Succeeded,
         ValkeyOperationPhases.Failed, ValkeyOperationPhases.Blocked])]
     public string? Phase { get; set; }
 

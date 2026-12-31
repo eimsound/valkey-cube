@@ -41,9 +41,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         [global::System.Text.Json.Serialization.JsonPropertyName("memoryScaleInPercent")]
         public int? MemoryScaleInPercent { get; set; }
 
-        [global::System.Text.Json.Serialization.JsonPropertyName("cpuScaleOutPercent")]
-        public int? CpuScaleOutPercent { get; set; }
-
         [global::System.Text.Json.Serialization.JsonPropertyName("targetMemoryUtilizationPercent")]
         public int? TargetMemoryUtilizationPercent { get; set; }
 
@@ -98,12 +95,6 @@ namespace ValkeyCube.Api.V1alpha1.ApplyConfiguration
         public ValkeyShardAutoscalingSpecApplyConfiguration WithMemoryScaleInPercent(int? value)
         {
             MemoryScaleInPercent = value;
-            return this;
-        }
-
-        public ValkeyShardAutoscalingSpecApplyConfiguration WithCpuScaleOutPercent(int? value)
-        {
-            CpuScaleOutPercent = value;
             return this;
         }
 

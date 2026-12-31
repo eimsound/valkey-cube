@@ -32,10 +32,10 @@ public static class ShardAutoscalingPlanner
 
         bool increase = currentShards < spec.MinShards || currentShards < spec.MaxShards &&
             Sustained(spec.ScaleOutStabilizationSeconds, s =>
-                s.MemoryPercent >= spec.MemoryScaleOutPercent || s.CpuPercent is { } cpu && cpu >= spec.CpuScaleOutPercent);
+                s.MemoryPercent >= spec.MemoryScaleOutPercent);
         if (!increase && (!spec.AllowAutomaticScaleIn || currentShards <= spec.MinShards ||
             currentShards <= spec.MaxShards && !Sustained(spec.ScaleInStabilizationSeconds, s =>
-                s.MemoryPercent <= spec.MemoryScaleInPercent && (s.CpuPercent is not { } cpu || cpu < spec.CpuScaleOutPercent))))
+                s.MemoryPercent <= spec.MemoryScaleInPercent)))
             return new ShardRecommendation.Hold("No sustained demand for an allowed change");
 
         int? zones = placement.PreferredZones is { Count: > 0 } preferred ? preferred.Distinct().Count() : observedZoneCount;

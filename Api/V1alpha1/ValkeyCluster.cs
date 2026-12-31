@@ -25,6 +25,9 @@ namespace ValkeyCube.Api.V1alpha1;
 /// Defines the desired state of a sharded <see cref="ValkeyCluster"/> (Valkey 9.2+).
 /// </summary>
 [KubebuilderXValidation(
+    Rule = "!has(self.shardAutoscaling) || (self.shardAutoscaling.maxShards > 0 && self.readersPerShard <= 2048 / self.shardAutoscaling.maxShards - 1 - self.replicasPerShard)",
+    Message = "maxShards * (1 + replicasPerShard + readersPerShard) must not exceed 2048")]
+[KubebuilderXValidation(
     Rule = "self.shards > 0 && self.readersPerShard <= 2048 / self.shards - 1 - self.replicasPerShard",
     Message = "shards * (1 + replicasPerShard + readersPerShard) must not exceed 2048")]
 [KubebuilderXValidation(
@@ -128,7 +131,7 @@ public sealed partial class ValkeyClusterStatus
     public long? ObservedGeneration { get; set; }
 
     [JsonPropertyName("phase")]
-    [KubebuilderValidation(EnumValues = ["Pending", "Bootstrapping", "Ready", "Progressing", "Degraded", "Paused", "RecoveryRequired", "Terminating"])]
+    [KubebuilderValidation(EnumValues = ["Bootstrapping", "Ready", "Progressing", "Degraded", "Paused", "RecoveryRequired", "Terminating"])]
     public string? Phase { get; set; }
 
     [JsonPropertyName("currentShards")]

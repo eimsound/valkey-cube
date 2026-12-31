@@ -162,7 +162,11 @@ public sealed partial class ValkeyUserReconciler(IKubeClient client, Scheme sche
         if (outcome.Reason == "AclApplied") status.AppliedRevision = selection.Revision(target.Uid, app!);
         return await Publish(outcome.Reason, outcome.Delay, outcome.Degraded);
 
-        async Task<bool> HasDataPodsAsync() => (await reader.ListAsync<V1Pod>(new() { Namespace = ns }, ct)).Any(p =>
+        async Task<bool> HasDataPodsAsync() => (await reader.ListAsync<V1Pod>(new()
+        {
+            Namespace = ns,
+            LabelSelectorObject = new() { MatchLabels = new Dictionary<string, string> { [WorkloadLabels.TargetUid] = target.Uid } }
+        }, ct)).Any(p =>
         {
             if (PeripheralTarget.Label(p, WorkloadLabels.TargetUid) != target.Uid) return false;
             var tier = PeripheralTarget.Label(p, WorkloadLabels.Tier);

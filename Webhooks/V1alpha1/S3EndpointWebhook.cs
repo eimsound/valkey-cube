@@ -9,9 +9,12 @@ public abstract class S3EndpointWebhook<T, TSpec> : ICustomValidator<T>
 {
     protected abstract string? InvalidEndpointField(TSpec spec);
 
+    protected virtual void ValidateSpec(TSpec spec) { }
+
     private void Validate(T obj)
     {
         ArgumentNullException.ThrowIfNull(obj);
+        ValidateSpec(obj.Spec);
         if (InvalidEndpointField(obj.Spec) is { } field)
             throw new InvalidOperationException(
                 $"{field} must be an absolute HTTP or HTTPS URL without userinfo, query or fragment.");

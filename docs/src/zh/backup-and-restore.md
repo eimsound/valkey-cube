@@ -32,7 +32,6 @@ metadata:
 spec:
   targetRef: {kind: ValkeyCluster, name: prod-cluster}
   method: Rdb
-  consistencyClass: PerShardPointInTime
   allowPrimaryFallback: false
   destination:
     s3:
@@ -69,7 +68,7 @@ kubectl apply -f config/samples/valkey_v1alpha1_valkeyscheduledbackup.yaml
 kubectl get vksb prod-cluster-nightly -o yaml
 ```
 
-`spec.schedule` 使用五段式 cron 表达式，例如 `"0 2 * * *"`。`timezone` 默认为 `UTC`。`concurrencyPolicy` 只接受 `Forbid`，禁止重叠运行。默认的 `missedRunPolicy: Skip` 跳过已迟到至少 1 分钟的任务。`RunOnce` 只补执行最近一次错过的任务。设置 `suspend: true` 可暂停创建新任务。
+`spec.schedule` 使用五段式 cron 表达式，例如 `"0 2 * * *"`。`timezone` 默认为 `UTC`。计划备份禁止重叠运行。默认的 `missedRunPolicy: Skip` 跳过已迟到至少 1 分钟的任务。`RunOnce` 只补执行最近一次错过的任务。设置 `suspend: true` 可暂停创建新任务。
 
 管理器镜像已包含 IANA 时区数据。将 `spec.timezone` 设为 `Asia/Shanghai` 等时区名即可按当地时间运行。若出现 `Degraded=True`，请根据原因修改对应字段。`InvalidSchedule` 表示 `spec.schedule` 无效，`UnknownTimezone` 表示无法加载 `spec.timezone`。Warning 事件会指出出错的字段，修复后才会恢复调度。
 
@@ -102,7 +101,6 @@ metadata:
 spec:
   targetRef: {kind: ValkeyCluster, name: prod-cluster-restored}
   backupName: prod-cluster-backup-01
-  mode: BootstrapNewCluster
 ```
 
 恢复请求的 `spec` 创建后不能修改。指定 `backupName` 引用成功的 RDB 备份，或设置 `externalSource.s3` 和 `externalSource.manifestKey` 引用外部备份，两种方式只能选一种。外部清单键可写为 `prod-cluster/backup-id/backup-manifest.json`，建议在 `spec.expectedManifestSha256` 中填写已保存的 64 位小写十六进制摘要。通过 `spec.spool` 设置每个恢复 Pod 的暂存容量。
@@ -133,10 +131,9 @@ metadata:
 spec:
   targetRef: {kind: ValkeyCluster, name: prod-cluster}
   method: VolumeSnapshot
-  consistencyClass: CrashConsistentVolume
   destination:
     volumeSnapshot:
       volumeSnapshotClassName: csi-snapshots
 ```
 
-Operator 为每个选中的 PVC 创建 `snapshot.storage.k8s.io/v1` 的 `VolumeSnapshot`，等待所有快照报告 `status.readyToUse: true`。尽管资源定义中有 `exportCloneToS3` 字段，控制器目前不会将克隆卷导出到 S3。请按 CSI 驱动的流程恢复卷。`ValkeyRestore` 需要 RDB 清单。
+Operator 为每个选中的 PVC 创建 `snapshot.storage.k8s.io/v1` 的 `VolumeSnapshot`，等待所有快照报告 `status.readyToUse: true`。快照无法恢复未持久化到卷的数据。请按 CSI 驱动的流程恢复卷。`ValkeyRestore` 需要 RDB 清单。

@@ -57,12 +57,6 @@ spec:
                 - Retain
                 - Delete
                 type: string
-              consistencyClass:
-                default: PerShardPointInTime
-                enum:
-                - PerShardPointInTime
-                - CrashConsistentVolume
-                type: string
               destination:
                 description: Combined destination settings for ValkeyBackup.
                 properties:
@@ -120,38 +114,14 @@ spec:
                   volumeSnapshot:
                     description: Physical CSI VolumeSnapshot backup settings (P03).
                     properties:
-                      exportCloneToS3:
-                        description: Optional S3 export performed from an isolated clone of the snapshot.
-                        properties:
-                          bucket:
-                            maxLength: 255
-                            minLength: 3
-                            type: string
-                          credentialsSecretName:
-                            maxLength: 253
-                            type: string
-                          endpoint:
-                            maxLength: 512
-                            type: string
-                          forcePathStyle:
-                            default: false
-                            type: boolean
-                          prefix:
-                            maxLength: 512
-                            type: string
-                          region:
-                            default: us-east-1
-                            maxLength: 64
-                            minLength: 1
-                            type: string
-                        required:
-                        - bucket
-                        type: object
                       volumeSnapshotClassName:
                         maxLength: 253
                         type: string
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: s3 and volumeSnapshot are mutually exclusive
+                  rule: '!has(self.s3) || !has(self.volumeSnapshot)'
               method:
                 default: Rdb
                 enum:
@@ -177,6 +147,7 @@ spec:
                 type: object
               ttlSeconds:
                 format: int64
+                maximum: 315360000
                 minimum: 3600
                 type: integer
             required:

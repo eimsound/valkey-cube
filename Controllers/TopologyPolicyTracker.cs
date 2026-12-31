@@ -102,7 +102,7 @@ internal sealed class TopologyPolicyTracker
                 if (cluster.Health == TopologyHealthVerdict.Healthy && MemoryPercent(snapshot) is decimal percent)
                 {
                     // DP4 only collects memory. CPU contributes no scale-out signal.
-                    Append(utilization, new(now, percent, CpuPercent: null));
+                    Append(utilization, new(now, percent));
                 }
                 else utilization.Clear();
             }

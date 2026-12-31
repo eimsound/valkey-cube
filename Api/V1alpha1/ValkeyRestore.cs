@@ -70,11 +70,6 @@ public sealed partial class ValkeyRestoreSpec
     [KubebuilderValidation(MinLength = 64, MaxLength = 64, Pattern = "^[a-f0-9]{64}$")]
     public string? ExpectedManifestSha256 { get; set; }
 
-    [JsonPropertyName("mode")]
-    [KubebuilderDefault("BootstrapNewCluster")]
-    [KubebuilderValidation(EnumValues = ["BootstrapNewCluster"])]
-    public string Mode { get; set; } = "BootstrapNewCluster";
-
     [JsonPropertyName("spool")]
     public ValkeyBackupSpoolSpec? Spool { get; set; }
 }

@@ -323,12 +323,6 @@ spec:
                     maximum: 86400
                     minimum: 300
                     type: integer
-                  cpuScaleOutPercent:
-                    default: 80
-                    format: int32
-                    maximum: 95
-                    minimum: 50
-                    type: integer
                   enabled:
                     default: false
                     type: boolean
@@ -475,6 +469,8 @@ spec:
                 type: object
             type: object
             x-kubernetes-validations:
+            - message: 'maxShards * (1 + replicasPerShard + readersPerShard) must not exceed 2048'
+              rule: '!has(self.shardAutoscaling) || (self.shardAutoscaling.maxShards > 0 && self.readersPerShard <= 2048 / self.shardAutoscaling.maxShards - 1 - self.replicasPerShard)'
             - message: 'shards * (1 + replicasPerShard + readersPerShard) must not exceed 2048'
               rule: 'self.shards > 0 && self.readersPerShard <= 2048 / self.shards - 1 - self.replicasPerShard'
             - message: bootstrap is immutable after creation
@@ -633,7 +629,6 @@ spec:
                     - Preparing
                     - Dispatched
                     - Verifying
-                    - CoolingDown
                     - Succeeded
                     - Failed
                     - Blocked
@@ -676,7 +671,6 @@ spec:
                 type: object
               phase:
                 enum:
-                - Pending
                 - Bootstrapping
                 - Ready
                 - Progressing
@@ -765,7 +759,6 @@ spec:
                       - Preparing
                       - Dispatched
                       - Verifying
-                      - CoolingDown
                       - Succeeded
                       - Failed
                       - Blocked

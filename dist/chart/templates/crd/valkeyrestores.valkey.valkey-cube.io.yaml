@@ -97,11 +97,6 @@ spec:
                 - manifestKey
                 - s3
                 type: object
-              mode:
-                default: BootstrapNewCluster
-                enum:
-                - BootstrapNewCluster
-                type: string
               spool:
                 description: 'Spool storage settings for the 3-step Backup Job (capture -> valkey-check-rdb -> upload).'
                 properties:

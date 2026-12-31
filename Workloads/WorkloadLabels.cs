@@ -59,6 +59,9 @@ public static class WorkloadLabels
 
     internal static bool IsReserved(string key) => key.StartsWith(Prefix, StringComparison.Ordinal);
 
+    internal static bool IsManagedAppLabel(string key) =>
+        key is "app.kubernetes.io/name" or "app.kubernetes.io/instance" or "app.kubernetes.io/managed-by";
+
     public static Dictionary<string, string> Common(WorkloadTarget target, Dictionary<string, string>? extra = null)
     {
         var labels = Selector(target);

@@ -37,6 +37,16 @@ public sealed class ValkeyScheduledBackupWebhook : S3EndpointWebhook<ValkeySched
     public static void SetupWebhookWithManager(IManager mgr) =>
         Ctrl.NewWebhookManagedBy<ValkeyScheduledBackup>(mgr).WithValidator(new ValkeyScheduledBackupWebhook()).Complete();
 
+    protected override void ValidateSpec(ValkeyScheduledBackupSpec spec)
+    {
+        try { _ = new Controllers.CronSchedule(spec.Schedule, spec.Timezone); }
+        catch (Exception e) when (e is FormatException or TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException)
+        {
+            throw new InvalidOperationException("Invalid schedule or timezone.", e);
+        }
+        ValkeyAdmissionRules.ValidateDestination(spec.Template.Destination);
+    }
+
     protected override string? InvalidEndpointField(ValkeyScheduledBackupSpec spec) =>
         spec.Template.Destination.InvalidEndpointField() is { } field ? $"spec.template.destination.{field}" : null;
 }

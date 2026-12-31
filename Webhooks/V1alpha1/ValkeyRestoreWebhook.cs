@@ -38,6 +38,11 @@ public sealed class ValkeyRestoreWebhook : S3EndpointWebhook<ValkeyRestore, Valk
     public static void SetupWebhookWithManager(IManager mgr) =>
         Ctrl.NewWebhookManagedBy<ValkeyRestore>(mgr).WithValidator(new ValkeyRestoreWebhook()).Complete();
 
+    protected override void ValidateSpec(ValkeyRestoreSpec spec)
+    {
+        ValkeyAdmissionRules.ValidateSpool(spec.Spool);
+    }
+
     protected override string? InvalidEndpointField(ValkeyRestoreSpec spec) =>
         S3Validation.TryEndpoint(spec.ExternalSource?.S3.Endpoint, out _) ? null : "spec.externalSource.s3.endpoint";
 }

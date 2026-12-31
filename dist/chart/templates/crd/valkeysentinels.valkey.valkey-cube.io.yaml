@@ -679,7 +679,6 @@ spec:
                     - Preparing
                     - Dispatched
                     - Verifying
-                    - CoolingDown
                     - Succeeded
                     - Failed
                     - Blocked
@@ -722,7 +721,6 @@ spec:
                 type: object
               phase:
                 enum:
-                - Pending
                 - Bootstrapping
                 - Ready
                 - Progressing
@@ -789,7 +787,6 @@ spec:
                       - Preparing
                       - Dispatched
                       - Verifying
-                      - CoolingDown
                       - Succeeded
                       - Failed
                       - Blocked

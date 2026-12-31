@@ -19,9 +19,7 @@ namespace ValkeyCube.Api.V1alpha1;
 public enum ValkeyConfigMergeKind
 {
     DynamicScalar,
-    StaticScalar,
-    AdditiveWithReset,
-    ForbiddenRuntimeState
+    StaticScalar
 }
 
 public sealed record ValkeyConfigDirectiveRule(

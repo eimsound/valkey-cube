@@ -38,7 +38,7 @@ internal sealed class TopologyHealth
             return BootstrapState.Inactive;
         return phase switch
         {
-            null or "Pending" => BootstrapState.Pending,
+            null => BootstrapState.Pending,
             "Bootstrapping" => BootstrapState.Started,
             "Degraded" when marker?.Reason == AwaitingInitialObservation => BootstrapState.Pending,
             "Paused" or "Degraded" when marker != null => BootstrapState.Started,
