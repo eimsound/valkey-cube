@@ -29,7 +29,8 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
     internal ObservedArtifacts Snapshot => new(acl?.Metadata.ResourceVersion, tls?.Metadata.ResourceVersion,
         Leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
             : new Observation<CertificateIdentity>.Known(new(Leaf.SerialNumber, Leaf.Sha256Fingerprint)),
-        users, issues.ToArray().AsReadOnly()) { DataConfigDrifted = dataConfigDrifted };
+        users, issues.ToArray().AsReadOnly())
+    { DataConfigDrifted = dataConfigDrifted };
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
     {
