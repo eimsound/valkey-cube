@@ -20,37 +20,16 @@ internal sealed partial class TopologyReconciler<T>
     private static TopologyHealthVerdict Health(ExecutionSnapshot snapshot) =>
         snapshot.Cluster?.Health ?? snapshot.Sentinel!.Health;
 
-    private static bool Initial(T resource)
-    {
-        var cs = (resource as ValkeyCluster)?.Status;
-        var ss = (resource as ValkeySentinel)?.Status;
-        return (cs?.CompletedRestoreUid ?? ss?.CompletedRestoreUid) == null &&
-            (TopologyHealth.InitialPhase(cs?.Phase ?? ss?.Phase) ||
-            (cs?.Conditions ?? ss?.Conditions)?.Any(c => c.Type == "Bootstrapping" && c.Status == "True") == true);
-    }
+    private static bool Initial(T resource) => resource is ValkeyCluster cluster
+        ? TopologyHealth.Initial(cluster.Status)
+        : TopologyHealth.Initial(((ValkeySentinel)(object)resource).Status);
 
     private async Task<ExecutionSnapshot> ObserveAsync(T resource, CancellationToken ct)
     {
-        // DP4 treats Paused/Degraded as previously initialized. Preserve the initial
-        // bootstrap evidence across those phases without changing the execution root.
         if (resource is ValkeyCluster cluster)
-        {
-            var view = cluster;
-            if (Initial(resource) && !TopologyHealth.InitialPhase(cluster.Status?.Phase))
-            {
-                view = cluster.DeepCopy();
-                view.Status!.Phase = "Bootstrapping";
-            }
-            return new(cluster, await new ClusterObserver(reader, probe).ObserveAsync(view, ct));
-        }
+            return new(cluster, await new ClusterObserver(reader, probe).ObserveAsync(cluster, ct));
         var sentinel = (ValkeySentinel)(object)resource;
-        var input = sentinel;
-        if (Initial(resource) && !TopologyHealth.InitialPhase(sentinel.Status?.Phase))
-        {
-            input = sentinel.DeepCopy();
-            input.Status!.Phase = "Bootstrapping";
-        }
-        return new(sentinel, await new SentinelObserver(reader, probe).ObserveAsync(input, ct));
+        return new(sentinel, await new SentinelObserver(reader, probe).ObserveAsync(sentinel, ct));
     }
 
     private static bool Present(ObservedMember member) => member.PodPresence == ObjectPresence.Present && !member.PodTerminating;
@@ -111,6 +90,64 @@ internal sealed partial class TopologyReconciler<T>
         return records.OrderBy(m => m.Name, StringComparer.Ordinal).Select(Apply).ToList();
     }
 
+    private List<ConditionApplyConfiguration> Conditions(V1ObjectMeta meta, List<V1Condition> previous,
+        string phase, string reason, string message, List<string> warnings, bool initial)
+    {
+        var now = Now.UtcDateTime;
+        ConditionApplyConfiguration Condition(string type, bool value, string why, string detail)
+        {
+            string status = value ? "True" : "False";
+            var old = previous.FirstOrDefault(c => c.Type == type);
+            return new()
+            {
+                Type = type,
+                Status = status,
+                ObservedGeneration = meta.Generation,
+                Reason = why,
+                Message = detail,
+                LastTransitionTime = old?.Status == status ? old.LastTransitionTime : now
+            };
+        }
+
+        bool failure = phase is "Degraded" or "RecoveryRequired";
+        var readiness = phase switch
+        {
+            "Bootstrapping" => "Waiting for initial setup to finish",
+            "Progressing" => "Waiting for the desired topology to converge",
+            "Paused" => "Reconciliation is paused for maintenance",
+            _ => $"Topology is not ready. {message}"
+        };
+        var warning = string.Join(", ", warnings);
+        return [
+            phase == "Ready"
+                ? Condition("Ready", true, reason, message)
+                : Condition("Ready", false, "NotReady", readiness),
+            phase switch
+            {
+                "Progressing" or "Bootstrapping" => Condition("Progressing", true, reason, message),
+                "Ready" => Condition("Progressing", false, "Converged", "No topology changes are pending"),
+                _ => Condition("Progressing", false, "NotProgressing", "Topology reconciliation is not progressing")
+            },
+            phase == "Paused"
+                ? Condition("Paused", true, reason, message)
+                : Condition("Paused", false, "NotPaused", "Maintenance is not paused"),
+            failure
+                ? Condition("Degraded", true, reason, warnings.Count == 0 ? message : $"{message}. {warning}")
+                : warnings.Count > 0
+                    ? Condition("Degraded", true, warnings[0], warning)
+                    : Condition("Degraded", false, "NoDegradation", "No degradation reported"),
+            phase switch
+            {
+                "Bootstrapping" => Condition("Bootstrapping", true, "Initializing", $"Initial setup is in progress. {message}"),
+                "Paused" when initial => Condition("Bootstrapping", true, "BootstrapPaused", "Initial topology setup is paused"),
+                "Degraded" when initial => Condition("Bootstrapping", true, "BootstrapBlocked", $"Initial setup is blocked. {message}"),
+                "Ready" or "Progressing" or "Paused" or "Degraded" =>
+                    Condition("Bootstrapping", false, "BootstrapComplete", "Initial topology setup is complete"),
+                _ => Condition("Bootstrapping", false, "NotBootstrapping", "Initial topology setup is inactive")
+            }
+        ];
+    }
+
     private async Task PublishAsync(T resource, ExecutionSnapshot? snapshot, string phase, string reason, string message,
         List<string> warnings, TransitionPlan? plan, bool active, CancellationToken ct)
     {
@@ -118,28 +155,13 @@ internal sealed partial class TopologyReconciler<T>
         var cs = (resource as ValkeyCluster)?.Status;
         var ss = (resource as ValkeySentinel)?.Status;
         var meta = resource.Metadata;
-        var oldConditions = cs?.Conditions ?? ss?.Conditions ?? [];
-        ConditionApplyConfiguration Condition(string type, bool value)
-        {
-            string status = value ? "True" : "False";
-            var old = oldConditions.FirstOrDefault(c => c.Type == type);
-            bool warning = type == "Degraded" && warnings.Count > 0;
-            return new()
-            {
-                Type = type,
-                Status = status,
-                ObservedGeneration = meta.Generation,
-                Reason = warning ? warnings[0] : reason,
-                Message = warning ? string.Join(", ", warnings) : message,
-                LastTransitionTime = old?.Status == status ? old.LastTransitionTime : Now.UtcDateTime
-            };
-        }
-
-        List<ConditionApplyConfiguration> conditions = [
-            Condition("Ready", phase == "Ready"), Condition("Progressing", phase is "Progressing" or "Bootstrapping"),
-            Condition("Paused", phase == "Paused"), Condition("Degraded", phase is "Degraded" or "RecoveryRequired" || warnings.Count > 0),
-            Condition("Bootstrapping", phase == "Bootstrapping" || phase is "Paused" or "Degraded" && Initial(resource))
-        ];
+        // Full slot coverage or primary consensus can precede Ready (for example,
+        // when a placement check fails). Use this observation on the first such pass.
+        bool initial = snapshot?.Cluster is { AssignedSlotCount: > 0 } cluster
+            ? TopologyHealth.ResumingSlotAssignment(cs, cluster)
+            : Initial(resource) && snapshot?.Sentinel?.ConsensusPrimaryMember is not Observation<string>.Known;
+        if (phase == "Bootstrapping" && !initial) phase = "Progressing";
+        var conditions = Conditions(meta, cs?.Conditions ?? ss?.Conditions ?? [], phase, reason, message, warnings, initial);
         var members = Records(snapshot, plan, cs?.Members ?? ss?.Members ?? []);
         var inventory = snapshot?.Members.Values.ToArray() ?? [];
         var known = inventory.Concat(snapshot?.Cluster?.RetainedPvcs ?? snapshot?.Sentinel?.RetainedPvcs ?? []).ToArray();

@@ -48,8 +48,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
     private int nextMember = cs?.NextMemberId ?? ss?.NextMemberId ?? 0;
     private int[] shards = [];
     private string[] zones = [];
-    private bool Bootstrap => health == TopologyHealthVerdict.Unbootstrapped || restoreName != null ||
-        (cs?.Phase ?? ss?.Phase) == "Bootstrapping";
+    private bool Bootstrap => restoreName != null ||
+        health == TopologyHealthVerdict.Unbootstrapped && (ct != null ? TopologyHealth.Initial(cs) : TopologyHealth.Initial(ss)) ||
+        ct != null && TopologyHealth.ResumingSlotAssignment(cs, ct);
     private bool Barrier => policy.ActiveBackupBarrierUid != null ||
         policy.ActiveRestoreBarrierUid is { } uid && (restoreName == null || policy.ColdRestore?.RestoreUid != uid);
     private long? Epoch => (ct?.MaxClusterEpoch as Observation<long>.Known)?.Value;
@@ -180,7 +181,9 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             if (Bootstrap) Labels(afterAttachment: true);
             return Emit(kind);
         }
-        if (Bootstrap)
+        // Check voter health on the first consensus pass without overriding
+        // the elected primary during membership selection.
+        if (Bootstrap || ss?.Phase == "Bootstrapping" && TopologyHealth.Initial(ss))
         {
             Labels();
             if (steps.Count > 0) return Emit(kind);

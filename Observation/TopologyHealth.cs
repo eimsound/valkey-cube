@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using k8s.Models;
 using ValkeyCube.Api.V1alpha1;
 using ValkeyCube.Workloads;
 
@@ -23,7 +24,34 @@ internal sealed class TopologyHealth
         return reasons.Count > 0 ? TopologyHealthVerdict.Degraded : TopologyHealthVerdict.Healthy;
     }
 
-    internal static bool InitialPhase(string? phase) => phase is null or "Pending" or "Bootstrapping";
+    // A pause or failure can interrupt first setup. Only carry the marker across
+    // those phases, and never let it override evidence of an initialized topology.
+    private static bool InitialPhase(string? phase, List<V1Condition>? conditions, bool requireMarker = false)
+    {
+        var marker = conditions?.FirstOrDefault(c => c.Type == "Bootstrapping");
+        return phase switch
+        {
+            "Paused" or "Degraded" => marker?.Status == "True",
+            null or "Pending" or "Bootstrapping" => marker == null ? !requireMarker : marker.Status == "True",
+            _ => false
+        };
+    }
+
+    internal static bool Initial(ValkeyClusterStatus? status) =>
+        status?.CompletedRestoreUid == null && status?.ReadyShards is not > 0 &&
+        (status?.Phase != null || status?.CurrentShards is not > 0) &&
+        InitialPhase(status?.Phase, status?.Conditions);
+
+    // A gap alone is not evidence that we started assigning these slots.
+    internal static bool ResumingSlotAssignment(ValkeyClusterStatus? status, ObservedClusterTopology observed) =>
+        observed.AssignedSlotCount is > 0 and < 16384 &&
+        status?.Phase is "Bootstrapping" or "Paused" or "Degraded" && Initial(status);
+
+    // Pod readiness can precede the first consensus. Without an explicit
+    // marker, keep treating previously ready voters as established.
+    internal static bool Initial(ValkeySentinelStatus? status) =>
+        status?.CompletedRestoreUid == null && status?.CurrentPrimary == null &&
+        InitialPhase(status?.Phase, status?.Conditions, requireMarker: status?.ReadySentinels > 0);
 
     // Shard IDs are monotonic identities, independent of the current number of shards.
     internal static int[] ActiveShardIds(IEnumerable<ObservedMember> core, IReadOnlyList<ValkeyMemberRecord> records,
@@ -53,6 +81,7 @@ internal sealed class TopologyHealth
         var ids = new HashSet<string>();
         var endpoints = new HashSet<(string, bool)>();
         var policy = target.Placement.Failback;
+        bool requireZone = target.Placement.StrictZoneQuorum || target.Placement.PreferredZones is { Count: > 0 };
         foreach (var member in pass.Inventory.Members)
         {
             var name = member.Name;
@@ -60,7 +89,7 @@ internal sealed class TopologyHealth
             if (member.PodPresence == ObjectPresence.Conflicting || member.PvcPresence == ObjectPresence.Conflicting)
                 Unknown($"{name} object identity conflict");
             if (!member.PodReady || member.PodTerminating || !member.PvcBound) Degrade($"{name} Pod or storage unavailable");
-            if (member.Zone is not Observation<string>.Known) Degrade($"{name} zone unknown");
+            if (requireZone && member.Zone is not Observation<string>.Known) Degrade($"{name} zone unknown");
             if (member.PodTemplateDrifted) Degrade($"{name} Pod template drift");
             if (member.Live is not { } runtime)
             {
