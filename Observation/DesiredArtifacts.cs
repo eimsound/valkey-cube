@@ -20,6 +20,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
     private V1Secret? tls;
     private string? dataAcl;
     private string? voterAcl;
+    private bool dataConfigDrifted;
     internal InternalCredentialBundle? Credentials { get; private set; }
     internal bool CanProbe => Credentials != null && (!target.Tls.Enabled || bundle != null);
     internal string? StaticHash(MemberTier tier) => hashes.GetValueOrDefault(tier);
@@ -28,7 +29,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
     internal ObservedArtifacts Snapshot => new(acl?.Metadata.ResourceVersion, tls?.Metadata.ResourceVersion,
         Leaf == null ? new Observation<CertificateIdentity>.Unknown(target.Tls.Enabled ? "Missing TLS leaf" : "TLS disabled")
             : new Observation<CertificateIdentity>.Known(new(Leaf.SerialNumber, Leaf.Sha256Fingerprint)),
-        users, issues.ToArray().AsReadOnly());
+        users, issues.ToArray().AsReadOnly()) { DataConfigDrifted = dataConfigDrifted };
 
     internal async Task ReadAsync(IReader reader, CancellationToken ct)
     {
@@ -77,9 +78,14 @@ internal sealed class DesiredArtifacts(WorkloadTarget target) : IDisposable
         {
             Credentials = InternalCredentialBundle.FromSecret(acl);
             foreach (var tier in new[] { MemberTier.Core, MemberTier.Reader })
-                hashes[tier] = (target.Cluster is { } cluster
+            {
+                var rendered = target.Cluster is { } cluster
                     ? ValkeyConfigRenderer.RenderCluster(cluster, tier, Credentials)
-                    : ValkeyConfigRenderer.RenderSentinelData(target.Sentinel!, tier, Credentials)).StaticHash;
+                    : ValkeyConfigRenderer.RenderSentinelData(target.Sentinel!, tier, Credentials);
+                hashes[tier] = rendered.StaticHash;
+                if (acl.Data.TryGetValue(PodBuilder.DataConfig(tier), out var file) &&
+                    Encoding.UTF8.GetString(file) != rendered.Text) dataConfigDrifted = true;
+            }
             if (target.Sentinel != null)
             {
                 hashes[MemberTier.Sentinel] = ValkeyConfigRenderer.RenderSentinelManaged(target.Sentinel).StaticHash;

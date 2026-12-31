@@ -65,10 +65,12 @@ public class DriftTests
                     ? new Dictionary<string, ConfigDriftEntry> { ["quorum"] = new("1", "2") }
                     : new Dictionary<string, ConfigDriftEntry> { ["timeout"] = new("1", "0"), ["maxclients"] = new("42", reset) }
             });
-        var cluster = Execute(Plan(Cluster(edit: Edit)), "ConfigSync").Single<DynamicConfigSetStep>();
+        var spec = new ValkeyClusterSpec { Config = new() { ["MAXCLIENTS"] = "10000" } };
+        var cluster = Execute(Plan(Cluster(edit: Edit), spec), "ConfigSync").Single<DynamicConfigSetStep>();
         Assert.False(cluster.RewriteConfig);
         Assert.Equal(KeyValuePair.Create("maxclients", "10000"), cluster.Directives[0]);
         var sentinel = Execute(Plan(Sentinel(edit: Edit)), "ConfigSync");
+        Assert.Equal(KeyValuePair.Create("timeout", "0"), Assert.Single(sentinel.Single<DynamicConfigSetStep>().Directives));
         Assert.True(sentinel.Single<DynamicConfigSetStep>().RewriteConfig);
         Assert.True(sentinel.Single<SentinelSetStep>().FlushConfig);
     }

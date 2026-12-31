@@ -114,6 +114,10 @@ public static class ValkeyConfigSchema
 
     public static IReadOnlyDictionary<string, ValkeyConfigDirectiveRule> AllowedSentinelDirectives => SentinelRules;
 
+    // Valkey may lower its nominal maxclients default to fit the process open-file limit.
+    internal static bool ManageDataDirective(string key, IReadOnlyDictionary<string, string> configured) =>
+        !key.Equals("maxclients", StringComparison.OrdinalIgnoreCase) || configured.ContainsKey(key);
+
     public static bool IsForbiddenDataDirective(string key) =>
         ForbiddenDataKeys.Contains(key) ||
         key.StartsWith("tls-", StringComparison.OrdinalIgnoreCase) ||

@@ -196,13 +196,30 @@ internal sealed partial class TopologyReconciler<T>(IKubeClient client, IReader 
             switch (snapshot.Plan(now, policy))
             {
                 case PlanDecision.Execute(var plan):
-                    var result = await executor.ExecuteAsync(snapshot, plan, credentials, users, ct);
+                    var (result, rejection, retry) = await executor.ExecuteWithDetailsAsync(snapshot, plan, credentials, users, ct);
+                    if (rejection is { Phase: "Failed" })
+                    {
+                        var reason = plan.OperationKind + "Failed";
+                        var message = result == ExecutionStatus.Blocked
+                            ? TransitionFailure.FromCheckpoint(plan, rejection) : rejection.Message!;
+                        if (result != ExecutionStatus.Blocked)
+                        {
+                            logger?.LogWarning(
+                                "{Kind} {Namespace}/{Name} operation {Operation} step {StepId} failed on attempt {Attempt}. " +
+                                "{Failure}. Retry in {RetrySeconds}s",
+                                Kind, request.Namespace, request.Name, plan.OperationKind, rejection.CurrentStepId,
+                                rejection.Attempt, message, Math.Ceiling(retry.TotalSeconds));
+                            recorder?.Event(resource, "Warning", reason, message);
+                            metrics?.RecordOperationExecution(Kind, plan.OperationKind, result);
+                        }
+                        return await Finish("Degraded", reason, message, retry.TotalSeconds, active: false);
+                    }
                     bool failed = result is ExecutionStatus.BlockedByDisruptionBudget or ExecutionStatus.Failed;
                     recorder?.Event(resource, failed ? "Warning" : "Normal", plan.OperationKind, $"Transition execution returned {result}");
                     metrics?.RecordOperationExecution(Kind, plan.OperationKind, result);
                     bool dispatched = result is ExecutionStatus.AwaitingObservation or ExecutionStatus.AmbiguousOutcomeAwaitingObservation;
                     if (dispatched || result == ExecutionStatus.Succeeded) tracker.Dispatched(plan, now);
-                    return await Finish(failed ? "Degraded" : progressing, plan.OperationKind, result.ToString(),
+                    return await Finish(failed ? "Degraded" : progressing, plan.OperationKind, rejection?.Message ?? result.ToString(),
                         dispatched ? 2 : result is ExecutionStatus.Succeeded or ExecutionStatus.PreconditionFailed ? 1 : 5,
                         dispatched || result == ExecutionStatus.Succeeded ? plan : null,
                         dispatched || result == ExecutionStatus.BlockedByDisruptionBudget ||
