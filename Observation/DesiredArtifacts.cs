@@ -86,7 +86,7 @@ internal sealed class DesiredArtifacts(WorkloadTarget target, string clusterDoma
                     ? ValkeyConfigRenderer.RenderCluster(cluster, tier, Credentials)
                     : ValkeyConfigRenderer.RenderSentinelData(target.Sentinel!, tier, Credentials);
                 hashes[tier] = rendered.StaticHash;
-                if (acl.Data.TryGetValue(PodBuilder.DataConfig(tier), out var file) &&
+                if (!acl.Data.TryGetValue(PodBuilder.DataConfig(tier), out var file) ||
                     Encoding.UTF8.GetString(file) != rendered.Text) dataConfigDrifted = true;
             }
             if (target.Sentinel != null)
