@@ -87,8 +87,16 @@ jobs:
       - run: make lint
       - run: make test
 
-  images:
+  e2e:
     needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-e2e.yml
+    with:
+      revision: ${{ needs.verify.outputs.revision }}
+
+  images:
+    needs: [verify, e2e]
     runs-on: ${{ matrix.runner.os }}
     timeout-minutes: 30
     permissions:
