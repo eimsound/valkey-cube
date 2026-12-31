@@ -47,18 +47,23 @@ internal sealed partial class TopologyReconciler<T>
             });
         }
 
+        void SetStatus(string reason, string message, bool progressing)
+        {
+            status.Phase = progressing ? "Progressing" : "RecoveryRequired";
+            status.ReadyShards = 0;
+            Condition("Ready", false, reason, message);
+            Condition("ReadServiceAvailable", false, reason, message);
+            Condition("RecoveryRequired", !progressing, reason, message);
+            Condition("Progressing", progressing, reason, message);
+        }
+
         async Task<ReconcileResult> Report(string reason, string detail, bool halt = false, bool changed = false)
         {
             var message = $"{detail} {Safety}";
             if (halt && state != null) state.Failure = detail;
             if (!changed && status.Phase == "RecoveryRequired" && status.Conditions?.Any(c =>
                 c.Type == "RecoveryRequired" && c.Reason == reason && c.Message == message) == true) return After(5);
-            status.Phase = "RecoveryRequired";
-            status.ReadyShards = 0;
-            Condition("Ready", false, reason, message);
-            Condition("ReadServiceAvailable", false, reason, message);
-            Condition("RecoveryRequired", true, reason, message);
-            Condition("Progressing", false, reason, message);
+            SetStatus(reason, message, progressing: false);
             var result = await Save();
             recorder?.Event(root, "Warning", reason, message);
             return result;
@@ -150,6 +155,7 @@ internal sealed partial class TopologyReconciler<T>
                 RequestUid = state.ConsumedId,
                 StartedAt = now
             };
+            SetStatus("ColdRestartInProgress", "Restarting core Pods in isolation until cluster convergence is verified.", progressing: true);
             return await Save();
         }
         var batch = state!;

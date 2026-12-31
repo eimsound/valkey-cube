@@ -97,13 +97,24 @@ public sealed class ColdRestartTests
         Assert.NotEqual(old, Token(root));
         Assert.Empty(await f.Client.ListAsync<V1Pod>());
         var id = root.Status!.ColdRestart!.Challenge;
-        root.Metadata.Annotations[Key] = Token(root);
+        var token = Token(root);
+        root.Metadata.Annotations[Key] = token;
         await f.Client.UpdateAsync(root);
         await f.Turn();
         root = await f.Cluster();
         Assert.Equal("ColdRestart", root.Status!.Operation!.Kind);
         Assert.Equal(id, root.Status.ColdRestart!.ConsumedId);
         Assert.Null(root.Status.ColdRestart.Challenge);
+        Assert.Equal("Progressing", root.Status.Phase);
+        Assert.Equal(0, root.Status.ReadyShards);
+        var conditions = root.Status.Conditions!.ToDictionary(c => c.Type);
+        Assert.Equal("False", conditions["Ready"].Status);
+        Assert.Equal("False", conditions["ReadServiceAvailable"].Status);
+        Assert.Equal("False", conditions["RecoveryRequired"].Status);
+        Assert.Equal("True", conditions["Progressing"].Status);
+        Assert.Equal("ColdRestartInProgress", conditions["Progressing"].Reason);
+        Assert.Contains("isolation", conditions["Progressing"].Message);
+        Assert.DoesNotContain(conditions.Values, c => c.Reason == "AllCorePodsMissing" || c.Message.Contains(token));
         Assert.Empty(await f.Client.ListAsync<V1Pod>());
         for (int count = 1; count <= 6; count++)
         {

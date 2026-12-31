@@ -20,7 +20,8 @@ public sealed class DockerClusterEndToEndTests
     {
         await using var f = new DockerRuntime(true);
         var root = await f.Cluster();
-        (root.Spec!.Config ??= new())["cluster-node-timeout"] = "120000";
+        // Give all six isolated Pods time to start before Valkey can promote a replica.
+        (root.Spec!.Config ??= new())["cluster-node-timeout"] = "60000";
         await f.Client.UpdateAsync(root);
         await f.Until(async () => (await f.Cluster()).Status is { Phase: "Ready", ColdBaseline.Nodes.Count: 6 });
         var before = await CheckCluster(f, 3);
@@ -37,6 +38,7 @@ public sealed class DockerClusterEndToEndTests
         (root.Metadata.Annotations ??= new Dictionary<string, string>())["valkey-cube.io/cold-restart-cluster"] =
             $"{root.Metadata.Uid}/{state.Fingerprint}/{state.Challenge}/{state.ExpiresAt:O}";
         await f.Client.UpdateAsync(root);
+        // Even after MEET succeeds, gossip can take several node timeouts to update every peer's view.
         await f.Until(async () =>
         {
             var status = (await f.Cluster()).Status!;
@@ -44,7 +46,7 @@ public sealed class DockerClusterEndToEndTests
             if (status.Operation?.Kind == "ColdRestart" && status.Operation.Phase != "Succeeded")
                 Assert.All(await f.Pods(), pod => Assert.Equal("false", pod.Metadata.Labels[WorkloadLabels.Serving]));
             return status.Phase == "Ready";
-        }, seconds: 100);
+        }, seconds: 240);
         var after = await CheckCluster(f, 3);
         Assert.Empty(originalIps.Intersect((await f.Pods()).Select(p => p.Status.PodIP)));
         await CheckData(after, password);
