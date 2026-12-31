@@ -1,0 +1,213 @@
+using ControllerRuntime.Client;
+using k8s.Models;
+using Xunit;
+
+namespace ValkeyCube.Tests.Controllers;
+
+// The fixture's process-wide meters share target labels with the reconciler tests.
+[CollectionDefinition("Topology status", DisableParallelization = true)]
+public sealed class TopologyStatusCollection;
+
+[Collection("Topology status")]
+public sealed class TopologyStatusTests
+{
+    private static async Task<List<V1Condition>> Conditions(TopologyFixture f) =>
+        f.Target.Cluster != null ? (await f.Cluster()).Status!.Conditions! : (await f.Sentinel()).Status!.Conditions!;
+
+    private static V1Condition Check(List<V1Condition> conditions, string type, string status)
+    {
+        var condition = Assert.Single(conditions, c => c.Type == type);
+        Assert.Equal(status, condition.Status);
+        return condition;
+    }
+
+    private static async Task RemoveZones(TopologyFixture f)
+    {
+        foreach (var node in await f.Client.ListAsync<V1Node>())
+        {
+            node.Metadata.Labels.Remove(f.Target.Placement.TopologyKey);
+            await f.Client.UpdateAsync(node);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OptionalZonesAllowReadyWithoutNodeLabels(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        if (cluster)
+        {
+            var root = await f.Cluster();
+            root.Spec!.Placement.StrictZoneQuorum = false;
+            await f.Client.UpdateAsync(root);
+        }
+        else
+        {
+            var root = await f.Sentinel();
+            root.Spec!.Placement.StrictZoneQuorum = false;
+            root.Spec.Placement.PreferredZones = [];
+            await f.Client.UpdateAsync(root);
+        }
+        await RemoveZones(f);
+        await f.Bootstrap();
+        var conditions = await Conditions(f);
+        Check(conditions, "Ready", "True");
+        Check(conditions, "Progressing", "False");
+        Check(conditions, "Paused", "False");
+        Check(conditions, "Degraded", "False");
+        Check(conditions, "Bootstrapping", "False");
+        Assert.Equal(5, conditions.Select(c => c.Reason).Distinct().Count());
+        Assert.Equal(5, conditions.Select(c => c.Message).Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InitializedButDegradedClearsBootstrapAndKeepsFailureAlongsideWarnings(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        if (cluster)
+        {
+            var root = await f.Cluster();
+            root.Spec!.Placement.StrictZoneQuorum = false;
+            root.Spec.Placement.PreferredZones = ["zone0", "zone1", "zone2"];
+            root.Spec.Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } };
+            await f.Client.UpdateAsync(root);
+        }
+        else
+        {
+            var root = await f.Sentinel();
+            root.Spec!.Metrics = new() { Enabled = true, ServiceMonitor = new() { Enabled = true } };
+            await f.Client.UpdateAsync(root);
+        }
+
+        await f.Start();
+        var initial = await Conditions(f);
+        Check(initial, "Bootstrapping", "True");
+        Check(initial, "Progressing", "True");
+        Assert.Equal("ServiceMonitorUnavailable", Check(initial, "Degraded", "True").Reason);
+        await f.ReadyPods();
+        await f.Turn();
+        if (!cluster) await f.ReadyPods();
+        await RemoveZones(f);
+        f.Clock.Advance(10);
+        await f.Turn();
+        var degraded = await Conditions(f);
+        Assert.Contains("zone unknown", Check(degraded, "Ready", "False").Message);
+        Check(degraded, "Progressing", "False");
+        Check(degraded, "Paused", "False");
+        var failure = Check(degraded, "Degraded", "True");
+        Assert.Contains("zone unknown", failure.Message);
+        Assert.Contains("ServiceMonitorUnavailable", failure.Message);
+        Assert.Equal("Degraded", failure.Reason);
+        Check(degraded, "Bootstrapping", "False");
+        foreach (var condition in degraded)
+        {
+            var previous = initial.Single(c => c.Type == condition.Type);
+            Assert.Equal(previous.Status == condition.Status ? previous.LastTransitionTime : f.Clock.GetUtcNow().UtcDateTime,
+                condition.LastTransitionTime);
+        }
+        f.Clock.Advance(10);
+        await f.Turn();
+        Check(await Conditions(f), "Bootstrapping", "False");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CredentialFailureBeforeInitializationCanResumeBootstrap(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        var foreign = new V1Secret { Metadata = new() { Name = f.Target.Names.Acl, NamespaceProperty = "ns" } };
+        await f.Client.CreateAsync(foreign);
+        await f.Start();
+        var blocked = await Conditions(f);
+        Check(blocked, "Bootstrapping", "True");
+        Check(blocked, "Progressing", "False");
+        var failure = Check(blocked, "Degraded", "True");
+        Assert.Equal("ForeignAclSecret", failure.Reason);
+        Assert.Contains("belongs to another target", failure.Message);
+        Assert.NotEqual(failure.Message, Check(blocked, "Paused", "False").Message);
+        await f.Client.DeleteAsync(foreign);
+        f.Clock.Advance(10);
+        await f.Turn();
+        var resumed = await Conditions(f);
+        Check(resumed, "Progressing", "True");
+        Assert.Equal(Check(blocked, "Bootstrapping", "True").LastTransitionTime,
+            Check(resumed, "Bootstrapping", "True").LastTransitionTime);
+        Assert.NotEmpty(await f.Client.ListAsync<V1Pod>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PausingAfterProvisioningRetainsBootstrapUntilInitialized(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        async Task Pause(bool paused)
+        {
+            if (cluster)
+            {
+                var root = await f.Cluster();
+                root.Spec!.Maintenance.Paused = paused;
+                await f.Client.UpdateAsync(root);
+            }
+            else
+            {
+                var root = await f.Sentinel();
+                root.Spec!.Maintenance.Paused = paused;
+                await f.Client.UpdateAsync(root);
+            }
+            await f.Turn();
+        }
+
+        await f.Start();
+        await f.ReadyPods();
+        await Pause(true);
+        var paused = await Conditions(f);
+        Assert.Equal("MaintenancePaused", Check(paused, "Paused", "True").Reason);
+        Check(paused, "Bootstrapping", "True");
+        Check(paused, "Progressing", "False");
+        Assert.Empty(f.Wire.Sent);
+        await Pause(false);
+        if (!cluster) await f.ReadyPods();
+        await f.Turn();
+        var ready = await Conditions(f);
+        Check(ready, "Ready", "True");
+        Check(ready, "Bootstrapping", "False");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StaleBootstrapCannotReopenAfterLossOfProbes(bool cluster)
+    {
+        using var f = new TopologyFixture(cluster);
+        await f.Bootstrap();
+        if (cluster)
+        {
+            var root = await f.Cluster();
+            root.Status!.Phase = "Degraded";
+            root.Status.Conditions!.Single(c => c.Type == "Bootstrapping").Status = "True";
+            await f.Client.Status().UpdateAsync(root);
+        }
+        else
+        {
+            var root = await f.Sentinel();
+            root.Status!.Phase = "Degraded";
+            root.Status.Conditions!.Single(c => c.Type == "Bootstrapping").Status = "True";
+            await f.Client.Status().UpdateAsync(root);
+        }
+        f.Unreachable.UnionWith(Enumerable.Range(0, 6));
+        var sent = f.Wire.Sent.Count;
+        for (int i = 0; i < 2; i++)
+        {
+            await f.Turn();
+            var conditions = await Conditions(f);
+            Check(conditions, "Bootstrapping", "False");
+            Assert.Equal("AmbiguousTopology", Check(conditions, "Degraded", "True").Reason);
+            Assert.Equal(sent, f.Wire.Sent.Count);
+        }
+    }
+}

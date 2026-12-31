@@ -22,8 +22,7 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         if (readers.Length != spec.ReadReplicas) health.Degrade("Reader count differs from spec");
         var core = members.Where(m => m.Tier == MemberTier.Core).ToLookup(m => m.ShardId);
         var shards = new List<ObservedClusterShard>();
-        var prior = !TopologyHealth.InitialPhase(status?.Phase) || status?.CompletedRestoreUid != null ||
-            status?.ReadyShards > 0 || status?.Phase == null && status?.CurrentShards > 0;
+        var prior = !TopologyHealth.Initial(status);
         var ownerIds = new HashSet<string>();
         var recordedPrimaries = status?.Members?.Where(m => m.ObservedRole == "Primary" && m.Tier == "Core")
             .Select(m => m.Name).ToHashSet() ?? [];
@@ -86,7 +85,7 @@ public sealed class ClusterObserver(IReader reader, IValkeyNodeProbe? probe = nu
         var outage = reachable == 0 || reachable * 2 < expected;
         var allocated = ledger.Assigned > 0 || pass.Evidence.Values.Any(v => v.Cluster?.Info.SlotsAssigned > 0);
         var fresh = !prior && !allocated && ledger.Conflicts.Count == 0 && ledger.Migrations.Count == 0 &&
-            orphans.Count == 0 && (reachable > 0 || status?.Phase is "Pending" or "Bootstrapping" ||
+            orphans.Count == 0 && (reachable > 0 || status?.Phase != null ||
                 members.Count == 0 || members.Any(m => !m.PodReady));
         if (outage && !fresh)
             health.Unknown("Insufficient cluster probes");

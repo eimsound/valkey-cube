@@ -24,8 +24,7 @@ public sealed class SentinelObserver(IReader reader, IValkeyNodeProbe? probe = n
         health.Inspect(pass, target, orphans);
         if (core.Length != spec.DataReplicas + 1 || readers.Length != spec.ReadReplicas || voters.Length != spec.SentinelReplicas)
             health.Degrade("Member counts differ from spec");
-        bool prior = !TopologyHealth.InitialPhase(status?.Phase) || status?.CurrentPrimary != null ||
-            status?.ReadySentinels > 0 || status?.CompletedRestoreUid != null;
+        bool prior = !TopologyHealth.Initial(status);
         if (prior && TopologyHealth.PermanentLoss(core)) health.Recover("All durable data copies lost");
         var consensus = Consensus(spec, status, voters, core, members, health, out var insufficientVotes);
         var fresh = !prior && insufficientVotes;
