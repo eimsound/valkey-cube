@@ -2,20 +2,20 @@
   <title>valkey-cube</title>
   <defs>
     <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="21" y1="16" x2="102" y2="116">
-      <stop offset="0" stop-color="#334155"/>
-      <stop offset="0.5" stop-color="#1E293B"/>
-      <stop offset="1" stop-color="#090E1A"/>
+      <stop offset="0" stop-color="#646BFF"/>
+      <stop offset="0.5" stop-color="#4938DF"/>
+      <stop offset="1" stop-color="#291786"/>
     </linearGradient>
   </defs>
   <path fill="url(#bg)" stroke="url(#bg)" stroke-width="14" stroke-linejoin="round" d="M64 14 107.3 39V89L64 114 20.7 89V39Z"/>
-  <path fill="#70829A" stroke="#70829A" stroke-width="0.35" stroke-linejoin="round" d="M48.99 68.33 64 77V59.67L48.99 51Z"/>
-  <path fill="#46566C" stroke="#46566C" stroke-width="0.35" stroke-linejoin="round" d="M79.01 68.33 64 77V59.67L79.01 51Z"/>
+  <path fill="#798AEB" stroke="#798AEB" stroke-width="0.35" stroke-linejoin="round" d="M48.99 68.33 64 77V59.67L48.99 51Z"/>
+  <path fill="#4C5AC4" stroke="#4C5AC4" stroke-width="0.35" stroke-linejoin="round" d="M79.01 68.33 64 77V59.67L79.01 51Z"/>
   <path fill="#FFBE73" stroke="#FFBE73" stroke-width="0.35" stroke-linejoin="round" d="M48.99 59.67 64 68.33 48.99 77 33.98 68.33Z"/>
   <path fill="#FFBE73" stroke="#FFBE73" stroke-width="0.35" stroke-linejoin="round" d="M79.01 59.67 94.02 68.33 79.01 77 64 68.33Z"/>
-  <path fill="#96A8BE" stroke="#96A8BE" stroke-width="0.35" stroke-linejoin="round" d="M64 59.67 79.01 68.33V51L64 42.33Z"/>
-  <path fill="#5B6E86" stroke="#5B6E86" stroke-width="0.35" stroke-linejoin="round" d="M64 59.67 48.99 68.33V51L64 42.33Z"/>
-  <path fill="#CBD5E1" stroke="#CBD5E1" stroke-width="0.35" stroke-linejoin="round" d="M33.98 59.67 48.99 68.33V51L33.98 42.33Z"/>
-  <path fill="#7E92AA" stroke="#7E92AA" stroke-width="0.35" stroke-linejoin="round" d="M94.02 59.67 79.01 68.33V51L94.02 42.33Z"/>
+  <path fill="#9EACF8" stroke="#9EACF8" stroke-width="0.35" stroke-linejoin="round" d="M64 59.67 79.01 68.33V51L64 42.33Z"/>
+  <path fill="#6171E0" stroke="#6171E0" stroke-width="0.35" stroke-linejoin="round" d="M64 59.67 48.99 68.33V51L64 42.33Z"/>
+  <path fill="#CDD7FF" stroke="#CDD7FF" stroke-width="0.35" stroke-linejoin="round" d="M33.98 59.67 48.99 68.33V51L33.98 42.33Z"/>
+  <path fill="#8295F7" stroke="#8295F7" stroke-width="0.35" stroke-linejoin="round" d="M94.02 59.67 79.01 68.33V51L94.02 42.33Z"/>
   <path fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0.35" stroke-linejoin="round" d="M64 25 94.02 42.33 79.01 51 64 42.33 48.99 51 33.98 42.33Z"/>
   <path fill="#FA851E" stroke="#FA851E" stroke-width="0.35" stroke-linejoin="round" d="M33.98 85.67 64 103V68.33L48.99 59.67V77L33.98 68.33Z"/>
   <path fill="#C2460C" stroke="#C2460C" stroke-width="0.35" stroke-linejoin="round" d="M94.02 85.67 64 103V68.33L79.01 59.67V77L94.02 68.33Z"/>

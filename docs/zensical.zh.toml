@@ -1,0 +1,59 @@
+[project]
+site_name = "valkey-cube"
+site_description = "在 Kubernetes 上以 Cluster 或 Sentinel 模式运行 Valkey 9.2+。"
+site_url = "https://eimsound.github.io/valkey-cube/zh/"
+repo_url = "https://github.com/eimsound/valkey-cube"
+repo_name = "eimsound/valkey-cube"
+edit_uri = "edit/main/docs/src/zh/"
+docs_dir = "src/zh"
+site_dir = "site/zh"
+nav = [
+  { "概览" = "index.md" },
+  { "快速入门" = "getting-started.md" },
+  { "拓扑配置" = "topologies.md" },
+  { "扩缩容" = "scaling.md" },
+  { "安全配置" = "security.md" },
+  { "备份与恢复" = "backup-and-restore.md" },
+  { "运维" = "operations.md" },
+  { "命令行参考" = "reference.md" },
+]
+
+[project.theme]
+custom_dir = "overrides"
+language = "zh"
+logo = "assets/logo.svg"
+favicon = "assets/logo.svg"
+font = false
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.top",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "blue"
+accent = "indigo"
+toggle.icon = "lucide/moon"
+toggle.name = "切换至深色模式"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "blue"
+accent = "cyan"
+toggle.icon = "lucide/sun"
+toggle.name = "切换至浅色模式"
+
+[[project.extra.alternate]]
+name = "English"
+link = "/valkey-cube/"
+lang = "en"
+
+[[project.extra.alternate]]
+name = "简体中文"
+link = "/valkey-cube/zh/"
+lang = "zh"

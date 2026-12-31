@@ -1,0 +1,28 @@
+<div class="md-header__option">
+  <div class="md-select">
+    {% set icon = config.theme.icon.alternate or "material/translate" %}
+    <button class="md-header__button md-icon" aria-label="{{ lang.t('select.language') }}">
+      {% include ".icons/" ~ icon ~ ".svg" %}
+    </button>
+    <div class="md-select__inner">
+      <ul class="md-select__list">
+        {% for alt in config.extra.alternate %}
+          {% if page is defined and page is not none %}
+            {% if config.theme.language == "zh" %}
+              {% set target = (base_url ~ "/" ~ page.url) if alt.lang == "zh" else (base_url ~ "/../" ~ page.url) %}
+            {% else %}
+              {% set target = (base_url ~ "/zh/" ~ page.url) if alt.lang == "zh" else (base_url ~ "/" ~ page.url) %}
+            {% endif %}
+          {% else %}
+            {% set target = alt.link %}
+          {% endif %}
+          <li class="md-select__item">
+            <a href="{{ target }}" hreflang="{{ alt.lang }}" class="md-select__link">
+              {{ alt.name }}
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/src/assets/logo.svg" width="80" alt="">
+  <img src="docs/overrides/assets/logo.svg" width="80" alt="">
 </p>
 
 <h1 align="center">valkey-cube</h1>

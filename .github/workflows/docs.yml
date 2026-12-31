@@ -33,7 +33,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: docs/uv.lock
       - name: Build the documentation
-        run: uv run --locked zensical build --clean --strict
+        run: |
+          uv run --locked zensical build -f zensical.toml --clean --strict
+          uv run --locked zensical build -f zensical.zh.toml --clean --strict
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
