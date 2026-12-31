@@ -1,0 +1,69 @@
+{{- if and .Values.webhook.enabled .Values.certManager.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ include "valkey-cube.resourceName" (dict "suffix" "validating-webhook-configuration" "context" $) }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "valkey-cube.resourceName" (dict "suffix" "serving-cert" "context" $) }}
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ include "valkey-cube.resourceName" (dict "suffix" "webhook-service" "context" $) }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-valkey-valkey-cube-io-v1alpha1-valkeycluster
+  failurePolicy: Fail
+  name: vvalkeycluster-v1alpha1.valkey.valkey-cube.io
+  rules:
+  - apiGroups:
+    - valkey.valkey-cube.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - valkeyclusters
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ include "valkey-cube.resourceName" (dict "suffix" "webhook-service" "context" $) }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-valkey-valkey-cube-io-v1alpha1-valkeysentinel
+  failurePolicy: Fail
+  name: vvalkeysentinel-v1alpha1.valkey.valkey-cube.io
+  rules:
+  - apiGroups:
+    - valkey.valkey-cube.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - valkeysentinels
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ include "valkey-cube.resourceName" (dict "suffix" "webhook-service" "context" $) }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-valkey-valkey-cube-io-v1alpha1-valkeyuser
+  failurePolicy: Fail
+  name: vvalkeyuser-v1alpha1.valkey.valkey-cube.io
+  rules:
+  - apiGroups:
+    - valkey.valkey-cube.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - valkeyusers
+  sideEffects: None
+{{- end }}

@@ -1,0 +1,164 @@
+{{- if .Values.crd.enabled }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.1.0-preview.1
+{{- if .Values.crd.keep }}
+    "helm.sh/resource-policy": keep
+{{- end }}
+  name: valkeyusers.valkey.valkey-cube.io
+spec:
+  group: valkey.valkey-cube.io
+  names:
+    kind: ValkeyUser
+    listKind: ValkeyUserList
+    plural: valkeyusers
+    shortNames:
+    - vku
+    singular: valkeyuser
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRef.name
+      name: Target
+      type: string
+    - jsonPath: .spec.username
+      name: User
+      type: string
+    - jsonPath: .spec.enabled
+      name: Enabled
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ValkeyUser is the Schema for declarative Valkey ACL users.
+        properties:
+          apiVersion:
+            description: APIVersion defines the versioned schema of this representation of an object.
+            type: string
+          kind:
+            description: Kind is a string value representing the REST resource this object represents.
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Defines an application ACL user bound to a ValkeyCluster or ValkeySentinel.
+            properties:
+              aclRules:
+                description: 'Valkey ACL command, key, and channel permission tokens (e.g. "+@read", "+@write", "~app:*").'
+                items:
+                  type: string
+                maxItems: 64
+                minItems: 1
+                type: array
+              disconnectOnRevoke:
+                default: true
+                description: Terminate active client sessions for this user when disabled or deleted.
+                type: boolean
+              enabled:
+                default: true
+                type: boolean
+              passwordSecretRef:
+                description: Reference to a key inside a same-namespace Kubernetes Secret.
+                properties:
+                  key:
+                    default: password
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              targetRef:
+                description: Immutable same-namespace reference to either a ValkeyCluster or a ValkeySentinel.
+                properties:
+                  kind:
+                    enum:
+                    - ValkeyCluster
+                    - ValkeySentinel
+                    type: string
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+              username:
+                maxLength: 64
+                minLength: 1
+                pattern: '^[a-zA-Z0-9._-]+$'
+                type: string
+            required:
+            - aclRules
+            - passwordSecretRef
+            - targetRef
+            - username
+            type: object
+            x-kubernetes-validations:
+            - message: targetRef is immutable after creation
+              rule: self.targetRef == oldSelf.targetRef
+            - message: username is immutable after creation
+              rule: self.username == oldSelf.username
+          status:
+            description: Observed convergence status of ValkeyUser (never stores secrets or hashes).
+            properties:
+              appliedMembers:
+                format: int32
+                type: integer
+              appliedRevision:
+                maxLength: 64
+                type: string
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                    reason:
+                      type: string
+                    status:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              failedMembers:
+                items:
+                  type: string
+                maxItems: 256
+                type: array
+              observedGeneration:
+                format: int64
+                type: integer
+              targetUid:
+                maxLength: 64
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

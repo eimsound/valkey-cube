@@ -1,0 +1,28 @@
+{{- if .Values.rbac.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: {{ include "valkey-cube.name" . }}
+    app.kubernetes.io/managed-by: kustomize
+  name: {{ include "valkey-cube.resourceName" (dict "suffix" "valkeyrestore-editor-role" "context" $) }}
+rules:
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyrestores
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - valkey.valkey-cube.io
+  resources:
+  - valkeyrestores/status
+  verbs:
+  - get
+{{- end }}

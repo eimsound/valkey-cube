@@ -1,0 +1,18 @@
+{{- if and .Values.certManager.enabled .Values.metrics.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/name: {{ include "valkey-cube.name" . }}
+    app.kubernetes.io/managed-by: kustomize
+  name: {{ include "valkey-cube.resourceName" (dict "suffix" "metrics-certs" "context" $) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  dnsNames:
+  - {{ include "valkey-cube.resourceName" (dict "suffix" "controller-manager-metrics-service" "context" $) }}.{{ .Release.Namespace }}.svc
+  - {{ include "valkey-cube.resourceName" (dict "suffix" "controller-manager-metrics-service" "context" $) }}.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: {{ include "valkey-cube.resourceName" (dict "suffix" "selfsigned-issuer" "context" $) }}
+  secretName: {{ include "valkey-cube.resourceName" (dict "suffix" "metrics-server-cert" "context" $) }}
+{{- end }}

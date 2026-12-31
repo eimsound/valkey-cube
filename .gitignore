@@ -12,3 +12,8 @@ coveragereport/
 # Local kubeconfig & env
 kubeconfig
 .env
+
+# Release artifacts
+/dist/install.yaml
+/dist/*.tgz
+/dist/*.sha256

@@ -1,0 +1,14 @@
+Check the {{ .Release.Name }} release with
+
+  helm status {{ .Release.Name }} -n {{ .Release.Namespace }}
+{{ if .Values.manager.enabled }}
+Check the manager rollout with
+
+  kubectl rollout status deployment/{{ include "valkey-cube.resourceName" (dict "suffix" "controller-manager" "context" .) }} -n {{ .Release.Namespace }}
+{{ end }}
+{{- if not (and .Values.webhook.enabled .Values.certManager.enabled) }}
+Validating webhooks are disabled.
+{{ end }}
+{{- if and .Values.crd.enabled .Values.crd.keep }}
+Helm will keep the Valkey CRDs on uninstall.
+{{ end }}
