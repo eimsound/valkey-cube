@@ -10,9 +10,10 @@ namespace ValkeyCube.Tests.Controllers;
 public sealed class ReaderDrainTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task PartialReductionWaitsForAllSlicesAndRestartsWindowOnEvidenceLoss(bool cluster)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task PartialReductionWaitsForAllSlicesAndRestartsWindowOnEvidenceLoss(bool cluster, bool staleClient)
     {
         using var f = new TopologyFixture(cluster);
         await f.Bootstrap();
@@ -35,7 +36,7 @@ public sealed class ReaderDrainTests
         }
         var all = await Readers();
         Assert.Equal(cluster ? 6 : 2, all.Length);
-        var stale = await f.Client.GetAsync<V1EndpointSlice>(new("ns", (cluster ? names.Client : names.Read) + "-slice"));
+        var stale = await f.Client.GetAsync<V1EndpointSlice>(new("ns", (staleClient ? names.Client : names.Read) + "-slice"));
         stale.Metadata.Name += "-old";
         stale.Metadata.Uid = null;
         stale.Metadata.ResourceVersion = null;
@@ -68,6 +69,15 @@ public sealed class ReaderDrainTests
         await TopologyFixture.ScaleReaders(f.Client, f.Target, 1);
         await f.Turn();
         await Sync();
+        if (cluster)
+        {
+            // Keep a single core replica as the client seed. The retained
+            // Readers are published only by the read Service.
+            var replica = (await f.Client.ListAsync<V1Pod>()).First(p => p.Metadata.Labels[WorkloadLabels.Role] == "replica");
+            var client = await f.Client.GetAsync<V1EndpointSlice>(new("ns", names.Client + "-slice"));
+            client.Endpoints = [Assert.Single(client.Endpoints, e => e.TargetRef.Uid == replica.Metadata.Uid)];
+            await f.Client.UpdateAsync(client);
+        }
         Assert.Equal(TimeSpan.FromSeconds(2), (await f.Turn()).RequeueAfter);
         var scheme = ((IKubeClient)f.Client).Scheme;
         ControllerRuntime.Reconcile.IReconciler restarted = cluster

@@ -8,7 +8,7 @@ public sealed record ObservationOptions
 {
     public int MaxConcurrentProbes { get; init; } = 8;
     public TimeSpan ProbeTimeout { get; init; } = TimeSpan.FromSeconds(5);
-    public string ClusterDomain { get; init; } = "cluster.local";
+    public string ClusterDomain { get; init; } = WorkloadNaming.DefaultClusterDomain;
 }
 
 public enum ProbeKind { ClusterData, SentinelData, SentinelVoter }

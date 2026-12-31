@@ -145,8 +145,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             return new Blocked(ZoneQuorumUnsafe, $"Losing a zone leaves no majority at {shards.Length} primaries");
 
         var surplus = inventory.Values.ExceptBy(desired.Select(d => d.Name), m => m.Name)
-            // A stale record for an already absent Reader has no Pod to evict.
-            .Where(m => m.Tier != MemberTier.Reader || m.PodPresence != ObjectPresence.Missing)
+            // A status record can outlive both the scaled-in Pod and its claim.
+            .Where(m => m.PodPresence != ObjectPresence.Missing || ct == null && m.Tier != MemberTier.Reader)
             .OrderBy(m => m.Live?.Role == ObservedNodeRole.Primary).ThenByDescending(m => m.MemberId)
             .ThenBy(m => m.Name, StringComparer.Ordinal).ToArray();
         var shrinking = ct != null && surplus.Any(m => m.Tier == MemberTier.Core && !shards.Contains(m.ShardId!.Value));
@@ -312,10 +312,8 @@ internal sealed partial class Planner(WorkloadNaming names, ValkeyClusterSpec? c
             }
             if (m.Tier == MemberTier.Sentinel && Active.Count(x => x.Tier == MemberTier.Sentinel && TopologyHealth.HealthyVoter(x)) < sentinel!.Quorum)
                 return Wait("Decommission would lose voter quorum");
-            // A Reader blocked by a PDB must stay a known peer. The stale-ID pass
-            // forgets it only after observing that the evicted Pod is gone.
-            if (m.Tier != MemberTier.Reader && ct != null && Active.Any(a => a.Live!.KnownClusterNodeIds.Contains(m.Live.NativeId!)))
-                Forget(m.Live.NativeId!);
+            // Eviction can be blocked by a PDB. Only the stale-ID pass may
+            // forget peers, once no surplus Pods remain in the observation.
             Evict(m, PvcLifecycleTransition.WhenScaled);
         }
         return Emit(kind);

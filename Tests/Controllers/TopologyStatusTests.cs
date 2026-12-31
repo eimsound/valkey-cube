@@ -22,7 +22,10 @@ public sealed class TopologyStatusTests
         using var f = new TopologyFixture(cluster);
         await f.Bootstrap();
         var slice = Assert.Single(await f.Client.ListAsync<V1EndpointSlice>(), s => s.Metadata.Name == f.Target.Names.Client + "-slice");
-        var valid = slice.Endpoints.First();
+        // A serving replica alone is a valid Cluster discovery seed.
+        var valid = cluster
+            ? (await f.Client.GetAsync<V1EndpointSlice>(new("ns", f.Target.Names.Read + "-slice"))).Endpoints.First()
+            : slice.Endpoints.First();
         slice.Endpoints = cluster ? [] : [valid, new()
         {
             Addresses = ["10.0.99.99"], Conditions = new() { Ready = true }

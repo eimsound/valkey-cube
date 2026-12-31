@@ -428,22 +428,42 @@ public class ScalingTests
     }
 
     [Fact]
-    public void DrainedOrphanShardForgetsAndEvictsReplicaBeforePrimary()
+    public void DrainedShardEvictsReplicaBeforePrimaryAndForgetsOnlyAfterAbsence()
     {
         var snapshot = Cluster(4, allocated: 3);
         var drained = snapshot.Shards[3].Members;
-        var plan = Execute(Plan(snapshot with { Shards = snapshot.Shards.Take(3).ToArray(), Orphans = drained }, Spec(3)), "ShardScaleIn");
-        Assert.Equal(5, plan.Steps.Count);
+        var stale = drained.Select(m => m.Runtime().NativeId!).ToHashSet();
+        var view = snapshot with { Shards = snapshot.Shards.Take(3).ToArray(), Orphans = drained, StaleClusterNodeIds = stale };
+        var plan = Execute(Plan(view, Spec(3)), "ShardScaleIn");
+        Assert.DoesNotContain(plan.Steps, s => s is ClusterForgetStep);
         Assert.Equal([0, 1, 2], Assert.IsType<ProjectInfrastructureStep>(plan.Steps[0]).ActiveShardIds);
-        foreach (var (m, pair) in drained.Reverse().Zip(plan.Steps.Skip(1).Chunk(2)))
+        var evictions = plan.Steps.OfType<EvictMemberPodStep>().ToArray();
+        Assert.Equal(drained.Reverse().Select(m => m.Name), evictions.Select(e => e.MemberName));
+        foreach (var (m, evict) in drained.Reverse().Zip(evictions))
         {
-            var forget = Assert.IsType<ClusterForgetStep>(pair[0]);
-            Assert.Equal(m.Name, forget.ForgottenNativeId);
-            Assert.Equal(6, forget.SurvivingRecipientMembers.Count);
-            var evict = Assert.IsType<EvictMemberPodStep>(pair[1]);
             Assert.Equal(m.PodUid, evict.ExpectedPodUid);
+            Assert.Equal(m.Runtime().NativeId, Assert.Single(evict.Expectations).NativeId);
             Assert.Equal(PvcLifecycleTransition.WhenScaled, evict.PvcTransition);
         }
+
+        // A deleted claim may leave a status record while the remaining
+        // primary is still subject to its eviction budget.
+        var missing = drained[1] with
+        {
+            PodPresence = ObjectPresence.Missing, PodUid = null, PodAddress = null, PodReady = false,
+            PvcPresence = ObjectPresence.Missing, PvcUid = null, PvcBound = false, Runtime = Unknown<ObservedNodeRuntime>()
+        };
+        var remaining = Execute(Plan(view with { Orphans = [drained[0], missing] }, Spec(3)), "ShardScaleIn");
+        Assert.Equal(drained[0].Name, remaining.Single<EvictMemberPodStep>().MemberName);
+        Assert.DoesNotContain(remaining.Steps, s => s is ClusterForgetStep);
+
+        // Survivor gossip still identifies both peers after the primary's record is gone.
+        var absent = view with { Orphans = [missing] };
+        var cleanup = Execute(Plan(absent, Spec(3)), "ConfigSync");
+        var survivors = absent.Shards.SelectMany(s => s.Members).Select(m => m.Name).ToArray();
+        Assert.Equal(stale.Order(), cleanup.Steps.Select(s => Assert.IsType<ClusterForgetStep>(s).ForgottenNativeId));
+        Assert.All(cleanup.Steps.OfType<ClusterForgetStep>(), s => Assert.Equal(survivors, s.SurvivingRecipientMembers));
+        Assert.IsType<PlanDecision.NoOp>(Plan(Cluster() with { Orphans = [missing] }, Spec(3)));
     }
 
     [Fact]
@@ -480,14 +500,17 @@ public class ScalingTests
         var spec = new ValkeyClusterSpec { ReplicasPerShard = 2 };
         var extra = Execute(Plan(snapshot, spec), "ConfigSync").Steps.OfType<EnsureMemberStep>().ToArray();
         Assert.Equal([0, 1, 2], extra.Select(s => s.Member.ShardId));
-        var joined = snapshot with
+        var surplus = extra.Select(s => Node(s.Member.ShardId, s.Member.MemberId)).ToArray();
+        var stale = surplus.Select(m => m.Runtime().NativeId!).ToHashSet();
+        var known = snapshot.Shards[0].Members[0].Runtime().KnownClusterNodeIds.Union(stale).ToHashSet();
+        var joined = Cluster(edit: m => m.With(m.Runtime() with { KnownClusterNodeIds = known })) with
         {
-            Shards = snapshot.Shards.Select((s, i) => s with
-            {
-                Members = [.. s.Members, Node(i, extra[i].Member.MemberId)]
-            }).ToArray()
+            Orphans = surplus,
+            StaleClusterNodeIds = stale
         };
-        Assert.Equal(3, Execute(Plan(joined), "ConfigSync").Steps.OfType<EvictMemberPodStep>().Count());
+        var down = Execute(Plan(joined), "ConfigSync");
+        Assert.Equal(3, down.Steps.OfType<EvictMemberPodStep>().Count());
+        Assert.DoesNotContain(down.Steps, s => s is ClusterForgetStep);
     }
 
     [Fact]

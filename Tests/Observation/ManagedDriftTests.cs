@@ -154,29 +154,59 @@ public sealed class ManagedDriftTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task MissingDataConfigRequiresProjectionWithoutBlockingProbes(bool cluster)
+    {
+        var f = new ObservationFixture(cluster);
+        async Task<bool> Drifted()
+        {
+            if (cluster)
+            {
+                var view = await f.ObserveCluster();
+                Assert.All(view.Shards.SelectMany(s => s.Members), m => Assert.NotNull(m.Live));
+                return view.Artifacts.DataConfigDrifted;
+            }
+            var sentinel = await f.ObserveSentinel();
+            Assert.All(sentinel.Core, m => Assert.NotNull(m.Live));
+            return sentinel.Artifacts.DataConfigDrifted;
+        }
+
+        Assert.False(await Drifted());
+        foreach (var tier in new[] { MemberTier.Core, MemberTier.Reader })
+        {
+            var key = PodBuilder.DataConfig(tier);
+            var file = f.Acl.Data[key];
+            f.Acl.Data.Remove(key);
+            Assert.True(await Drifted());
+            f.Acl.Data[key] = file;
+            Assert.False(await Drifted());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task ConfigMapRequiresExactManagedFiles(bool cluster)
     {
         var f = new ObservationFixture(cluster, populate: false);
         async Task<bool> FilesDrifted() => (cluster ? (await f.ObserveCluster()).Artifacts :
             (await f.ObserveSentinel()).Artifacts).DataConfigDrifted;
 
+        var config = Assert.Single(f.Objects.OfType<V1ConfigMap>());
+        f.Objects.Remove(config);
         Assert.True(await FilesDrifted());
-        IDictionary<string, string> Files() => f.Objects.OfType<V1ConfigMap>().Single().Data;
-        f.Objects.Add(new V1ConfigMap
-        {
-            Metadata = new() { Name = f.Target.Names.Config, NamespaceProperty = f.Target.Namespace },
-            Data = new Dictionary<string, string> { ["extra"] = "ignored" }
-        });
-        if (!cluster) Files()[PodBuilder.VoterConfig] = ValkeyConfigRenderer.RenderSentinelManaged(f.Sentinel.Spec!).Text;
+        f.Objects.Add(config);
+        var files = config.Data;
+        files.Remove(PodBuilder.Guard);
+        files["extra"] = "ignored";
         Assert.True(await FilesDrifted());
-        Files()[PodBuilder.Guard] = "wrong";
+        files[PodBuilder.Guard] = "wrong";
         Assert.True(await FilesDrifted());
-        Files()[PodBuilder.Guard] = StartupGuardScript.Script;
+        files[PodBuilder.Guard] = StartupGuardScript.Script;
         Assert.False(await FilesDrifted());
         if (cluster) return;
-        Files().Remove(PodBuilder.VoterConfig);
+        files.Remove(PodBuilder.VoterConfig);
         Assert.True(await FilesDrifted());
-        Files()[PodBuilder.VoterConfig] = "wrong";
+        files[PodBuilder.VoterConfig] = "wrong";
         Assert.True(await FilesDrifted());
     }
 }

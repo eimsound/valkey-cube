@@ -53,7 +53,11 @@ internal sealed class ObservationFixture : IValkeyNodeProbe
         Acl = new() { Metadata = Metadata(Target.Names.Acl), Data = Credentials.ToSecretData() };
         Acl.Data["users.acl"] = Encoding.UTF8.GetBytes(ValkeyAclRenderer.RenderData(Credentials, !cluster, false));
         Acl.Data["sentinel-users.acl"] = Encoding.UTF8.GetBytes(ValkeyAclRenderer.RenderSentinel(Credentials, false));
-        Objects.AddRange([Acl, Tls]);
+        foreach (var tier in new[] { MemberTier.Core, MemberTier.Reader })
+            Acl.Data[PodBuilder.DataConfig(tier)] = Encoding.UTF8.GetBytes(Render(tier).Text);
+        var config = new Dictionary<string, string> { [PodBuilder.Guard] = StartupGuardScript.Script };
+        if (!cluster) config[PodBuilder.VoterConfig] = Render(MemberTier.Sentinel).Text;
+        Objects.AddRange([Acl, Tls, new V1ConfigMap { Metadata = Metadata(Target.Names.Config), Data = config }]);
         for (int i = 0; i < 3; i++)
             Objects.Add(new V1Node { Metadata = new() { Name = $"node{i}", Labels = new Dictionary<string, string> { [Target.Placement.TopologyKey] = $"zone{i}" } } });
         if (!populate) return;
@@ -67,15 +71,18 @@ internal sealed class ObservationFixture : IValkeyNodeProbe
 
     internal static string Ip(int i) => $"10.0.0.{i + 1}";
 
+    private ManagedConfig Render(MemberTier tier) =>
+        Target.Cluster != null ? ValkeyConfigRenderer.RenderCluster(Target.Cluster, tier, Credentials) :
+        tier == MemberTier.Sentinel ? ValkeyConfigRenderer.RenderSentinelManaged(Target.Sentinel!) :
+        ValkeyConfigRenderer.RenderSentinelData(Target.Sentinel!, tier, Credentials);
+
     internal void Add(WorkloadMember member, string address)
     {
         int i = member.MemberId;
         var name = Target.Names.Pod(member);
         var voter = member.Tier == MemberTier.Sentinel;
-        var hash = Target.Cluster != null ? ValkeyConfigRenderer.RenderCluster(Target.Cluster, member.Tier, Credentials) :
-            voter ? ValkeyConfigRenderer.RenderSentinelManaged(Target.Sentinel!) :
-            ValkeyConfigRenderer.RenderSentinelData(Target.Sentinel!, member.Tier, Credentials);
-        var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(PodBuilder.Build(Target, member, hash)))!;
+        var template = PodBuilder.Build(Target, member, Render(member.Tier));
+        var pod = KubeJsonSerializer.Deserialize<V1Pod>(KubeJsonSerializer.Serialize(template))!;
         pod.Metadata.Uid = name + "-uid";
         pod.Spec.NodeName = $"node{i % 3}";
         pod.Status = new() { Phase = "Running", PodIP = address, Conditions = [new() { Type = "Ready", Status = "True" }] };
