@@ -177,7 +177,9 @@ internal sealed partial class TopologyReconciler<T>
             return await Block("Member identity changed during verification.");
         if (topology.Orphans.Count != 0 || topology.ConflictingSlots.Count != 0)
             return await Block("Conflicting members or slots.");
-        if (pods.Count != records.Length)
+        // Valkey can load all slots and IDs before computing cluster_size on its
+        // first state update. Wait for a full report without authorizing MEET.
+        if (pods.Count != records.Length || pods.Any(p => p.Readings.Cluster?.Info is { State: "fail", Size: 0 }))
             return now - status.Operation!.StartedAt > TimeSpan.FromMinutes(10)
                 ? await Block("Incomplete probes. Check network, TLS, ACL and startup guards.") : After(2);
         if (pods.Any(p => p.Readings.Server.Version.ToString() != frozen.Version))
