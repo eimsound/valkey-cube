@@ -17,8 +17,9 @@ internal sealed class AclReloadRetry
     // Keep early retries responsive. Long projection delays otherwise keep
     // every member reloading the same file every ten seconds.
     private static readonly int[] DelaySeconds = [2, 4, 8, 10, 20];
-    private sealed record Attempt(string Request, string? Dispatch, HashSet<Member> Members,
-        string[] Unavailable, int Index, DateTimeOffset LoadedAt)
+    private const int MaxDispatchesPerTarget = 256;
+    private sealed record Attempt(string Request, string? LatestDispatch, HashSet<string> Dispatches,
+        HashSet<Member> Members, string[] Unavailable, int Index, DateTimeOffset LoadedAt)
     {
         internal int Delay => DelaySeconds[Index];
     }
@@ -32,13 +33,14 @@ internal sealed class AclReloadRetry
         DateTimeOffset now, string? requiredDispatch = null, string[]? unavailable = null)
     {
         if (snapshot.Operation is not { Kind: "AclSync", Phase: "Succeeded" or "Failed" } op ||
-            op.TargetUid != snapshot.Target.Uid || requiredDispatch != null && op.RequestUid != requiredDispatch)
+            op.TargetUid != snapshot.Target.Uid)
             return 0;
 
         lock (attempts)
         {
             if (!attempts.TryGetValue(snapshot.Target.Uid, out var last) ||
-                last.Request != request || last.Dispatch != op.RequestUid ||
+                last.Request != request || last.LatestDispatch != op.RequestUid ||
+                requiredDispatch != null && !last.Dispatches.Contains(requiredDispatch) ||
                 (op.Phase == "Failed") != (last.Unavailable.Length > 0) ||
                 !last.Unavailable.SequenceEqual(unavailable ?? [])) return 0;
             // A wall-clock correction must not turn a short retry into an
@@ -58,14 +60,31 @@ internal sealed class AclReloadRetry
         lock (attempts)
         {
             // Either controller may own the next attempt at the same file.
-            int index = attempts.TryGetValue(uid, out var last) && last.Request == request &&
-                (dispatch == null || dispatch == request || dispatch == last.Dispatch) &&
-                now >= last.LoadedAt && now - last.LoadedAt <= TimeSpan.FromSeconds(last.Delay + 15) &&
-                loaded.IsSubsetOf(last.Members)
-                ? Math.Min(DelaySeconds.Length - 1, last.Index + 1) : 0;
+            int index = 0;
+            var loadedAt = now;
+            HashSet<string> dispatches = [];
+            if (attempts.TryGetValue(uid, out var last) && last.Request == request &&
+                last.Unavailable.SequenceEqual(unavailable ?? []) && loaded.IsSubsetOf(last.Members) &&
+                now >= last.LoadedAt && now - last.LoadedAt <= TimeSpan.FromSeconds(last.Delay + 15))
+            {
+                // Each deletion gets its own CLIENT KILL. Remember those dispatches
+                // for this window only, without moving the file's retry deadline.
+                if (now - last.LoadedAt < TimeSpan.FromSeconds(last.Delay))
+                {
+                    loadedAt = last.LoadedAt;
+                    index = last.Index;
+                    dispatches = last.Dispatches;
+                }
+                else index = Math.Min(DelaySeconds.Length - 1, last.Index + 1);
+            }
+            if (dispatch != null)
+            {
+                if (dispatches.Count >= MaxDispatchesPerTarget) dispatches.Remove(dispatches.First());
+                dispatches.Add(dispatch);
+            }
             if (attempts.Count >= 256 && !attempts.ContainsKey(uid))
                 attempts.Remove(attempts.MinBy(entry => entry.Value.LoadedAt).Key);
-            attempts[uid] = new(request, dispatch, loaded, unavailable ?? [], index, now);
+            attempts[uid] = new(request, dispatch, dispatches, loaded, unavailable ?? [], index, loadedAt);
         }
     }
 
