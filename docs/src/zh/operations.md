@@ -13,14 +13,14 @@ kubectl -n valkey-cube-system logs deployment/valkey-cube-controller-manager
 
 Cluster 需要比较 `status.readyShards` 与 `spec.shards`。Sentinel 需要检查 `status.currentPrimary`、`status.readyDataNodes` 和 `status.readySentinels`。两种拓扑都通过 `status.readyReadReplicas` 报告已就绪的只读副本数。
 
-若 `Ready=False` 且 `Progressing` 的原因为 `AwaitingReadEndpoint`，请对照 [`ReadServiceAvailable`](scaling.md)、读 Service 选择器和 EndpointSlice。由核心副本提供读服务时，只读副本数为零也属正常。
+若 `Ready=False`，请分别检查两个 Service。`ReadServiceAvailable=True` 只表示当前读 Service 有可用端点。若 `Progressing` 的原因为 `AwaitingReadEndpoint`，请核对目标副本池与读 Service 选择器。由核心副本提供读服务时，只读副本数为零也属正常。拓扑就绪还要求 Cluster 的客户端 Service 或 Sentinel 的主节点 Service 已发布通过验证的端点。详见 [Service 切换与就绪条件](scaling.md#service)。
 
 ```sh
-kubectl get service prod-cluster-vkc-read -o yaml
-kubectl get endpointslices -l kubernetes.io/service-name=prod-cluster-vkc-read -o yaml
+kubectl get service prod-cluster-vkc-client prod-cluster-vkc-read -o yaml
+kubectl get endpointslices -l 'kubernetes.io/service-name in (prod-cluster-vkc-client,prod-cluster-vkc-read)' -o yaml
 ```
 
-Sentinel 使用 `<name>-vks-read`。核对 EndpointSlice 所属 Service 的 UID、Pod 的 UID 和 IP、端口及端点状态。若管理器日志显示列举请求被拒绝，请检查其对 `endpointslices.discovery.k8s.io` 的 `list` 权限。若端点已发布但读取失败，请从客户端所在网络测试连接，并检查代理是否已更新。
+检查 Sentinel 时，将上面的两个名称换成 `<name>-vks-primary` 和 `<name>-vks-read`。核对 EndpointSlice 所属 Service 的 UID、Pod 的 UID 和 IP、端口及端点状态。若管理器日志显示列举请求被拒绝，请检查其对 `endpointslices.discovery.k8s.io` 的 `list` 权限。若端点已发布但请求失败，请从客户端所在网络测试连接，并检查代理是否已更新。
 
 若 Sentinel 报告 `AwaitingSentinelQuorum`，请确认除待重置节点外，其余投票节点之间能相互通信。若 `spec.quorum` 要求全部节点投票，即使 `Ready=True`，过期记录也可能触发 `SentinelCleanupDeferred`。干预前请查看 `Degraded` 消息。手动执行 `SENTINEL RESET` 也会清空对等节点列表，可能导致票数暂时不足。
 

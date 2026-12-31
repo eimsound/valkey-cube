@@ -14,7 +14,7 @@ metadata:
 spec:
   shards: 3
   replicasPerShard: 1
-  readReplicas: 3
+  readersPerShard: 1
   placement:
     preferredZones: [az-a, az-b, az-c]
     strictZoneQuorum: true
@@ -25,7 +25,9 @@ spec:
     maxmemory-policy: allkeys-lru
 ```
 
-The operator places each new reader on a shard with the fewest readers. `readReplicas` counts all readers across the topology. Cluster readers run with `cluster-replica-no-failover yes`. The operator disables automatic replica migration with `cluster-allow-replica-migration no`.
+`spec.readersPerShard` defaults to 0. Each shard gets the same number of readers, so adding a shard here adds one primary, one core replica and one reader. The total number of members must satisfy `shards * (1 + replicasPerShard + readersPerShard) <= 2048`. Cluster has no `/scale` subresource.
+
+Cluster readers run with `cluster-replica-no-failover yes` and cannot become primaries. The operator disables automatic replica migration with `cluster-allow-replica-migration no`.
 
 ## ValkeySentinel
 
@@ -34,6 +36,7 @@ The operator places each new reader on a shard with the fewest readers. `readRep
 | Field under `spec` | Default | Range or constraint |
 | --- | --- | --- |
 | `dataReplicas` | 2 | 1 to 7 promotable replicas in addition to the primary |
+| `readReplicas` | 0 | 0 to 100 readers in total, adjustable through [`/scale`](scaling.md#scale-the-sentinel-reader-pool) |
 | `sentinelReplicas` | 3 | 3, 5, 7 or 9 voters |
 | `quorum` | 2 | A strict majority up to the full voter count |
 | `downAfterMilliseconds` | 5000 | 1000 to 300000 |

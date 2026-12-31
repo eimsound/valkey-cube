@@ -9,6 +9,7 @@ valkey-cube is a Kubernetes operator for Valkey 9.2+. It manages Pods and persis
 | Data layout | 16,384 hash slots across at least 3 shards | One dataset with one primary |
 | Default deployment | 3 primaries and 1 core replica per primary | 1 primary, 2 core replicas and 3 Sentinel voters |
 | Client | Use a Cluster client that follows slot redirects. | Connect to the primary Service or discover the primary through Sentinel. |
+| [Readers](scaling.md#scale-readers) | `spec.readersPerShard` per shard, default 0 | `spec.readReplicas` in total, default 0, adjustable through `/scale` |
 | Capacity | Add shards to distribute writes and data. | Size each data Pod for the full dataset. |
 
 Both topologies reserve core replicas for high availability. Only core replicas can become primaries. Scaling readers leaves failover capacity unchanged. The operator enables TLS and client certificate authentication by default. Provide an issuer or a certificate Secret when you create the topology.

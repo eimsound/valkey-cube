@@ -26,7 +26,7 @@ Use this order for Helm, `install.yaml` and Kustomize. If you manage CRDs or RBA
 1. Apply the preview.8 `ValkeyUser` CRD. Verify that the API serves `status.denialVersion`, `status.denialOnDelete`, `status.deniedMembers` and `status.pendingDenials`. The old schema can discard pending audit records.
 2. Update the manager's role. Grant `list` on `endpointslices.discovery.k8s.io` and verify `create` on core API `events` in every managed namespace. An image-only upgrade misses both the schema and role changes.
 3. Roll out the preview.8 manager and wait for every replica. Check `manager.image.digest`, which takes precedence over the Helm tag. Verify the separate `valkey-tool` image also uses preview.8. Check `--valkey-tool-image` first, then `VALKEY_TOOL_IMAGE` (Helm `manager.env`). Existing Jobs and Pods keep their original images.
-4. Check `Ready`, `Degraded` and [`ReadServiceAvailable`](scaling.md#scale-readers) on each topology. Check that [pending denial Events](operations.md#check-pending-denial-events) drain and your audit collector receives them before they expire.
+4. Check `Ready`, `Degraded` and [`ReadServiceAvailable`](scaling.md#service-handoff-and-readiness) on each topology. Check that [pending denial Events](operations.md#check-pending-denial-events) drain and your audit collector receives them before they expire.
 
 ### Upgrade from preview.6
 

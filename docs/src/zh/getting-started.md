@@ -26,7 +26,7 @@ kubectl get nodes -L topology.kubernetes.io/zone
 1. 先应用 preview.8 的 `ValkeyUser` CRD。确认 API 中已有 `status.denialVersion`、`status.denialOnDelete`、`status.deniedMembers` 和 `status.pendingDenials` 字段。旧版结构可能导致待写入的审计记录丢失。
 2. 更新管理器的角色，授予对 `endpointslices.discovery.k8s.io` 的 `list` 权限，并确认管理器在各受管命名空间均有核心 API 资源 `events` 的 `create` 权限。仅更新镜像会漏掉 CRD 和角色变更。
 3. 将管理器升级到 preview.8，等待所有副本完成滚动更新。检查优先于 Helm 镜像标签的 `manager.image.digest`。单独确认 `valkey-tool` 镜像也使用 preview.8。先检查 `--valkey-tool-image`，再检查 `VALKEY_TOOL_IMAGE`（Helm 的 `manager.env`）。已有的 Job 和 Pod 继续使用原镜像。
-4. 检查各拓扑的 `Ready`、`Degraded` 和 [`ReadServiceAvailable`](scaling.md) 条件。确认[积压的拒绝登录事件](operations.md)已写入，并在事件过期前由审计系统收集。
+4. 检查各拓扑的 `Ready`、`Degraded` 和 [`ReadServiceAvailable`](scaling.md#service) 条件。确认[积压的拒绝登录事件](operations.md)已写入，并在事件过期前由审计系统收集。
 
 ### 从 preview.6 升级
 

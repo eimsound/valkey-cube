@@ -13,14 +13,14 @@ Compare `status.observedGeneration` with `metadata.generation`. Read the reasons
 
 For Cluster, compare `status.readyShards` with `spec.shards`. For Sentinel, check `status.currentPrimary`, `status.readyDataNodes` and `status.readySentinels`. Both report reader readiness in `status.readyReadReplicas`.
 
-If `Ready=False` and `Progressing` reports `AwaitingReadEndpoint`, compare [`ReadServiceAvailable`](scaling.md#scale-readers) with the read Service selector and EndpointSlices. A reader count of zero is normal when core replicas serve reads.
+If `Ready=False`, check both Services. `ReadServiceAvailable=True` covers only the current read Service. If `Progressing` reports `AwaitingReadEndpoint`, compare the read selector with the intended pool. A reader count of zero is normal when core replicas serve reads. [Topology readiness](scaling.md#service-handoff-and-readiness) also requires a verified endpoint on the Cluster client Service or Sentinel primary Service.
 
 ```sh
-kubectl get service prod-cluster-vkc-read -o yaml
-kubectl get endpointslices -l kubernetes.io/service-name=prod-cluster-vkc-read -o yaml
+kubectl get service prod-cluster-vkc-client prod-cluster-vkc-read -o yaml
+kubectl get endpointslices -l 'kubernetes.io/service-name in (prod-cluster-vkc-client,prod-cluster-vkc-read)' -o yaml
 ```
 
-For Sentinel use `<name>-vks-read`. Check the Service owner UID, Pod UID and IP, port and endpoint conditions. If the manager logs a forbidden list request, check its `list` permission on `endpointslices.discovery.k8s.io`. If the endpoint is published but reads fail, test from the client network and check proxy updates.
+For Sentinel substitute `<name>-vks-primary` and `<name>-vks-read`. Check the Service owner UID, Pod UID and IP, port and endpoint conditions. If the manager logs a forbidden list request, check its `list` permission on `endpointslices.discovery.k8s.io`. If the endpoint is published but requests fail, test from the client network and check proxy updates.
 
 If Sentinel reports `AwaitingSentinelQuorum`, check that the remaining voters can reach one another without the voter due for reset. If `spec.quorum` requires every voter, stale entries can trigger `SentinelCleanupDeferred` even with `Ready=True`. Check the `Degraded` message before intervening. A manual `SENTINEL RESET` also clears peer discovery and can interrupt quorum.
 

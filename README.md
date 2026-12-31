@@ -26,7 +26,9 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 - The operator manages each member's Pod and persistent volume claim directly. It retains claims by default when you scale down, replace a member or delete a topology.
 - Valkey Cluster and Sentinel use native quorum for unexpected failover. The operator runs one planned operation at a time per topology. It checks health and replication progress before switching primaries.
-- Both topologies expose an elastic reader pool through `/scale`. Readers cannot become primaries. The Cluster shard autoscaler uses memory readings and zone quorum checks to adjust the shard count.
+- In preview.9, Cluster uses `spec.readersPerShard` to give each shard the same number of readers. Only Sentinel exposes `spec.readReplicas` through `/scale` for manual or scheduled scaling. Both counts default to zero. Readers cannot become primaries.
+- [Topology readiness](docs/src/scaling.md#service-handoff-and-readiness) checks EndpointSlices for the Sentinel primary or Cluster client Service independently of `ReadServiceAvailable`. For every planned reader retirement, the controller waits 2 seconds after observing a replacement endpoint and withdrawal of the retiring endpoint. Node routing can still lag and existing connections can break.
+- The Cluster shard autoscaler uses memory readings and zone quorum checks to adjust the shard count.
 - The operator supports TLS and mutual TLS. It applies ACL rules for application users and rotates its own credentials on request.
 - `valkey-tool` captures RDB files through diskless replication, uploads them to S3 and restores them into a new topology. The operator also supports CSI `VolumeSnapshot` backups.
 - The manager exposes Prometheus metrics for topology health and operations. Set `spec.metrics.enabled` to `true` to run the `redis_exporter` sidecar for Valkey metrics.
@@ -39,7 +41,7 @@ Install `kubectl` and cert-manager first. Use a Kubernetes account that can inst
 
 **Upgrading from preview.7?** [Update the `ValkeyUser` CRD first](docs/src/getting-started.md#upgrade-from-preview7), then grant the manager permission to list EndpointSlices and verify it can create Events. Roll out the preview.8 manager and check the separate `valkey-tool` image.
 
-- [Read readiness](docs/src/scaling.md#scale-readers) now waits for a verified replica in the read Service's EndpointSlices. Proxies can still lag during a switch.
+- [Read readiness](docs/src/scaling.md#service-handoff-and-readiness) now waits for a verified replica in the read Service's EndpointSlices. Proxies can still lag during a switch.
 - [Revocation Events](docs/src/security.md#verify-revocation) distinguish session disconnects from confirmed login denial on each member. One test delayed Secret projection by about 86.7 seconds. Manual in-memory ACL edits can be lost on reload. Export Events before they expire and [check pending deliveries](docs/src/operations.md#check-pending-denial-events) if deletion stalls.
 
 **Helm (OCI chart)**
@@ -115,7 +117,7 @@ All six resources use `valkey.valkey-cube.io/v1alpha1`. Create users, backups, s
 
 - [Compare Cluster and Sentinel](docs/src/index.md) and [deploy either topology](docs/src/getting-started.md).
 - [Configure placement, storage and rolling upgrades](docs/src/topologies.md).
-- [Assign scaling fields to GitOps, a HorizontalPodAutoscaler or the shard autoscaler](docs/src/scaling.md).
+- [Scale readers and shards, delegate Sentinel scaling and check Service readiness](docs/src/scaling.md).
 - [Configure certificates, ACL users and credential rotation](docs/src/security.md).
 - [Schedule backups and restore a new topology](docs/src/backup-and-restore.md).
 - [Monitor health, pause reconciliation and recover a member volume](docs/src/operations.md).

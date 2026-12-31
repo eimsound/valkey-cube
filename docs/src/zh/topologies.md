@@ -14,7 +14,7 @@ metadata:
 spec:
   shards: 3
   replicasPerShard: 1
-  readReplicas: 3
+  readersPerShard: 1
   placement:
     preferredZones: [az-a, az-b, az-c]
     strictZoneQuorum: true
@@ -25,7 +25,9 @@ spec:
     maxmemory-policy: allkeys-lru
 ```
 
-Operator 优先把新只读副本分配给只读副本最少的分片。`readReplicas` 指整个拓扑的只读副本总数。Cluster 只读副本使用 `cluster-replica-no-failover yes`，不能晋升为主节点。Operator 用 `cluster-allow-replica-migration no` 禁用副本自动迁移。
+`spec.readersPerShard` 默认为 0，每个分片的只读副本数相同。按上例配置，每增加一个分片，就会增加一个主节点、一个核心副本和一个只读副本。成员总数须满足 `shards * (1 + replicasPerShard + readersPerShard) <= 2048`。Cluster 不提供 `/scale` 子资源。
+
+Cluster 只读副本使用 `cluster-replica-no-failover yes`，不能晋升为主节点。Operator 用 `cluster-allow-replica-migration no` 禁用副本自动迁移。
 
 ## ValkeySentinel
 
@@ -34,6 +36,7 @@ Operator 优先把新只读副本分配给只读副本最少的分片。`readRep
 | `spec` 字段 | 默认值 | 范围或限制 |
 | --- | --- | --- |
 | `dataReplicas` | 2 | 1 至 7 个可晋升的核心副本，不含主节点 |
+| `readReplicas` | 0 | 只读副本总数为 0 至 100，可通过 [`/scale`](scaling.md#sentinel) 调整 |
 | `sentinelReplicas` | 3 | 3、5、7 或 9 个投票节点 |
 | `quorum` | 2 | 超过投票节点总数的一半，且不超过总数 |
 | `downAfterMilliseconds` | 5000 | 1000 至 300000 |
