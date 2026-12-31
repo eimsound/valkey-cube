@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.1.0-preview.6 - 2026-12-31
+
+### Upgrade from preview.5
+
+1. Check TLS Secrets and Service DNS names, Sentinel quorum, replication and PVC identities. Preserve a verified backup and review `whenReplaced`. Check scheduled backup time zones and S3 manifest and shard keys. Suspend schedules and let active backups and restores finish.
+2. Roll out the preview.6 manager first. CRDs and webhook rules are unchanged from preview.5. Wait for all manager replicas before starting work with the new tool. Older managers cannot interpret its new restore exit code.
+3. Verify the separately versioned `valkey-tool` image is also on preview.6. Update any `--valkey-tool-image` or `VALKEY_TOOL_IMAGE` override, including Helm `manager.env`. Existing Jobs and Pods keep their images. Check readiness and resume schedules.
+
+### Compatibility
+
+- Cluster and Sentinel validate the TLS Secret independently of the certificate running on each Pod. An invalid key, certificate, trust chain or missing Service DNS SAN blocks readiness even if all Pods loaded the leaf. Cover at least one DNS alias per client-facing Service as well as the Pod names.
+- A returning Sentinel primary needs verified replication history or proof that all databases are empty at offset zero before automatic reattachment. If the copies may have diverged, `RecoveryRequired` withdraws data endpoints. Preserve and compare both copies before authorizing replacement of the exact member, incarnation and PVC UID with `valkey-cube.io/replace-member-volume=<member>:<incarnation>:<pvc-uid>`.
+
+### Fixed
+
+- Missing S3 manifests or shards fail restores with `RestoreObjectNotFound` (tool exit code 8). Transient S3 GET failures get up to three attempts. Exhausted manifest reads report `ManifestReadFailed`. Storage or timeout failures after three init container restarts report `RestoreInitRetriesExhausted`.
+- The manager image includes IANA time zone data. Scheduled backups distinguish `InvalidSchedule` from `UnknownTimezone`.
+- Concurrent user deletions share ACL reload backoff while Secret updates propagate. Each user still gets a separate disconnect request when enabled.
+- `valkey_cube_unplanned_failovers_total` reports zero from the first target observation, preserves early failovers and resets for a new target UID.
+- When Sentinel scales only readers to zero, the read Service switches to verified core replicas even if a reader is unreachable. Eviction waits for a fresh selector check and member readiness.
+
 ## 0.1.0-preview.5 - 2026-12-31
 
 ### Upgrade from preview.4

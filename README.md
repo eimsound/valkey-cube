@@ -37,11 +37,13 @@ The operator uses [Cubebuilder](https://github.com/eimsound/Cubebuilder). The .N
 
 Install `kubectl` and cert-manager first. Use a Kubernetes account that can install CRDs, cluster roles and webhooks. Choose one method to install the operator and all six CRDs.
 
+For existing installations, follow the [upgrade order](docs/src/getting-started.md#upgrade-from-preview5). Check TLS Secrets and Sentinel replication before rolling out the manager and the separate `valkey-tool` image.
+
 **Helm (OCI chart)**
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.5 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.6 -n valkey-cube-system --create-namespace
 ```
 
 Use a values file or [`--set-string` overrides](docs/src/getting-started.md#install-with-helm) to change the manager or tool image. Helm replaces the entire `manager.env` list, so include `VALKEY_TOOL_IMAGE` when overriding it.
@@ -49,17 +51,17 @@ Use a values file or [`--set-string` overrides](docs/src/getting-started.md#inst
 **Single-file manifest**
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.5/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.6/install.yaml
 ```
 
-The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.5) also includes `valkey-cube-0.1.0-preview.5.tgz` and SHA-256 checksums for both files.
+The [GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.6) also includes `valkey-cube-0.1.0-preview.6.tgz` and SHA-256 checksums for both files.
 
 **Kustomize from source**
 
 With the .NET 11 SDK, GNU Make and Kustomize, deploy the [default overlay](config/default/kustomization.yaml) from the repository root.
 
 ```sh
-make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
+make deploy IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.6
 ```
 
 If you [build and push your own images](docs/src/reference.md#build-from-source), set `IMG` to the manager image and [override `VALKEY_TOOL_IMAGE`](docs/src/getting-started.md#override-the-tool-image-optional) for backup and restore.

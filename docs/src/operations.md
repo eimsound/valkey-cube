@@ -51,6 +51,8 @@ The webhook uses a separate `serving-cert` Certificate. Disabling `webhook.enabl
 
 Target metrics use `namespace`, `name` and `kind`. The two shard gauges omit `kind`. The lag gauge has no sample when all lag readings are unknown.
 
+The unplanned failover counter starts at zero on first observation of a Cluster or Sentinel target. It includes changes observed before the first status update. Deletion removes the series. Recreating the target with a new UID or restarting the manager resets the count.
+
 ## Scrape Valkey Pods
 
 Set `spec.metrics.enabled` to add a `redis_exporter` sidecar to each member. The following settings also request a `monitoring.coreos.com/v1` `ServiceMonitor`. Install its CRD before enabling the monitor.
@@ -84,6 +86,23 @@ The controller continues observation and preserves the checkpoint for dispatched
 kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused":false,"reason":null}}}'
 kubectl wait --for=condition=Ready vkc/prod-cluster --timeout=10m
 ```
+
+## Resolve competing Sentinel primaries
+
+After failover, Sentinel quorum identifies the elected primary. A returning primary can rejoin as a replica only when its replication history fits within the elected primary's history or it has offset zero and all databases are empty. An empty keyspace alone cannot prove that a nonzero history is safe. AOF reload can also leave data at offset zero.
+
+If the returning member may hold unique writes, check the `RecoveryRequired=True` condition and Warning event. The operator withholds primary and read endpoints. Stop client writes, including direct connections. **Preserve both copies before authorizing replacement.** Replacing a volume discards that copy from the live topology. With `whenReplaced: Delete`, the old claim can be deleted too.
+
+1. Inspect `kubectl describe vks prod-sentinel`. Verify quorum, the elected primary, both Pods and replication histories. Compare data and reconcile any unique writes before proceeding. If the authoritative copy is uncertain, keep both volumes and investigate.
+2. Only proceed when the condition proposes a replacement for one conflicting member with no downstream replicas. Check its name, incarnation and PVC UID in `status.members` against the live claim. If the identities differ or the next claim already exists, preserve the claims and investigate.
+3. If the elected copy is authoritative and the other copy can safely be discarded, use the exact annotation from the condition on the **ValkeySentinel**. Maintenance and backup or restore locks can delay replacement.
+
+```sh
+kubectl annotate vks prod-sentinel 'valkey-cube.io/replace-member-volume=<member-name>:<incarnation>:<pvc-uid>' --overwrite
+kubectl get vks prod-sentinel -w
+```
+
+Verify the new incarnation and PVC UID, replication from the elected primary, restored endpoints and `Ready=True`. Remove the request with `kubectl annotate vks prod-sentinel valkey-cube.io/replace-member-volume-`.
 
 ## Recover a member volume
 

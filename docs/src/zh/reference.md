@@ -25,7 +25,7 @@ Helm Chart 默认为管理器请求 `64Mi` 内存，上限为 `256Mi`。可根�
 | `--webhook-cert-key` | `tls.key` | Webhook 私钥文件 |
 | `--webhook-client-ca-name` | 未设置 | 使用证书目录中的 CA 文件验证客户端 |
 | `--webhook-drain-delay` | `0` | 关闭时继续提供服务的时长，例如 `500ms`、`5s`、`1m` 或 `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` 或 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.5` | 指定备份和恢复镜像 |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` 或 `ghcr.io/eimsound/valkey-tool:0.1.0-preview.6` | 指定备份和恢复镜像 |
 | `--backup-job-ttl-seconds` | 未设置 | 已结束备份 Job 的保留秒数，须为非负整数 |
 
 ## valkey-tool
@@ -65,7 +65,16 @@ valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
   [--expected-manifest-sha256 hash]
 ```
 
-暂存文件须为数据目录外的普通文件。摘要为 64 位十六进制数。退出码 6 表示已有数据与恢复请求冲突，重试前请核对卷身份。
+暂存文件须为数据目录外的普通文件。摘要为 64 位十六进制数。恢复命令仍使用协议版本 1，请单独核对镜像标签或摘要。
+
+| 退出码 | 含义 | 处理方法 |
+| --- | --- | --- |
+| 5 | `Storage` | 检查 S3 和本地存储。 |
+| 6 | `RestoreConflict` | 重试前核对卷身份和现有数据。 |
+| 7 | `Timeout` | 检查 S3 连接和延迟。 |
+| 8 | `RestoreObjectNotFound` | 核对缺失的清单或分片对象键。恢复立即失败。 |
+
+存储错误和超时的重试次数见[备份与恢复](backup-and-restore.md)。
 
 ### 上传与恢复共用的 S3 参数
 
@@ -85,8 +94,8 @@ valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
 ```sh
 make build
 make test
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.5
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.6
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.6
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

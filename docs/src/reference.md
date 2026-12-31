@@ -25,7 +25,7 @@ The table lists binary defaults. The [default deployment](getting-started.md) en
 | `--webhook-cert-key` | `tls.key` | Webhook key file |
 | `--webhook-client-ca-name` | Unset | Verify clients with this CA file in the certificate directory |
 | `--webhook-drain-delay` | `0` | Keep serving during shutdown, for example `500ms`, `5s`, `1m` or `00:00:05` |
-| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.5` | Select the backup and restore image |
+| `--valkey-tool-image` | `VALKEY_TOOL_IMAGE` or `ghcr.io/eimsound/valkey-tool:0.1.0-preview.6` | Select the backup and restore image |
 | `--backup-job-ttl-seconds` | Unset | Set a nonnegative lifetime for finished backup Jobs |
 
 ## valkey-tool
@@ -65,7 +65,16 @@ valkey-tool restore --contract-version 1 --shard-id id --rdb-path spool
   [--expected-manifest-sha256 hash]
 ```
 
-Use a regular spool file outside the data directory. The hash contains 64 hexadecimal digits. Exit code 6 means existing data conflicts with the requested restore. Check the volume identity before retrying.
+Use a regular spool file outside the data directory. The hash contains 64 hexadecimal digits. Check the image tag or digest separately from the contract version. The restore command still uses contract version 1.
+
+| Exit code | Meaning | Restore action |
+| --- | --- | --- |
+| 5 | `Storage` | Check S3 and local storage. |
+| 6 | `RestoreConflict` | Verify the volume identity and existing data before retrying. |
+| 7 | `Timeout` | Check S3 connectivity and latency. |
+| 8 | `RestoreObjectNotFound` | Check the missing manifest or shard key. The restore fails immediately. |
+
+See [restore retry limits](backup-and-restore.md) for storage errors and timeouts.
 
 ### S3 options for upload and restore
 
@@ -85,8 +94,8 @@ Install the .NET 11 SDK, Make and Docker. The build uses `Cubebuilder.KubeMachin
 ```sh
 make build
 make test
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
-export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.5
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.6
+export TOOL_IMG=ghcr.io/eimsound/valkey-tool:0.1.0-preview.6
 make docker-build-all
 docker push "$IMG"
 docker push "$TOOL_IMG"

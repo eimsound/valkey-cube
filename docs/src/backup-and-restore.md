@@ -71,6 +71,8 @@ kubectl get vksb prod-cluster-nightly -o yaml
 
 `spec.schedule` takes five cron fields, such as `"0 2 * * *"`. `timezone` defaults to `UTC`. `concurrencyPolicy` accepts only `Forbid`. `missedRunPolicy: Skip` skips runs at least one minute late. `RunOnce` starts one run for the latest missed time. Set `suspend: true` to stop new runs.
 
+The manager image includes IANA time zone data. Set `spec.timezone` to a name such as `Asia/Shanghai` for local wall time. If `Degraded=True`, correct `spec.schedule` for `InvalidSchedule` or `spec.timezone` for `UnknownTimezone`. Check the Warning event for the rejected field. Scheduling stops until you fix it.
+
 `retentionCount` keeps 7 completed child records by default, including failures. Check `status.activeBackupName` and `status.lastSuccessfulBackupName`. The [artifact policy](operations.md) controls what happens to the stored files when a record expires.
 
 ## Restore a new topology
@@ -113,7 +115,9 @@ kubectl wait --for=jsonpath='{.status.phase}'=Succeeded vkr/prod-cluster-restore
 kubectl wait --for=condition=Ready vkc/prod-cluster-restored --timeout=1h
 ```
 
-If a manifest or shard is missing, `ValkeyRestore` fails with `RestoreObjectNotFound`. Check the object key in `status.conditions` against the backup prefix and manifest. Transient S3 GET failures get up to three attempts. If the restore init container still reports a storage error or timeout after three restarts, the controller fails the restore with `RestoreInitRetriesExhausted`.
+If a manifest or shard is missing, `ValkeyRestore` fails with `RestoreObjectNotFound`. Check the key in `status.conditions` against the backup prefix and manifest. The manager checks the manifest before locking the target. The [restore tool](reference.md#valkey-tool) reports missing objects with exit code 8.
+
+Transient S3 GET failures get up to three attempts. An exhausted manifest read by the manager reports `ManifestReadFailed`. If the restore init container still reports a storage error or timeout after three restarts, the controller fails the restore with `RestoreInitRetriesExhausted`. A terminal failure releases the restore lock. Check the Pod's init container status and previous logs, S3 connectivity and storage before submitting a new restore.
 
 Create new `ValkeyUser` resources for the restored target. Verify application keys before switching clients.
 

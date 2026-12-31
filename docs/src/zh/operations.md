@@ -51,6 +51,8 @@ Webhook 单独使用 `serving-cert` 证书。关闭 `webhook.enabled` 不影响�
 
 实例指标带有 `namespace`、`name` 和 `kind` 标签。两个分片数指标省略 `kind`。所有副本的延迟都未知时，不输出延迟指标样本。
 
+首次观测 Cluster 或 Sentinel 时，计划外主节点切换计数从零开始，首次更新状态前观测到的切换也会计入。删除实例后，对应的指标序列消失。以新 UID 重建实例或重启管理器会重置计数。
+
 ## 采集 Valkey Pod 指标
 
 将 `spec.metrics.enabled` 设为 `true`，为每个成员添加 `redis_exporter` 容器。以下配置还会创建 `monitoring.coreos.com/v1` 的 `ServiceMonitor`。启用前请安装对应 CRD。
@@ -84,6 +86,23 @@ kubectl wait --for=condition=Paused vkc/prod-cluster --timeout=2m
 kubectl patch vkc prod-cluster --type=merge -p '{"spec":{"maintenance":{"paused":false,"reason":null}}}'
 kubectl wait --for=condition=Ready vkc/prod-cluster --timeout=10m
 ```
+
+## 处理 Sentinel 多主冲突
+
+故障转移后，Sentinel 通过法定票数确定新主节点。旧主节点重新作为副本加入前，Operator 须确认新主节点的复制历史涵盖旧主节点的历史，或确认旧主节点的复制偏移量为零且所有数据库均为空。偏移量非零时，仅凭空键空间无法证明复制历史一致。重新加载 AOF 后，即使偏移量为零，也可能仍有数据。
+
+若旧主节点可能保留新主节点缺失的写入，请查看 `RecoveryRequired=True` 条件和 Warning 事件。Operator 会撤下主节点和读 Service 的端点。停止客户端写入，包括通过直连发起的写入。**授权换卷前，务必保全两份数据。** 换卷会让旧卷退出当前拓扑。若设置了 `whenReplaced: Delete`，旧 PVC 也可能被删除。
+
+1. 运行 `kubectl describe vks prod-sentinel`，核实法定票数、当选主节点、两个 Pod 和复制历史。比对两份数据，先处理仅存于一方的写入。若无法确定以哪份数据为准，请保留两个卷并继续排查。
+2. 仅当冲突成员只有一个、没有下游副本且条件消息给出换卷建议时，才可继续。核对 `status.members` 中的成员名、卷代次和 PVC UID，以及实际 PVC 的身份。若身份不符或下一代 PVC 已存在，请保留相关卷并排查。
+3. 确认以当选主节点的数据为准且另一份数据可以舍弃后，将条件消息中的完整注解写入 **ValkeySentinel**。维护暂停、备份锁或恢复锁可能推迟换卷。
+
+```sh
+kubectl annotate vks prod-sentinel 'valkey-cube.io/replace-member-volume=<member-name>:<incarnation>:<pvc-uid>' --overwrite
+kubectl get vks prod-sentinel -w
+```
+
+检查新卷代次和 PVC UID，确认成员已从当选主节点复制数据、服务端点已恢复且 `Ready=True`。执行 `kubectl annotate vks prod-sentinel valkey-cube.io/replace-member-volume-` 移除换卷请求。
 
 ## 恢复成员卷
 

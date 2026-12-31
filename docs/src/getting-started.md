@@ -17,15 +17,29 @@ kubectl get nodes -L topology.kubernetes.io/zone
 
 Choose one method to install all six CRDs, permissions, the manager Deployment and the admission webhook.
 
-In preview.5, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`. In one k3s run, the manager peaked at 127.52 MiB, just 0.48 MiB below that limit.
+In preview.6, the Helm chart, `install.yaml` and Kustomize manifests request `64Mi` of memory per manager and set a `256Mi` limit. The preview.4 limit was `128Mi`. In one k3s run, the manager peaked at 127.52 MiB, just 0.48 MiB below that limit.
 
-### Upgrade from preview.4
+### Upgrade from preview.5
 
-The CRD schemas are unchanged from preview.4. If your separately managed CRDs are older, apply the current ones first so Kubernetes can store `status.topologyRetries`. Check existing [topology settings](topologies.md) and [S3 destinations and Secrets](backup-and-restore.md) before upgrading.
+CRDs and webhook rules are unchanged from preview.5. For earlier versions, follow the additional steps below.
 
-1. Keep the existing webhook configuration. With Helm, use the installed chart version to update the manager image, `VALKEY_TOOL_IMAGE` and memory limit first. With manifests, update the manager Deployment first. Remove any stale `128Mi` override when switching to the new defaults.
-2. Wait for the rollout to finish and verify that all manager replicas serve webhooks. Older replicas lack the new routes for `ValkeyBackup`, `ValkeyScheduledBackup` and `ValkeyRestore`. With `failurePolicy: Fail`, requests to a missing route block creates and updates.
-3. Upgrade to the preview.5 chart with `webhook.enabled=true` and `certManager.enabled=true`, or apply the full updated `install.yaml` or default Kustomize overlay. This updates the `ValidatingWebhookConfiguration`. Changing images alone leaves the old admission rules in place.
+**Preflight**
+
+- Check [TLS Secrets](security.md) for a valid chain, matching key, Pod names and a DNS alias for each client-facing Service. A loaded certificate alone no longer establishes readiness.
+- Verify Sentinel quorum, primary and replication links. Record member incarnations and PVC UIDs. Review any outstanding `valkey-cube.io/replace-member-volume` requests, check `spec.storage.retentionPolicy.whenReplaced` and preserve a verified backup. Resolve any [competing primaries](operations.md) before upgrading.
+- Check [backup schedules and restore sources](backup-and-restore.md), including IANA zone names and access to the manifest and all shard objects. Set `spec.suspend: true` on scheduled backups, hold new requests and let active backups and restores finish.
+
+**Rollout order**
+
+1. Check for image overrides, including `manager.image.digest`, which takes precedence over the Helm tag. Upgrade the manager to preview.6 and wait for every replica to finish rolling out. For separate rollouts keep the current tool pin until then. An older manager cannot interpret the new restore exit code 8.
+2. Update the independently versioned `valkey-tool` image to preview.6. The chart and built-in default already select it. If deploying both together, keep work suspended until all managers are current. Check `--valkey-tool-image` first, then `VALKEY_TOOL_IMAGE` (Helm `manager.env`). Either override can retain an older tool. Existing Jobs and Pods keep their original images.
+3. Verify the Deployment's images and overrides, wait for any second rollout and check topology readiness. Resume the schedules you suspended. Confirm the tool image on the next backup Job or restore Pod and check its status.
+
+### Upgrading from preview.4 or earlier
+
+If separately managed CRDs predate preview.4, update them first so Kubernetes can store `status.topologyRetries`. Check [topology settings](topologies.md) and [S3 destinations and Secrets](backup-and-restore.md). Remove stale `128Mi` overrides.
+
+Keep existing webhook rules during the manager rollout above. With Helm, update the Deployment through the installed chart first. Wait for all replicas to serve the backup, scheduled backup and restore routes before upgrading to the preview.6 chart with `webhook.enabled=true` and `certManager.enabled=true`, or applying the full updated `install.yaml` or default Kustomize overlay. Enabling these rules earlier can block creates and updates. Changing images alone leaves the old admission rules in place.
 
 ### Install with Helm
 
@@ -33,22 +47,22 @@ Install the OCI chart from GHCR. The default chart requires cert-manager for the
 
 ```sh
 helm install valkey-cube oci://ghcr.io/eimsound/charts/valkey-cube \
-  --version 0.1.0-preview.5 -n valkey-cube-system --create-namespace
+  --version 0.1.0-preview.6 -n valkey-cube-system --create-namespace
 ```
 
 To use your own images, set `manager.image.repository`, `manager.image.tag` and `manager.env` in a values file passed with `-f`, or append these flags to `helm install`. Helm replaces the entire `manager.env` list. Include `VALKEY_TOOL_IMAGE` for backup and restore along with any other variables you need.
 
 ```sh
---set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.5' \
---set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.5'
+--set-string 'manager.image.repository=registry.example.com/team/valkey-cube,manager.image.tag=0.1.0-preview.6' \
+--set-string 'manager.env[0].name=VALKEY_TOOL_IMAGE,manager.env[0].value=registry.example.com/team/valkey-tool:0.1.0-preview.6'
 ```
 
 ### Apply the single-file manifest
 
-Apply `install.yaml` from the [v0.1.0-preview.5 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.5). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.5.tgz` and SHA-256 checksums for both files.
+Apply `install.yaml` from the [v0.1.0-preview.6 GitHub Release](https://github.com/eimsound/valkey-cube/releases/tag/v0.1.0-preview.6). The release also includes the Helm chart archive `valkey-cube-0.1.0-preview.6.tgz` and SHA-256 checksums for both files.
 
 ```sh
-kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.5/install.yaml
+kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.0-preview.6/install.yaml
 ```
 
 ### Deploy with Kustomize from the repository
@@ -56,7 +70,7 @@ kubectl apply -f https://github.com/eimsound/valkey-cube/releases/download/v0.1.
 Install Kustomize and run these commands at the repository root. If you mirror the manager image or [build and push your own](reference.md#build-from-source), set `IMG` to its full image name. Kustomize writes it to `config/manager/kustomization.yaml`.
 
 ```sh
-export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.5
+export IMG=ghcr.io/eimsound/valkey-cube:0.1.0-preview.6
 (cd config/manager && kustomize edit set image controller="$IMG")
 kustomize build config/default | kubectl apply -f -
 ```
@@ -65,10 +79,10 @@ With the .NET 11 SDK and GNU Make, you can replace the two Kustomize commands wi
 
 ### Override the tool image (optional)
 
-The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.5`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
+The default backup and restore image is `ghcr.io/eimsound/valkey-tool:0.1.0-preview.6`. For Helm, use the chart values above. For the manifest or Kustomize, set `TOOL_IMG` only when overriding `VALKEY_TOOL_IMAGE` or when building and pushing both images. Replace the example image with your own.
 
 ```sh
-export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.5
+export TOOL_IMG=registry.example.com/team/valkey-tool:0.1.0-preview.6
 kubectl -n valkey-cube-system set env deployment/valkey-cube-controller-manager VALKEY_TOOL_IMAGE="$TOOL_IMG"
 ```
 

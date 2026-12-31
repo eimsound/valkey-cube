@@ -24,6 +24,8 @@ kubectl get vkc prod-cluster -o yaml --show-managed-fields
 kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reader
 ```
 
+When Sentinel scales only readers to zero, the operator first switches `<name>-vks-read` to verified core replicas, even if a reader is unreachable. This applies to both `Fixed` and `HpaDelegated`. The operator checks the selector again and waits for readiness before eviction. Reads can resume while `status.readReplicas` is still positive. With no verified core replica the Service has no endpoints.
+
 Start with at least one reader before handing control to an HPA. Set `spec.readerScaleMode: HpaDelegated` and omit `spec.readReplicas` in GitOps. Create the HPA separately. For CPU utilization, provide CPU requests for the reader containers and a working resource metrics API. This example targets 60% CPU with 1 to 6 readers.
 
 ```yaml

@@ -24,6 +24,8 @@ kubectl get vkc prod-cluster -o yaml --show-managed-fields
 kubectl get pods -l valkey-cube.io/target=prod-cluster,valkey-cube.io/tier=reader
 ```
 
+Sentinel 仅将专用只读副本缩至零时，即使有只读副本不可达，Operator 也会先将 `<name>-vks-read` 切换到已验证的核心副本。`Fixed` 和 `HpaDelegated` 两种模式均适用。Operator 会再次检查选择器并等待成员就绪后再驱逐只读副本。因此，`status.readReplicas` 仍大于零时，读服务就可能已经恢复。若没有通过验证的核心副本，读 Service 将没有端点。
+
 交由 HPA 管理前，先启动至少一个只读副本。在 GitOps 清单中设置 `spec.readerScaleMode: HpaDelegated`，省略 `spec.readReplicas`，并单独创建 HPA。按 CPU 利用率扩缩容时，须为只读 Pod 的容器配置 CPU 请求量，集群也须提供资源指标 API。示例将 CPU 利用率目标设为 60%，只读副本数限制在 1 至 6 个。
 
 ```yaml

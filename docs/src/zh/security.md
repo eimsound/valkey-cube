@@ -34,6 +34,10 @@ Operator 使用 Pod 的完整域名验证证书。以命名空间 `db`、实例�
 
 再加入客户端使用的 [Service 名称](topologies.md)。除指标服务外，自动签发的证书为每个 Service 列出短名称、`<service>.db.svc` 和 `<service>.db.svc.cluster.local`。例如，使用短名称连接 Cluster 时要包含 `cache-vkc-client`。证书还包含本地连接使用的 IP 地址 `127.0.0.1`。Pod 的通配符域名不能匹配 Service 自身的域名。
 
+自备证书须为**每个**非无头 [Service](topologies.md) 覆盖至少一个 DNS 别名。以 `cache` 为例，Cluster 需要 `cache-vkc-client` 和 `cache-vkc-read`，Sentinel 需要 `cache-vks-primary`、`cache-vks-read` 和 `cache-vks-sentinel`。每个名称可采用 `<service>`、`<service>.db`、`<service>.db.svc` 或 `<service>.db.svc.cluster.local` 形式。请替换为实际命名空间和集群域名，并覆盖客户端实际使用的所有别名。通用名称（CN）不能替代 DNS SAN。
+
+管理器分别检查 Secret 和 Pod 的实时握手结果。即使所有 Pod 都已加载叶证书，也要检查 `Degraded` 条件和 Warning 事件。出现 `TlsServiceSanMismatch` 时，补齐缺失的 Service 域名并重新签发证书。出现 `InvalidTlsCa` 时，检查 `ca.crt` 中的根证书，并将中间证书附在 `tls.crt` 的叶证书之后。核对证书有效期，即使设置了 `requireClientAuth: false`，也要确保 `tls.key` 与叶证书匹配。无效的 Secret 会阻止实例就绪，也不会启动重载计时。
+
 ## 验证证书更新
 
 `autoReloadIntervalSeconds` 设置 `tls-auto-reload-interval`，默认 60 秒。探测时，Operator 禁用 TLS 会话恢复，与数据 Pod 和投票节点分别进行完整握手。Operator 将叶证书的序列号和 SHA-256 指纹与 Secret 比对。如果 Valkey 报告服务端证书序列号，该值也须匹配。
@@ -68,7 +72,9 @@ spec:
 
 ### 验证权限撤销
 
-`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。禁用或删除用户时，Operator 会重新加载过期的 ACL。若未设置 `disconnectOnRevoke: false`，还会执行 `CLIENT KILL USER`。请查看以下 `ValkeyUser` 事件中的成员名和确认时间。
+`enabled` 和 `disconnectOnRevoke` 均默认为 `true`。禁用或删除用户时，Operator 会重新加载过期的 ACL。Kubernetes 投射 Secret 期间，并发删除多个用户时，加载同一 ACL 文件的操作共用重试窗口。若未设置 `disconnectOnRevoke: false`，Operator 仍会为每个用户单独执行 `CLIENT KILL USER`。
+
+请查看以下 `ValkeyUser` 事件中的成员名和确认时间。
 
 | 事件 | 确认内容 |
 | --- | --- |

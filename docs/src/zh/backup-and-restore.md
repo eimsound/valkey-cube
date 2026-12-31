@@ -71,6 +71,8 @@ kubectl get vksb prod-cluster-nightly -o yaml
 
 `spec.schedule` 使用五段式 cron 表达式，例如 `"0 2 * * *"`。`timezone` 默认为 `UTC`。`concurrencyPolicy` 只接受 `Forbid`，禁止重叠运行。默认的 `missedRunPolicy: Skip` 跳过已迟到至少 1 分钟的任务。`RunOnce` 只补执行最近一次错过的任务。设置 `suspend: true` 可暂停创建新任务。
 
+管理器镜像已包含 IANA 时区数据。将 `spec.timezone` 设为 `Asia/Shanghai` 等时区名即可按当地时间运行。若出现 `Degraded=True`，请根据原因修改对应字段。`InvalidSchedule` 表示 `spec.schedule` 无效，`UnknownTimezone` 表示无法加载 `spec.timezone`。Warning 事件会指出出错的字段，修复后才会恢复调度。
+
 `retentionCount` 默认保留 7 条已结束的子备份记录，包括失败记录。可通过 `status.activeBackupName` 和 `status.lastSuccessfulBackupName` 查看当前任务和最近成功的备份。记录过期后如何处理文件取决于[备份保留策略](operations.md)。
 
 ## 恢复到新实例
@@ -113,7 +115,9 @@ kubectl wait --for=jsonpath='{.status.phase}'=Succeeded vkr/prod-cluster-restore
 kubectl wait --for=condition=Ready vkc/prod-cluster-restored --timeout=1h
 ```
 
-清单或分片对象缺失时，`ValkeyRestore` 会失败，原因为 `RestoreObjectNotFound`。请对照备份前缀和清单，检查 `status.conditions` 中的对象键。S3 GET 请求遇到临时故障时最多尝试三次。恢复初始化容器重启三次后仍报告存储错误或超时，控制器会将恢复标记为失败，原因为 `RestoreInitRetriesExhausted`。
+清单或分片对象缺失时，`ValkeyRestore` 会失败，原因为 `RestoreObjectNotFound`。请对照备份前缀和清单，检查 `status.conditions` 中的对象键。管理器在锁定目标前检查清单。[恢复工具](reference.md#valkey-tool) 遇到缺失对象时返回退出码 8。
+
+S3 GET 请求遇到临时故障时最多尝试三次。管理器重试后仍无法读取清单时报告 `ManifestReadFailed`。恢复初始化容器重启三次后仍报告存储错误或超时，控制器会将恢复标记为失败，原因为 `RestoreInitRetriesExhausted`。恢复失败后，控制器会释放恢复锁。提交新的恢复请求前，请检查 Pod 初始化容器的状态和上次运行日志、S3 连接及存储。
 
 为恢复后的实例创建新的 `ValkeyUser` 资源。切换客户端前先核对应用数据。
 

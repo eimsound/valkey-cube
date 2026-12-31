@@ -34,6 +34,10 @@ The operator verifies each Pod by its full DNS name. For `cache` in namespace `d
 
 Add the [Service names](topologies.md) that clients use. For each Service except metrics, the generated certificate includes the short name, `<service>.db.svc` and `<service>.db.svc.cluster.local`. For example, include `cache-vkc-client` for a short seed address. The generated certificate also includes IP address `127.0.0.1` for local connections. A wildcard for Pods does not cover the Service itself.
 
+For a custom certificate, cover at least one DNS alias for **each** non-headless [Service](topologies.md). For `cache`, Cluster requires `cache-vkc-client` and `cache-vkc-read`. Sentinel requires `cache-vks-primary`, `cache-vks-read` and `cache-vks-sentinel`. Each can match as `<service>`, `<service>.db`, `<service>.db.svc` or `<service>.db.svc.cluster.local`. Substitute your namespace and cluster domain. Include every alias clients actually use. The common name cannot replace a DNS SAN.
+
+The manager validates the Secret separately from live Pod handshakes. Check the `Degraded` condition and Warning events even when every Pod has loaded the leaf. For `TlsServiceSanMismatch`, reissue the certificate with the missing Service name. For `InvalidTlsCa`, check the roots in `ca.crt` and include intermediates after the leaf in `tls.crt`. Check certificate dates and verify that `tls.key` matches the leaf even with `requireClientAuth: false`. An invalid Secret blocks readiness and cannot start the reload timer.
+
 ## Verify certificate renewal
 
 `autoReloadIntervalSeconds` sets `tls-auto-reload-interval`. The default is 60 seconds. The observer disables TLS session resumption and performs a full handshake on data Pods and voters. It compares the leaf serial number and SHA-256 fingerprint with the Secret. If Valkey reports a server serial, that must match too.
@@ -66,7 +70,9 @@ Application ACLs apply to data Pods, including readers. Sentinel voters use sepa
 
 ### Verify revocation
 
-Both `enabled` and `disconnectOnRevoke` default to `true`. On disable or deletion, the operator reloads stale ACLs. It also requests `CLIENT KILL USER` unless you set `disconnectOnRevoke: false`. Check the member and confirmation time on these `ValkeyUser` events.
+Both `enabled` and `disconnectOnRevoke` default to `true`. On disable or deletion, the operator reloads stale ACLs. Concurrent deletions share the retry window for loading the same ACL file while Kubernetes projects the Secret. The operator still requests `CLIENT KILL USER` separately for each user unless you set `disconnectOnRevoke: false`.
+
+Check the member and confirmation time on these `ValkeyUser` events.
 
 | Event | Evidence |
 | --- | --- |
