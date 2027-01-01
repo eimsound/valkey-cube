@@ -4,6 +4,11 @@
 
 <h1 align="center">valkey-cube</h1>
 
+> [!WARNING]
+> This is an experimental vibe coding project. We do not recommend using it.
+>
+> 本项目是 Vibe Coding 实验性项目，不建议使用。
+
 <p align="center">
   <a href="https://github.com/eimsound/valkey-cube/actions/workflows/lint.yml"><img src="https://github.com/eimsound/valkey-cube/actions/workflows/lint.yml/badge.svg?branch=main" alt="Lint on main"></a>
   <a href="https://github.com/eimsound/valkey-cube/actions/workflows/test.yml"><img src="https://github.com/eimsound/valkey-cube/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests on main"></a>
